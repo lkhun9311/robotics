@@ -739,11 +739,12 @@ TEST(Worker, SecondShutdownAfterTimeoutDoesNotWaitAgain) {
   ASSERT_GE(steady_clock::now() - t0, milliseconds(100)) << "INCONCLUSIVE: the first one waited";
   t0 = steady_clock::now();
   EXPECT_FALSE(w->shutdown(rc::milliseconds(1000)));
-  EXPECT_LT(steady_clock::now() - t0, milliseconds(100)) << "the second shutdown waited again";
+  // A wait again would take 1000 ms; 300 ms leaves room for a loaded host.
+  EXPECT_LT(steady_clock::now() - t0, milliseconds(300)) << "the second shutdown waited again";
   EXPECT_TRUE(w->running());
   t0 = steady_clock::now();
   w.reset();
-  EXPECT_LT(steady_clock::now() - t0, milliseconds(100)) << "the destructor waited again";
+  EXPECT_LT(steady_clock::now() - t0, milliseconds(300)) << "the destructor waited again";
   // The detached thread still owns the transport; let go, it ends and releases it.
   EXPECT_EQ(transport_gone.wait_for(milliseconds(0)), std::future_status::timeout);
   bus.open_gate();

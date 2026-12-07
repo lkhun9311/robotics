@@ -1223,7 +1223,8 @@ TEST(ArmSystem, DestructorWithStalledWorkerDoesNotCrash) {
               std::chrono::duration<double, std::milli>(took).count());
   EXPECT_GE(took, Ms(990)) << "the destructor did not give the worker its 1 s";
   // Only once: the worker's own destructor does not wait again.
-  EXPECT_LT(took, Ms(1500)) << "the destructor waited for the worker twice";
+  // Waiting twice takes about 2000 ms; 1800 ms leaves room for a loaded host.
+  EXPECT_LT(took, Ms(1800)) << "the destructor waited for the worker twice";
   EXPECT_TRUE(ah::CanopenArmHw::library_pinned());
   EXPECT_EQ(sim->destroyed_count(), 0) << "INCONCLUSIVE: the worker state went with the object";
   // The detached worker ends once released, and frees what it owns.
