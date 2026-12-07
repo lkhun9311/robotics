@@ -61,6 +61,7 @@
 //        The terminal point confirmed, the same update enters final_hold.
 //        end_limit reached first gives end_limit_exceeded, which repeats the last confirmed
 //        transaction (R6), or the hold written before point 0 when no point was confirmed.
+//        Status.output is the positions of the transaction repeated.
 //        Status.point_index is the last confirmed point.
 //        Status.progress_seq is the last transaction counted as written: a torn write
 //        (write_failed()) is not counted.

@@ -963,6 +963,9 @@ TEST(Core, EndLimitRepeatsTheLastConfirmedTransaction) {
     EXPECT_EQ(tx_of(o).point_index, 1U) << ms << " ms";
     EXPECT_EQ(tx_of(o).tx.permit.expires_ns, bits(at_ms(100).ns));
     EXPECT_EQ(tx_of(o).digest, hc::transaction_digest(tx_of(o).tx));
+    // Status reports the transaction repeated, not the refused point.
+    EXPECT_EQ(rig.core().status().output, positions(o)) << ms << " ms: Status.output";
+    EXPECT_EQ(rig.core().status().progress_seq, seq_of(o)) << ms << " ms";
   }
   EXPECT_EQ(rig.core().status().point_index, 1U);
 }

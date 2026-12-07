@@ -470,8 +470,11 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   bool suppressed = false;
   if (want == Want::kRepeat) {
     // R6: the last confirmed transaction exactly, with the current arm and permit fields.
+    // The output is its positions too, so Status never reports a refused point that is no longer
+    // written; write_failed() still puts both back.
     seal(confirmed_);
     last_ = confirmed_;
+    output_ = confirmed_.tx.setpoint.snapshot.position;
     out.tx = last_;
   } else if (want == Want::kPending) {
     // D12: unconfirmed, so the same seq and positions again, with the current arm and permit
