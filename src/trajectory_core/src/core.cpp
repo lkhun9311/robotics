@@ -513,7 +513,9 @@ mi::Status ControllerCore::status() const {
   s.progress_seq = last_.tx.setpoint.snapshot.source_seq;
   s.output_state = state_;
   s.trajectory_id = trajectory_id_;
-  s.point_index = last_.point_index;
+  // The last point of trajectory_id written; 0 until its first point is written (trajectory ids
+  // only grow, so last_ belongs to it exactly when the ids match).
+  s.point_index = last_.trajectory_id == trajectory_id_ ? last_.point_index : 0;
   s.origin = origin_;
   s.measured = last_view_.measured;
   s.output = output_;

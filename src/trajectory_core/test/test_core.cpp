@@ -467,8 +467,8 @@ TEST(Core, AccelerationLimitBoundary) {
 }
 
 TEST(Core, TerminalStepChecked) {
-  // The last point repeated once more (the rest sample after it) makes the final step a
-  // 2.5 mrad second difference.
+  // The last point repeated once more (the rest sample after it) makes the final step a 2.5 mrad
+  // second difference.
   Holding h;
   EXPECT_EQ(try_admit(h.rig, {kG1, 1, 1, offsets(kStart, 0, {0, .0005, .0015, .003, .005, .0075})},
                       at_ms(5)),
@@ -750,6 +750,35 @@ TEST(Core, StatusVerdictIsTheAcceptedRecord) {
   ASSERT_FALSE(rig.core().cycle_record().hal_eval_ok);
   EXPECT_EQ(rig.core().cycle_record().hal_verdict, good.verdict);
   EXPECT_EQ(rig.core().status().hal_verdict, good.verdict);
+}
+
+// Status pairs trajectory_id with a point of that trajectory.
+// After a new admission, and while its first point is still suppressed, no point of the previous
+// trajectory is reported under the new id.
+TEST(Core, StatusPointIndexBelongsToItsTrajectory) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  const auto first = offsets(base, 1, {0.0, 0.0005, 0.001});
+  rig.trajectory({kG1, 1, 1, first}, at_ms(10));
+  for (const std::int64_t t : {10, 20, 30, 40}) rig.update(at_ms(t));
+  ASSERT_EQ(rig.core().status().output_state, mi::OutputState::kFinalHold);
+  ASSERT_EQ(rig.core().status().trajectory_id, 1U);
+  ASSERT_EQ(rig.core().status().point_index, 2U);
+  rig.trajectory({kG1, 2, 2, offsets(first.back(), 1, {0.0009, 0.0009})}, at_us(40'100));
+  ASSERT_TRUE(rig.records<RejectRecord>().empty()) << last_reason(rig);
+  EXPECT_EQ(rig.core().status().trajectory_id, 2U);
+  EXPECT_EQ(rig.core().status().point_index, 0U) << "admitted, nothing of trajectory 2 written";
+  rig.update(at_ms(42));
+  ASSERT_TRUE(rig.core().cycle_record().suppressed) << "INCONCLUSIVE: point 0 not suppressed";
+  EXPECT_EQ(rig.core().status().trajectory_id, 2U);
+  EXPECT_EQ(rig.core().status().point_index, 0U) << "suppressed, nothing of trajectory 2 written";
+  for (const std::int64_t t : {45, 55}) {
+    const Output o = rig.update(at_ms(t));
+    EXPECT_EQ(rig.core().status().trajectory_id, tx_of(o).trajectory_id) << t << " ms";
+    EXPECT_EQ(rig.core().status().point_index, tx_of(o).point_index) << t << " ms";
+  }
+  EXPECT_EQ(rig.core().status().point_index, 1U);
 }
 
 TEST(Core, CycleRecordCarriesTransaction) {
