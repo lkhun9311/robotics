@@ -124,14 +124,105 @@ def _run(tmp_path, point, n):
     return permits, trace
 
 
-def _check(point, n, permits, trace):
-    text = trace.read_text(encoding="utf-8")
+def _completion(text):
+    """`text` with every open string, literal, number, member and container closed, or None.
+
+    Each completion only finishes what `text` opened, so the result parses only if `text` is a
+    prefix of a JSON object.
+    """
+    stack, in_string, escape, hex_left, last, key = [], False, False, 0, "", False
+    for ch in text:
+        if in_string:
+            if hex_left:
+                hex_left -= 1
+            elif escape:
+                escape = False
+                hex_left = 4 if ch == "u" else 0
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string, last = False, '"'
+            continue
+        if ch.isspace():
+            continue
+        if ch == '"':
+            in_string = True
+            key = bool(stack) and stack[-1] == "{" and last in "{,"
+            continue
+        if ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                return None
+            stack.pop()
+        last = ch
+    tail = ""
+    if in_string:
+        tail = "0" * hex_left if hex_left else ("n" if escape else "")
+        tail += '"'
+        last = '"'
+    word = text[len(text.rstrip("abcdefghijklmnopqrstuvwxyz")):] if not in_string else ""
+    literal = next((w for w in ("true", "false", "null") if word and w.startswith(word)), None)
+    if literal is not None:
+        tail += literal[len(word):]
+    elif last == '"' and key:
+        tail += ":null"
+    elif last == ":" or (last == "," and stack and stack[-1] == "["):
+        tail += "null"
+    elif last == "," and stack:
+        tail += '"":null'
+    elif last in "-+.eE":
+        tail += "0"
+    return text + tail + "".join("}" if c == "{" else "]" for c in reversed(stack))
+
+
+def _is_cut_record(line):
+    """True if `line` is a strict prefix of one JSON object: what a kill mid-write leaves."""
+    if not line.startswith("{") or "\n" in line:
+        return False
+    completed = _completion(line)
+    if completed is None or completed == line:
+        return False
+    try:
+        return isinstance(json.loads(completed), dict)
+    except ValueError:
+        return False
+
+
+def _check_lines(text):
+    """Every line but the last is a whole record; the last is empty, whole, or a cut record."""
     lines = text.split("\n")
-    # Only the last line may be partial: every line before it parses.
     for number, line in enumerate(lines[:-1], start=1):
-        json.loads(line)
-    partial = 0 if lines[-1] == "" else 1
-    assert partial <= 1
+        try:
+            json.loads(line)
+        except ValueError as e:
+            raise AssertionError(f"line {number} is not a record: {line!r}") from e
+    last = lines[-1]
+    if last == "":
+        return
+    try:
+        json.loads(last)
+    except ValueError:
+        assert _is_cut_record(last), f"the last line is neither a record nor a cut one: {last!r}"
+
+
+def test_line_check_takes_every_cut_and_refuses_a_broken_trace():
+    record = '{"kind":"permit_issued","manager":1,"expires_ns":-12.5e3,"ok":true,"x":null,' \
+             '"s":"a\\"b\\u00e9","l":[1,{"k":false}]}'
+    whole = '{"kind":"scenario_begin"}\n' + record + "\n"
+    _check_lines(whole)
+    for cut in range(1, len(record) + 1):
+        _check_lines(whole + record[:cut])
+    for broken in ('{"kind":"scenario_begin"}\n{"kind":\n' + record + "\n",  # a cut middle line
+                   whole + '{"kind":"x"}}',  # a closed record with trailing text
+                   whole + "garbage",  # not a record at all
+                   whole + '{"kind":tru"'):  # no record starts this way
+        with pytest.raises(AssertionError):
+            _check_lines(broken)
+
+
+def _check(point, n, permits, trace):
+    _check_lines(trace.read_text(encoding="utf-8"))
     result = load_stream(trace, "manager")
     assert result.status == "incomplete", (point, n, result.error)
     issued = [r for r in result.records if r["kind"] == "permit_issued"]
