@@ -67,8 +67,20 @@ std::unique_ptr<hc::Backend> DirectArmHw::make_backend(const Params& params, std
   }
   direct_ = direct.get();
   next_step_ = now();
+  last_dispatch_.reset();
+  if (tracing()) direct->set_event_sink(&DirectArmHw::on_event, this);
   if (!params.profile_limit) return direct;
   return std::make_unique<LimitedBackend>(std::move(direct), *params.profile_limit);
+}
+
+// Every joint reports each applied target every step: a dispatch is a change of what is applied.
+void DirectArmHw::on_event(void* self, const direct_backend::Event& e) {
+  if (e.kind != direct_backend::EventKind::kActuated) return;
+  auto& hw = *static_cast<DirectArmHw*>(self);
+  const DispatchKey key{e.source_seq.has_value(), e.source_seq.value_or(0), e.id};
+  if (hw.last_dispatch_ == key) return;
+  hw.last_dispatch_ = key;
+  hw.trace_dispatch(key.source_seq, key.approved, key.source_seq, e.at);
 }
 
 void DirectArmHw::advance(rc::MonoTime t) {

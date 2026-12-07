@@ -172,6 +172,10 @@ struct WorkerOptions {
   // Off by default: a worker with no reader would fill the queue, and a full queue is a fault.
   // A reader turns it on.
   bool forward_events{false};
+  // Forward only the dispatch records (WorkerEvent::Kind::kDispatch), never master events: one
+  // record per new wire seq, so TPDO traffic cannot fill the queue (the HAL trace, v5 D14).
+  // forward_events forwards the dispatch records too.
+  bool forward_dispatch{false};
   // How long a timed-out wait() blocks for the worker to take its cancel (C10); past it the
   // inhibit is requested instead.
   runtime_core::Duration cancel_ack_timeout{3 * 2'000'000};

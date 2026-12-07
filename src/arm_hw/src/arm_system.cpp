@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "arm_hw/arm_system.hpp"
 
+#include <dlfcn.h>
+
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -11,6 +13,7 @@
 #include <string_view>
 #include <utility>
 
+#include "hal_contract/transaction.hpp"
 #include "hardware_interface/hardware_info.hpp"
 #include "rclcpp/logging.hpp"
 #include "runtime_core/guard.hpp"
@@ -236,12 +239,43 @@ std::optional<double> finite_number(const std::string& text) {
 
 }  // namespace
 
-// The derived destructors have already dropped the cycle (their forget_backend ran there).
-ArmSystem::~ArmSystem() { hal_.reset(); }
-
 namespace {
 std::atomic<testing::Clock> g_clock{nullptr};
+std::atomic<bool> g_pinned{false};
+// Any object of this library: dladdr names the library that holds it.
+const char g_anchor = 0;
 }  // namespace
+
+// The derived destructors have already dropped the cycle (their forget_backend ran there).
+// A trace writer still running after its second gets this library pinned, then is detached.
+ArmSystem::~ArmSystem() {
+  hal_.reset();
+  if (trace_ && !trace_->finish(now(), kJoinTimeout)) pin_library();
+  trace_.reset();
+}
+
+void ArmSystem::pin_library() {
+  Dl_info info{};
+  if (::dladdr(&g_anchor, &info) == 0 || info.dli_fname == nullptr) return;
+  // The handle is never closed.
+  if (::dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr) {
+    g_pinned.store(true);
+  }
+}
+
+bool ArmSystem::library_pinned() { return g_pinned.load(); }
+
+void ArmSystem::trace_dispatch(std::uint64_t wire_seq, bool approved, std::uint64_t source_seq,
+                               rc::MonoTime at) {
+  if (trace_) trace_->dispatch(wire_seq, approved, source_seq, at.ns);
+}
+
+bool ArmSystem::end_trace() {
+  if (!trace_) return true;
+  if (!trace_->finish(now(), kJoinTimeout)) return false;
+  trace_.reset();
+  return true;
+}
 
 rc::MonoTime ArmSystem::now() {
   if (const testing::Clock clock = g_clock.load()) return clock();
@@ -300,8 +334,8 @@ bool ArmSystem::parse_params(std::string* error) {
     params_.limits.vel_max.at(i) = 1.0;   // v_max (E3a)
     params_.limits.acc_max.at(i) = 10.0;  // a_stop (E3a)
   }
-  if (info_.gpios.size() != 4) {
-    *error = "URDF: expected exactly the gpios arm, permit, setpoint, hal";
+  if (info_.gpios.size() != 5) {
+    *error = "URDF: expected exactly the gpios arm, permit, setpoint, seal, hal";
     return false;
   }
   Expected permit = wide(kPermitFields);
@@ -315,9 +349,16 @@ bool ArmSystem::parse_params(std::string* error) {
   for (std::size_t i = 1; i <= hc::kJoints; ++i) {
     hal.emplace_back(std::string(kStopStatus) + std::to_string(i), "uint8");
   }
+  for (const std::string_view f : {kSampledAtNs, kEvalOrdinal, kEvaluatedSeq, kEvaluatedNs}) {
+    hal.emplace_back(std::string(f) + "_lo", "uint32");
+    hal.emplace_back(std::string(f) + "_hi", "uint32");
+  }
+  hal.emplace_back(std::string(kEvalDigest), "uint32");
+  const Expected seal = {{std::string(kDigest), "uint32"}};
   if (!check_gpio(info_, kArmGpio, wide(kArmFields), true, error) ||
       !check_gpio(info_, kPermitGpio, permit, true, error) ||
       !check_gpio(info_, kSetpointGpio, wide(kSetpointFields), true, error) ||
+      !check_gpio(info_, kSealGpio, seal, true, error) ||
       !check_gpio(info_, kHalGpio, hal, false, error)) {
     return false;
   }
@@ -357,6 +398,7 @@ bool ArmSystem::parse_params(std::string* error) {
   const auto limit = parse_profile_limit(text("backend_profile_limit").value_or("none"), error);
   if (!limit) return false;
   params_.profile_limit = *limit;
+  params_.hal_trace_path = text("hal_trace_path").value_or("");
   if (needs_bus()) {
     const std::optional<std::string> iface = required("can_interface");
     if (!iface) return false;
@@ -396,9 +438,18 @@ bool ArmSystem::bind_handles(std::string* error) {
     for (std::size_t i = 0; i < kSetpointFields.size(); ++i) {
       setpoint_.at(i) = wide_cmd(kSetpointGpio, kSetpointFields.at(i));
     }
+    seal_digest_ = get_command_interface_handle(full(kSealGpio, kDigest));
     const auto state = [&](std::string_view name) {
       return get_state_interface_handle(full(kHalGpio, name));
     };
+    const auto wide_state = [&](std::string_view field) {
+      return WideState{state(std::string(field) + "_lo"), state(std::string(field) + "_hi")};
+    };
+    sampled_at_ = wide_state(kSampledAtNs);
+    eval_ordinal_state_ = wide_state(kEvalOrdinal);
+    evaluated_seq_ = wide_state(kEvaluatedSeq);
+    evaluated_ns_ = wide_state(kEvaluatedNs);
+    eval_digest_ = state(kEvalDigest);
     verdict_ = state(kVerdict);
     arm_state_ = state(kArmState);
     armed_request_id_ = WideState{state(std::string(kArmedRequestId) + "_lo"),
@@ -417,13 +468,19 @@ bool ArmSystem::bind_handles(std::string* error) {
   for (const Wide& w : arm_) all_gpio_commands_.insert(all_gpio_commands_.end(), {w.lo, w.hi});
   for (const Wide& w : permit_) all_gpio_commands_.insert(all_gpio_commands_.end(), {w.lo, w.hi});
   for (const Wide& w : setpoint_) all_gpio_commands_.insert(all_gpio_commands_.end(), {w.lo, w.hi});
+  all_gpio_commands_.push_back(seal_digest_);
   for (const Command& c : all_gpio_commands_) {
     if (!c) {
       *error = "a gpio command handle is null";
       return false;
     }
   }
-  if (!permit_present_ || !verdict_ || !arm_state_ || !faults_) {
+  bool states_bound = true;
+  for (const WideState& w : {armed_request_id_, applied_seq_, sampled_at_, eval_ordinal_state_,
+                             evaluated_seq_, evaluated_ns_}) {
+    states_bound = states_bound && w.lo && w.hi;
+  }
+  if (!permit_present_ || !verdict_ || !arm_state_ || !faults_ || !eval_digest_ || !states_bound) {
     *error = "a gpio handle is null";
     return false;
   }
@@ -437,6 +494,19 @@ void ArmSystem::reset_commands() {
   }
   std::ignore = permit_present_->set_value(std::uint8_t{0}, true);
   last_request_id_ = 0;
+}
+
+void ArmSystem::publish_record(std::uint64_t ordinal, std::uint64_t seq, std::uint64_t ns,
+                               hc::HalVerdict v) {
+  eval_ordinal_ = ordinal;
+  evaluated_seq_value_ = seq;
+  evaluated_ns_value_ = ns;
+  const auto code = static_cast<std::uint8_t>(v);
+  put(eval_ordinal_state_, ordinal);
+  put(evaluated_seq_, seq);
+  put(evaluated_ns_, ns);
+  put8(verdict_, code);
+  put32(eval_digest_, hc::evaluation_digest(ordinal, seq, ns, code));
 }
 
 ArmSystem::CallbackReturn ArmSystem::on_configure(const rclcpp_lifecycle::State& /*previous*/) {
@@ -454,10 +524,15 @@ ArmSystem::CallbackReturn ArmSystem::on_configure(const rclcpp_lifecycle::State&
   }
   std::string error;
   if (!bind_handles(&error)) return fail(error);
+  if (!trace_ && !params_.hal_trace_path.empty()) {
+    trace_ = HalTrace::open(params_.hal_trace_path, now(), &error);
+    if (!trace_) return fail(error);
+  }
   set_verdict(hc::HalVerdict::kHardwareNotActive);
   put8(arm_state_, static_cast<std::uint8_t>(ArmCode::kIdle));
   put(armed_request_id_, 0);
   put(applied_seq_, 0);
+  put(sampled_at_, 0);
   put32(faults_, 0);
   for (const State& s : stop_) put8(s, static_cast<std::uint8_t>(StopCode::kNone));
 
@@ -504,7 +579,7 @@ ArmSystem::CallbackReturn ArmSystem::on_activate(const rclcpp_lifecycle::State& 
     return fail("activation refused: " + why);
   }
   active_ = true;
-  set_verdict(hc::HalVerdict::kNoPermit);
+  publish_record(0, 0, 0, hc::HalVerdict::kNoPermit);
   last_error_.clear();
   RCLCPP_INFO(get_logger(), "%s: active", info_.name.c_str());
   return CallbackReturn::SUCCESS;
@@ -528,11 +603,17 @@ ArmSystem::CallbackReturn ArmSystem::on_deactivate(const rclcpp_lifecycle::State
 }
 
 ArmSystem::CallbackReturn ArmSystem::on_cleanup(const rclcpp_lifecycle::State& /*previous*/) {
-  if (!hal_) return CallbackReturn::SUCCESS;
-  if (!stop_backend(kJoinTimeout)) {
-    return fail("the worker did not exit within 1 s; cleanup again");
+  if (hal_) {
+    if (!stop_backend(kJoinTimeout)) {
+      return fail("the worker did not exit within 1 s; cleanup again");
+    }
+    // The worker has stopped: what it dispatched is all there is to trace.
+    collect_dispatches();
+    drop_cycle();
   }
-  drop_cycle();
+  if (!end_trace()) {
+    return fail("the hal trace writer did not finish within 1 s; cleanup again");
+  }
   last_error_.clear();
   return CallbackReturn::SUCCESS;
 }
@@ -577,7 +658,9 @@ void ArmSystem::put32(const State& s, std::uint32_t value) {
   std::ignore = s->set_value(value, false);
 }
 
-void ArmSystem::set_verdict(hc::HalVerdict v) { put8(verdict_, static_cast<std::uint8_t>(v)); }
+void ArmSystem::set_verdict(hc::HalVerdict v) {
+  publish_record(eval_ordinal_, evaluated_seq_value_, evaluated_ns_value_, v);
+}
 
 void ArmSystem::publish(const hc::Feedback& fb) {
   for (std::size_t i = 0; i < hc::kJoints; ++i) {
@@ -589,6 +672,7 @@ void ArmSystem::publish(const hc::Feedback& fb) {
   put(armed_request_id_, hal_->armed_request_id());
   put(applied_seq_, fb.group_applied_source_seq.value_or(0));
   put32(faults_, fb.faults.bits());
+  put(sampled_at_, static_cast<std::uint64_t>(fb.sampled_at.ns));
 }
 
 hi::return_type ArmSystem::read(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
@@ -597,6 +681,7 @@ hi::return_type ArmSystem::read(const rclcpp::Time& /*time*/, const rclcpp::Dura
   advance(t);
   const hc::Feedback fb = hal_->read(t);
   publish(fb);
+  collect_dispatches();
   if (is_loss(fb.faults) && !error_reported_) {
     error_reported_ = true;
     return hi::return_type::ERROR;
@@ -604,16 +689,14 @@ hi::return_type ArmSystem::read(const rclcpp::Time& /*time*/, const rclcpp::Dura
   return hi::return_type::OK;
 }
 
-namespace {
-
-rc::MonoTime to_time(std::uint64_t ns) {
-  // A value past the int64 range is no instant of CLOCK_MONOTONIC: it reads as 0 (long past).
-  return rc::MonoTime{ns > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-                          ? 0
-                          : static_cast<std::int64_t>(ns)};
+bool ArmSystem::get_id(const Wide* w, hc::AuthorityId& out) {
+  std::uint64_t m = 0;
+  std::uint64_t se = 0;
+  std::uint64_t g = 0;
+  const bool ok = get(w[0], m) && get(w[1], se) && get(w[2], g);
+  out = hc::AuthorityId{rc::ManagerInstance{m}, rc::SessionId{se}, rc::Generation{g}};
+  return ok;
 }
-
-}  // namespace
 
 hi::return_type ArmSystem::write(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
   if (!hal_ || !bound_) return hi::return_type::OK;
@@ -623,44 +706,36 @@ hi::return_type ArmSystem::write(const rclcpp::Time& /*time*/, const rclcpp::Dur
   // before it was approved.
   advance(t);
 
-  // arm: a new non-zero request id posts one arm op, never waited for.
-  std::array<std::uint64_t, kArmFields.size()> a{};
-  bool arm_read = true;
-  for (std::size_t i = 0; i < a.size(); ++i) arm_read = get(arm_.at(i), a.at(i)) && arm_read;
-  const std::uint64_t request_id = a.at(4);
-  if (arm_read && request_id != 0 && request_id != last_request_id_) {
-    last_request_id_ = request_id;
-    const hc::AuthorityId id{rc::ManagerInstance{a.at(0)}, rc::SessionId{a.at(1)},
-                             rc::Generation{a.at(2)}};
-    std::ignore = hal_->arm(hc::ArmRequest{id, to_time(a.at(3)), request_id}, t);
-  }
-
-  // permit: present only when permit/present == 1 and every half was read.
-  std::array<std::uint64_t, kPermitFields.size()> p{};
-  std::uint8_t present = 0;
-  bool permit_read = get8(permit_present_, present);
-  for (std::size_t i = 0; i < p.size(); ++i)
-    permit_read = get(permit_.at(i), p.at(i)) && permit_read;
-  const bool has_permit = permit_read && present == kPresent;
-  const rc::MotionPermit permit{rc::ManagerInstance{p.at(0)}, rc::SessionId{p.at(1)},
-                                rc::Generation{p.at(2)}, to_time(p.at(3))};
-
-  std::array<std::uint64_t, kSetpointFields.size()> s{};
-  for (std::size_t i = 0; i < s.size(); ++i) std::ignore = get(setpoint_.at(i), s.at(i));
-  hc::HalSetpoint sp{};
-  sp.id = hc::AuthorityId{rc::ManagerInstance{s.at(0)}, rc::SessionId{s.at(1)},
-                          rc::Generation{s.at(2)}};
-  sp.snapshot.generation = sp.id.generation;
-  sp.snapshot.source_seq = s.at(3);
+  // Every controller-written interface, then the seal; a busy handle leaves the snapshot torn.
+  hc::CommandTransaction tx{};
+  bool read_all = get_id(arm_.data(), tx.arm.id);
+  read_all = get(arm_.at(3), tx.arm.hold_until_ns) && read_all;
+  read_all = get(arm_.at(4), tx.arm.request_id) && read_all;
+  read_all = get_id(permit_.data(), tx.permit.id) && read_all;
+  read_all = get(permit_.at(3), tx.permit.expires_ns) && read_all;
+  read_all = get8(permit_present_, tx.permit.present) && read_all;
+  read_all = get_id(setpoint_.data(), tx.setpoint.id) && read_all;
+  read_all = get(setpoint_.at(3), tx.setpoint.snapshot.source_seq) && read_all;
+  tx.setpoint.snapshot.generation = tx.setpoint.id.generation;
   for (std::size_t i = 0; i < hc::kJoints; ++i) {
     double q = std::numeric_limits<double>::quiet_NaN();
-    if (!joint_cmd_.at(i)->get_value(q, false)) q = std::numeric_limits<double>::quiet_NaN();
-    sp.snapshot.position.at(i) = q;
+    read_all = joint_cmd_.at(i)->get_value(q, false) && read_all;
+    tx.setpoint.snapshot.position.at(i) = q;
   }
+  std::uint32_t digest = 0;
+  read_all = seal_digest_->get_value(digest, false) && read_all;
 
-  hc::HalVerdict v = hal_->write(has_permit ? &permit : nullptr, sp, t);
-  if (!has_permit && v != hc::HalVerdict::kInhibited) v = hc::HalVerdict::kNoPermit;
-  set_verdict(v);
+  const hc::HalVerdict v = read_all ? hc::apply_transaction(*hal_, tx, digest, last_request_id_, t)
+                                    : hal_->refuse(hc::HalVerdict::kTornSnapshot);
+  const std::uint64_t ordinal = eval_ordinal_ + 1;
+  const std::uint64_t seq = tx.setpoint.snapshot.source_seq;
+  publish_record(ordinal, seq, static_cast<std::uint64_t>(t.ns), v);
+  if (trace_) {
+    const std::optional<rc::MonoTime> until = hal_->last_valid_until();
+    const std::int64_t valid_until_ns =
+        v == hc::HalVerdict::kSend && until.has_value() ? until->ns : 0;
+    trace_->eval(ordinal, seq, t.ns, static_cast<std::uint8_t>(v), valid_until_ns);
+  }
   return hi::return_type::OK;
 }
 

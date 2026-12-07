@@ -59,6 +59,8 @@ if(BUILD_TESTING)
     hardware_interface::hardware_interface class_loader::class_loader rclcpp::rclcpp
     hal_contract::hal_contract canopen_backend::canopen_backend canopen_master::canopen_master
     canopen_codec::canopen_codec drive_core::drive_core GTest::gtest ${CMAKE_DL_LIBS})
+  # test/fixture.hpp reads the interface names of include/arm_hw (header-only constants).
+  target_include_directories(arm_hw_unload_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_compile_definitions(arm_hw_unload_tests PRIVATE
     ARM_HW_LIBRARY="$<TARGET_FILE:arm_hw>")
   add_dependencies(arm_hw_unload_tests arm_hw)

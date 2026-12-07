@@ -86,6 +86,7 @@ enum class HalVerdict : std::uint8_t {
   kInhibited,                 // the group motion inhibit is latched (C17)
   kNotArmed,                  // active, but no arm op has completed (or a re-arm is running)
   kExpiresBeforeApplication,  // its valid_until closes before the backend could apply it (C6)
+  kTornSnapshot,  // the command transaction's seal does not match what was read (v5 D14)
 };
 
 HalVerdict from_guard(runtime_core::GuardVerdict verdict);

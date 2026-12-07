@@ -27,6 +27,7 @@
 #include "canopen_backend/socket_transport.hpp"
 #include "canopen_backend/worker.hpp"
 #include "canopen_codec/codec.hpp"
+#include "canopen_master/testing/drive_bus.hpp"
 #include "hal_contract/faults.hpp"
 #include "hal_contract/records.hpp"
 #include "runtime_core/time.hpp"
@@ -595,4 +596,107 @@ TEST(Worker, OpsQueuedWithShutdownDoNotStart) {
     EXPECT_FALSE(is_sdo_request(sent.frame) || sent.frame.cob_id == 0x000)
         << "the configure sent COB 0x" << std::hex << sent.frame.cob_id;
   }
+}
+
+namespace {
+
+// The six drive_core drives of canopen_master's DriveBus behind a logic-time transport: frames
+// cross at the instant they are sent, and the test ticks the drives every W before each wake.
+class DriveBusTransport final : public cb::Transport {
+ public:
+  DriveBusTransport(canopen_master::testing::DriveBus* bus, const rc::MonoTime* now,
+                    std::uint64_t* tpdos)
+      : bus_(bus), now_(now), tpdos_(tpdos) {}
+  void send(const cc::Frame& frame) override { route(bus_->deliver(frame, *now_)); }
+  std::vector<cc::Frame> poll() override {
+    std::vector<cc::Frame> out;
+    out.swap(rx_);
+    return out;
+  }
+  void route(const std::vector<canopen_master::testing::DriveFrame>& frames) {
+    for (const canopen_master::testing::DriveFrame& d : frames) {
+      const std::uint16_t cob = d.frame.cob_id;
+      if ((cob > 0x180 && cob <= 0x186) || (cob > 0x280 && cob <= 0x286) ||
+          (cob > 0x380 && cob <= 0x386)) {
+        ++*tpdos_;
+      }
+      rx_.push_back(d.frame);
+    }
+  }
+
+ private:
+  canopen_master::testing::DriveBus* bus_;
+  const rc::MonoTime* now_;
+  std::uint64_t* tpdos_;
+  std::vector<cc::Frame> rx_;
+};
+
+}  // namespace
+
+// forward_dispatch alone (v5 D14): an armed group under a new command every T_bus for 1 s, with
+// the drives' TPDOs on the bus, forwards only dispatch records, and the 256-slot event queue
+// never fills although its reader takes nothing for the whole second.
+TEST(Worker, ForwardDispatchOnly) {
+  rc::MonoTime now = kT0;
+  std::uint64_t tpdos = 0;
+  canopen_master::testing::DriveBus bus(now);
+  auto owned = std::make_unique<DriveBusTransport>(&bus, &now, &tpdos);
+  DriveBusTransport* transport = owned.get();
+  cb::WorkerOptions options;
+  options.forward_dispatch = true;
+  cb::Worker w(config(), std::move(owned), options);
+  transport->route(bus.power_on(now));
+  const auto wake = [&] {
+    now = now + kW;
+    transport->route(bus.tick(now));
+    w.run_once(now);
+  };
+  // Past the drives' boot quarantine.
+  for (int k = 0; k < 100; ++k) wake();
+  const auto run_op = [&](std::uint64_t op, rc::Duration limit) {
+    const rc::MonoTime end = now + limit;
+    while (w.op_state(op) == hc::OpState::kPending && now < end) wake();
+    return w.op_state(op);
+  };
+  const hc::AuthorityId id{rc::ManagerInstance{1}, rc::SessionId{1}, rc::Generation{1}};
+  w.configure(hc::OpTicket{1, now + hc::kConfigureTimeout}, now);
+  ASSERT_EQ(run_op(1, hc::kConfigureTimeout), hc::OpState::kSucceeded) << "INCONCLUSIVE";
+  w.activate(hc::OpTicket{2, now + hc::kActivateTimeout}, now);
+  ASSERT_EQ(run_op(2, hc::kActivateTimeout), hc::OpState::kSucceeded) << "INCONCLUSIVE";
+  w.arm(hc::OpTicket{3, now + hc::kArmTimeout}, hc::ArmRequest{id, now + rc::milliseconds(900), 3},
+        now);
+  ASSERT_EQ(run_op(3, hc::kArmTimeout), hc::OpState::kSucceeded) << "INCONCLUSIVE";
+  // Whatever the bring-up forwarded is taken now; from here the reader takes nothing.
+  while (w.pop_event()) {
+  }
+  const std::uint64_t tpdos_before = tpdos;
+  const std::uint64_t forwarded_before = w.stats().events_forwarded;
+  const hc::Joints at = w.poll(now).position;
+  std::uint64_t seq = 0;
+  for (int k = 0; k < 500; ++k) {  // 1 s of W
+    if (k % 5 == 0) {
+      w.submit(hc::ApprovedCommand{id, ++seq, at, now, now + rc::milliseconds(40)}, now);
+    }
+    wake();
+  }
+  ASSERT_GE(tpdos - tpdos_before, 500U) << "INCONCLUSIVE: too little TPDO traffic";
+  ASSERT_FALSE(w.inhibited()) << "INCONCLUSIVE: the group stopped";
+  const cb::WorkerStats s = w.stats();
+  EXPECT_EQ(s.event_overflows, 0U);
+  EXPECT_FALSE(w.poll(now).faults.has(hc::Fault::kEventOverflow));
+  std::size_t dispatches = 0;
+  std::size_t approved = 0;
+  std::uint64_t last_source = 0;
+  while (const std::optional<cb::WorkerEvent> e = w.pop_event()) {
+    ASSERT_EQ(e->kind, cb::WorkerEvent::Kind::kDispatch) << "a non-dispatch event was forwarded";
+    ++dispatches;
+    if (e->approved) {
+      ++approved;
+      EXPECT_GT(e->source_seq, last_source);
+      last_source = e->source_seq;
+    }
+  }
+  EXPECT_GE(approved, 90U) << "dispatches " << dispatches;
+  EXPECT_LT(dispatches, cb::kEventQueueCapacity);
+  EXPECT_EQ(s.events_forwarded - forwarded_before, dispatches);
 }

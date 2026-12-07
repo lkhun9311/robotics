@@ -106,6 +106,8 @@ const char* to_string(HalVerdict verdict) {
       return "NOT_ARMED";
     case HalVerdict::kExpiresBeforeApplication:
       return "EXPIRES_BEFORE_APPLICATION";
+    case HalVerdict::kTornSnapshot:
+      return "TORN_SNAPSHOT";
   }
   return "UNKNOWN";
 }
@@ -259,6 +261,7 @@ OpHandle Hal::configure(rc::MonoTime now) {
   pending_arm_op_ = 0;
   adopted_.reset();
   last_submitted_.reset();
+  last_valid_until_.reset();
   guard_.reset_reference();
   const rc::MonoTime deadline = now + kConfigureTimeout;
   OpSlot& slot = post(OpKind::kConfigure);
@@ -315,6 +318,7 @@ OpHandle Hal::deactivate(rc::MonoTime now) {
   pending_arm_op_ = 0;
   adopted_.reset();
   last_submitted_.reset();
+  last_valid_until_.reset();
   guard_.reset_reference();
   const rc::MonoTime deadline = now + kDeactivateTimeout;
   OpSlot& slot = post(OpKind::kDeactivate);
@@ -356,36 +360,40 @@ std::optional<AuthorityId> Hal::adopted() {
   return adopted_;
 }
 
-HalVerdict Hal::refuse(HalVerdict verdict) {
+HalVerdict Hal::reject(HalVerdict verdict) {
   if (verdict != HalVerdict::kDuplicate) guard_.reset_reference();
   return verdict;
+}
+
+HalVerdict Hal::refuse(HalVerdict verdict) {
+  return reject(backend_->inhibited() ? HalVerdict::kInhibited : verdict);
 }
 
 HalVerdict Hal::write(const rc::MotionPermit* permit, const HalSetpoint& setpoint,
                       rc::MonoTime now) {
   refresh();
-  if (backend_->inhibited()) return refuse(HalVerdict::kInhibited);
-  if (!active_) return refuse(HalVerdict::kHardwareNotActive);
+  if (backend_->inhibited()) return reject(HalVerdict::kInhibited);
+  if (!active_) return reject(HalVerdict::kHardwareNotActive);
   if (arm_state_ != ArmState::kArmed || !adopted_.has_value()) {
-    return refuse(HalVerdict::kNotArmed);
+    return reject(HalVerdict::kNotArmed);
   }
   const AuthorityId& id = *adopted_;
-  if (permit == nullptr) return refuse(HalVerdict::kNoPermit);
+  if (permit == nullptr) return reject(HalVerdict::kNoPermit);
   if (permit->manager != id.manager || permit->session != id.session ||
       permit->generation != id.generation) {
-    return refuse(HalVerdict::kIdentityMismatch);
+    return reject(HalVerdict::kIdentityMismatch);
   }
   if (setpoint.id != id || setpoint.snapshot.generation != setpoint.id.generation) {
-    return refuse(HalVerdict::kIdentityMismatch);
+    return reject(HalVerdict::kIdentityMismatch);
   }
   if (last_submitted_.has_value() && last_submitted_->id == setpoint.id) {
     if (setpoint.snapshot.source_seq == last_submitted_->source_seq) {
-      return refuse(setpoint.snapshot.position == last_submitted_->position
+      return reject(setpoint.snapshot.position == last_submitted_->position
                         ? HalVerdict::kDuplicate
                         : HalVerdict::kDuplicateMismatch);
     }
     if (setpoint.snapshot.source_seq < last_submitted_->source_seq) {
-      return refuse(HalVerdict::kRegression);
+      return reject(HalVerdict::kRegression);
     }
   }
 
@@ -400,11 +408,11 @@ HalVerdict Hal::write(const rc::MotionPermit* permit, const HalSetpoint& setpoin
                                             : feedback_.sampled_at;
   in.feedback_position = feedback_.position;
   const rc::GuardVerdict guard_verdict = guard_.check(in, now);
-  if (guard_verdict != rc::GuardVerdict::kSend) return refuse(from_guard(guard_verdict));
+  if (guard_verdict != rc::GuardVerdict::kSend) return reject(from_guard(guard_verdict));
 
   const rc::MonoTime valid_until = rc::clamp_expiry(now + lease_, permit->expires_at);
   if (!backend_->can_apply(valid_until, now)) {
-    return refuse(HalVerdict::kExpiresBeforeApplication);
+    return reject(HalVerdict::kExpiresBeforeApplication);
   }
   ApprovedCommand command{};
   command.id = setpoint.id;
@@ -414,6 +422,7 @@ HalVerdict Hal::write(const rc::MotionPermit* permit, const HalSetpoint& setpoin
   command.valid_until = valid_until;
   backend_->submit(command, now);
   last_submitted_ = LastSubmitted{command.id, command.source_seq, command.position};
+  last_valid_until_ = valid_until;
   return HalVerdict::kSend;
 }
 

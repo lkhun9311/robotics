@@ -10,6 +10,7 @@
 
 #include "hal_contract/hal.hpp"
 #include "hal_contract/records.hpp"
+#include "hal_contract/transaction.hpp"
 #include "runtime_core/capability.hpp"
 
 // The ros2_control interface of the arm (C12) and the plugin parameters (C2, C20), without ROS
@@ -23,9 +24,18 @@
 //   permit   (command)  manager_lo/hi session_lo/hi generation_lo/hi expires_ns_lo/hi
 //                       present (uint8)
 //   setpoint (command)  manager_lo/hi session_lo/hi generation_lo/hi seq_lo/hi
+//   seal     (command)  digest (hal_contract::transaction_digest of the values above and the six
+//                       joint positions, written last by the controller; v5 D14)
 //   hal      (state)    verdict (uint8, HalVerdict) arm_state (uint8, ArmCode)
 //                       armed_request_id_lo/hi applied_seq_lo/hi faults (FaultSet bits)
 //                       stop_status_1..6 (uint8, StopCode, joint order)
+//                       sampled_at_ns_lo/hi (Feedback::sampled_at, a source time; v5 D15)
+//                       the evaluation record of the last write(), eval_digest written last:
+//                       eval_ordinal_lo/hi (+1 per write() since activation)
+//                       evaluated_seq_lo/hi (the transaction's setpoint seq)
+//                       evaluated_ns_lo/hi (the instant write() evaluated at)
+//                       verdict (above)
+//                       eval_digest (hal_contract::evaluation_digest of the four)
 // HANDLE_DATATYPE of hardware_interface 4.48.1 has no 64-bit integer, so 64-bit values travel as
 // exact 32-bit halves (a double would lose 2^53 + 1).
 // Every GPIO command interface must have an explicit initial_value of 0 in the URDF: ros2_control
@@ -51,7 +61,9 @@ constexpr std::uint64_t join(Halves h) {
 inline constexpr std::string_view kArmGpio = "arm";
 inline constexpr std::string_view kPermitGpio = "permit";
 inline constexpr std::string_view kSetpointGpio = "setpoint";
+inline constexpr std::string_view kSealGpio = "seal";
 inline constexpr std::string_view kHalGpio = "hal";
+inline constexpr std::string_view kDigest = "digest";
 
 // The 64-bit fields of each command GPIO, in order; each is `<field>_lo` and `<field>_hi`.
 inline constexpr std::array<std::string_view, 5> kArmFields{"manager", "session", "generation",
@@ -68,6 +80,11 @@ inline constexpr std::string_view kArmedRequestId = "armed_request_id";
 inline constexpr std::string_view kAppliedSeq = "applied_seq";
 inline constexpr std::string_view kFaults = "faults";
 inline constexpr std::string_view kStopStatus = "stop_status_";
+inline constexpr std::string_view kSampledAtNs = "sampled_at_ns";
+inline constexpr std::string_view kEvalOrdinal = "eval_ordinal";
+inline constexpr std::string_view kEvaluatedSeq = "evaluated_seq";
+inline constexpr std::string_view kEvaluatedNs = "evaluated_ns";
+inline constexpr std::string_view kEvalDigest = "eval_digest";
 
 // hal/arm_state.
 enum class ArmCode : std::uint8_t { kIdle = 0, kArming = 1, kArmed = 2, kFailed = 3 };
@@ -78,7 +95,7 @@ enum class StopCode : std::uint8_t { kNone = 0, kStopping = 1, kConfirmed = 2, k
 StopCode stop_code(hal_contract::StopStatus status);
 
 // permit/present must equal exactly this; any other value is no permit.
-inline constexpr std::uint8_t kPresent = 1;
+inline constexpr std::uint8_t kPresent = hal_contract::kPresent;
 
 // Faults that make read() return ERROR (once per configure cycle): the loss of the transport or of
 // a drive (spec §8.2).

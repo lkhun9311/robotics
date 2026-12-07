@@ -216,9 +216,9 @@ struct WorkerState {
   }
 
   void forward(const WorkerEvent& e) {
-    if (!options.forward_events) {
-      return;
-    }
+    const bool wanted = options.forward_events ||
+                        (options.forward_dispatch && e.kind == WorkerEvent::Kind::kDispatch);
+    if (!wanted) return;
     if (events.push(e)) {
       ++stats.events_forwarded;
     } else {
@@ -371,7 +371,7 @@ struct WorkerState {
   bool has_session() const { return backend && backend->config_error().empty(); }
 
   void forward_dispatches(rc::MonoTime now) {
-    if (!has_session() || !options.forward_events) return;
+    if (!has_session() || !(options.forward_events || options.forward_dispatch)) return;
     const cm::VdriveSession& session = backend->session();
     for (;;) {
       const auto next = static_cast<std::uint16_t>(last_dispatch + 1U);
