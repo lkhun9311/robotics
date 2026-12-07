@@ -8,6 +8,8 @@ HAL_TRACE_SAMPLE_OUT=<path>.
 import json
 from pathlib import Path
 
+import pytest
+
 from oracle.bpath_schema import STREAMS, load_stream
 
 SAMPLE = Path(__file__).parent / "data" / "hal_trace_direct.jsonl"
@@ -55,6 +57,17 @@ def test_cut_short_last_line_is_dropped_and_incomplete(tmp_path):
     assert result.status == "incomplete"
     assert result.dropped_partial_line
     assert len(result.records) == len(records)
+
+
+@pytest.mark.parametrize("tail", ['{"kind":"eval"', "garbage"])
+def test_cut_short_line_after_exit_is_invalid(tmp_path, tail):
+    # A complete trace followed by unterminated data is not a complete trace.
+    p = tmp_path / "t.jsonl"
+    p.write_text(SAMPLE.read_text(encoding="utf-8") + tail, encoding="utf-8")
+    result = load_stream(p, "hal")
+    assert result.status == "invalid", result.status
+    assert "after exit" in result.error
+    assert result.dropped_partial_line
 
 
 def test_unparsable_line_with_newline_is_invalid(tmp_path):

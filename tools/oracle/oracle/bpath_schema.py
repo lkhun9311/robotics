@@ -15,6 +15,7 @@ Statuses: ok; missing, empty, invalid (with the line number in `error`); incompl
 did not reach its last record kind, the mark of a process that did not end cleanly).
 A last line without its newline that does not parse (a write cut short by a kill) is dropped and
 the stream is then incomplete.
+After the stream's last record kind such a line is invalid, as any record there is.
 """
 from __future__ import annotations
 
@@ -300,6 +301,11 @@ def load_stream(path, name: str) -> StreamResult:
             record = json.loads(line)
         except json.JSONDecodeError as exc:
             if cut_short and number == len(lines):
+                if records and records[-1]["kind"] == stream.last:
+                    # The stream had ended: nothing, cut short or not, may follow its last record.
+                    return StreamResult("invalid", records,
+                                        f"line {number}: a cut-short line after {stream.last}",
+                                        dropped_partial_line=True)
                 dropped = True
                 break
             return StreamResult("invalid", records, f"line {number}: {exc}")
