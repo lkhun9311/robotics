@@ -113,7 +113,7 @@ TEST(Core, AcceptAndUpdateDoNotAllocate) {
   h.manager = 100;
   h.link_session = 7;
 
-  HalView view{};
+  HalView view{.feedback_sealed = true};
   view.measured = kStart;
   std::uint64_t forwarded = 0;
   int written = 0;

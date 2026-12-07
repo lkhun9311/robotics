@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -25,10 +26,16 @@
 #include "controller_manager/controller_manager.hpp"
 #include "controller_manager_msgs/srv/switch_controller.hpp"
 #include "hal_contract/records.hpp"
+#include "hardware_interface/component_parser.hpp"
+#include "hardware_interface/loaned_command_interface.hpp"
+#include "hardware_interface/loaned_state_interface.hpp"
 #include "hardware_interface/resource_manager.hpp"
+#include "hardware_interface/types/hardware_component_params.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
 #include "permit_trajectory_controller/controller.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_lifecycle/state.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -53,84 +60,20 @@ struct Eval {
   std::uint8_t verdict{0};
 };
 
-class CmRig {
+// What a test drives on either rig: cycles every 10 ms of the fake clock, the manager's permits,
+// and each update's cycle record.
+class LoopRig {
  public:
-  CmRig() {
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    // The hardware is configured and activated in real time (its lifecycle ops are awaited).
-    auto rm = std::make_unique<hi::ResourceManager>(
-        urdf(dir_.file("hal.jsonl")), std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME),
-        rclcpp::get_logger("resource_manager"), true, 100);
-    cm_ = std::make_shared<controller_manager::ControllerManager>(
-        std::move(rm), executor_, "cm" + std::to_string(counter_++));
-    // From here one fake clock drives both plugins.
-    g_now.store(rc::SystemMonotonicClock{}.now().ns);
-    arm_hw::testing::set_clock(&fake_now);
-    ptc::testing::set_clock(&fake_now);
-    controller_ = std::make_shared<ptc::PermitTrajectoryController>();
-    if (!cm_->add_controller(controller_, kName,
-                             "permit_trajectory_controller/PermitTrajectoryController")) {
-      throw std::runtime_error("add_controller failed");
-    }
-    const auto results = controller_->get_node()->set_parameters(
-        {rclcpp::Parameter("joints",
-                           std::vector<std::string>(kJointNames.begin(), kJointNames.end())),
-         rclcpp::Parameter("ipc_path", dir_.file("ipc.sock")),
-         rclcpp::Parameter("trace_path", dir_.file("controller.jsonl")),
-         rclcpp::Parameter("v_max", 1.0), rclcpp::Parameter("a_max", 10.0),
-         rclcpp::Parameter("continuity_tol", 1e-3), rclcpp::Parameter("goal_tol", 0.01),
-         rclcpp::Parameter("position_min", std::vector<double>(6, -kPositionLimit)),
-         rclcpp::Parameter("position_max", std::vector<double>(6, kPositionLimit))});
-    for (const auto& r : results) {
-      if (!r.successful) throw std::runtime_error("parameter: " + r.reason);
-    }
-    if (cm_->configure_controller(kName) != controller_interface::return_type::OK) {
-      throw std::runtime_error("configure failed: " + controller_->last_error());
-    }
-    switch_to(true);
-  }
-  ~CmRig() {
-    try {
-      if (!finished_) std::ignore = finish();
-    } catch (const std::exception& e) {
-      ADD_FAILURE() << "teardown: " << e.what();
-    }
-    arm_hw::testing::set_clock(nullptr);
-    ptc::testing::set_clock(nullptr);
-  }
-  CmRig(const CmRig&) = delete;
-  CmRig& operator=(const CmRig&) = delete;
-
-  std::string ipc() const { return dir_.file("ipc.sock"); }
+  virtual ~LoopRig() = default;
+  LoopRig() = default;
+  LoopRig(const LoopRig&) = delete;
+  LoopRig& operator=(const LoopRig&) = delete;
 
   // One read/update/write cycle `step` after the previous one.
   void cycle(rc::Duration step = kT) {
     advance(step);
-    const rclcpp::Time t(g_now.load(), RCL_STEADY_TIME);
-    const rclcpp::Duration period = rclcpp::Duration::from_nanoseconds(step.ns);
-    cm_->read(t, period);
-    std::ignore = cm_->update(t, period);
-    cm_->write(t, period);
-    if (controller_->get_lifecycle_state().id() ==
-            lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
-        controller_->last_cycle().ordinal != (cycles.empty() ? 0 : cycles.back().ordinal)) {
-      cycles.push_back(controller_->last_cycle());
-    }
-  }
-
-  // switch_controller blocks until the control loop runs the switch: it is called on another
-  // thread while this one keeps cycling.
-  void switch_to(bool active) {
-    const std::vector<std::string> on{kName};
-    const std::vector<std::string> none{};
-    auto done = std::async(std::launch::async, [&] {
-      return cm_->switch_controller(active ? on : none, active ? none : on, Switch::Request::STRICT,
-                                    true, rclcpp::Duration::from_seconds(5.0));
-    });
-    while (done.wait_for(Ms(1)) != std::future_status::ready) cycle();
-    if (done.get() != controller_interface::return_type::OK) {
-      throw std::runtime_error("switch_controller failed");
-    }
+    run(rclcpp::Time(g_now.load(), RCL_STEADY_TIME), rclcpp::Duration::from_nanoseconds(step.ns));
+    record();
   }
 
   // Sends a permit for 48 ms, waits until the controller has queued it, then one cycle.
@@ -183,6 +126,94 @@ class CmRig {
 
   double joint0() const { return static_cast<double>(cycles.back().measured_urad[0]) * 1e-6; }
 
+  std::vector<tc::CycleRecord> cycles;
+  mi::Point target{};
+
+ protected:
+  // The hardware's read, the controller's update and the hardware's write at `t`.
+  virtual void run(const rclcpp::Time& t, const rclcpp::Duration& period) = 0;
+  // Keeps the cycle record of an update the active controller ran.
+  void record() {
+    if (controller_->get_lifecycle_state().id() ==
+            lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
+        controller_->last_cycle().ordinal != (cycles.empty() ? 0 : cycles.back().ordinal)) {
+      cycles.push_back(controller_->last_cycle());
+    }
+  }
+  static std::vector<rclcpp::Parameter> parameters(const TempDir& dir) {
+    return {rclcpp::Parameter("joints",
+                              std::vector<std::string>(kJointNames.begin(), kJointNames.end())),
+            rclcpp::Parameter("ipc_path", dir.file("ipc.sock")),
+            rclcpp::Parameter("trace_path", dir.file("controller.jsonl")),
+            rclcpp::Parameter("v_max", 1.0),
+            rclcpp::Parameter("a_max", 10.0),
+            rclcpp::Parameter("continuity_tol", 1e-3),
+            rclcpp::Parameter("goal_tol", 0.01),
+            rclcpp::Parameter("position_min", std::vector<double>(6, -kPositionLimit)),
+            rclcpp::Parameter("position_max", std::vector<double>(6, kPositionLimit))};
+  }
+
+  std::shared_ptr<ptc::PermitTrajectoryController> controller_;
+  std::uint64_t sent_{0};
+};
+
+class CmRig : public LoopRig {
+ public:
+  CmRig() {
+    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    // The hardware is configured and activated in real time (its lifecycle ops are awaited).
+    auto rm = std::make_unique<hi::ResourceManager>(
+        urdf(dir_.file("hal.jsonl")), std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME),
+        rclcpp::get_logger("resource_manager"), true, 100);
+    cm_ = std::make_shared<controller_manager::ControllerManager>(
+        std::move(rm), executor_, "cm" + std::to_string(counter_++));
+    // From here one fake clock drives both plugins.
+    g_now.store(rc::SystemMonotonicClock{}.now().ns);
+    arm_hw::testing::set_clock(&fake_now);
+    ptc::testing::set_clock(&fake_now);
+    controller_ = std::make_shared<ptc::PermitTrajectoryController>();
+    if (!cm_->add_controller(controller_, kName,
+                             "permit_trajectory_controller/PermitTrajectoryController")) {
+      throw std::runtime_error("add_controller failed");
+    }
+    const auto results = controller_->get_node()->set_parameters(parameters(dir_));
+    for (const auto& r : results) {
+      if (!r.successful) throw std::runtime_error("parameter: " + r.reason);
+    }
+    if (cm_->configure_controller(kName) != controller_interface::return_type::OK) {
+      throw std::runtime_error("configure failed: " + controller_->last_error());
+    }
+    switch_to(true);
+  }
+  ~CmRig() override {
+    try {
+      if (!finished_) std::ignore = finish();
+    } catch (const std::exception& e) {
+      ADD_FAILURE() << "teardown: " << e.what();
+    }
+    arm_hw::testing::set_clock(nullptr);
+    ptc::testing::set_clock(nullptr);
+  }
+  CmRig(const CmRig&) = delete;
+  CmRig& operator=(const CmRig&) = delete;
+
+  std::string ipc() const { return dir_.file("ipc.sock"); }
+
+  // switch_controller blocks until the control loop runs the switch: it is called on another thread
+  // while this one keeps cycling.
+  void switch_to(bool active) {
+    const std::vector<std::string> on{kName};
+    const std::vector<std::string> none{};
+    auto done = std::async(std::launch::async, [&] {
+      return cm_->switch_controller(active ? on : none, active ? none : on, Switch::Request::STRICT,
+                                    true, rclcpp::Duration::from_seconds(5.0));
+    });
+    while (done.wait_for(Ms(1)) != std::future_status::ready) cycle();
+    if (done.get() != controller_interface::return_type::OK) {
+      throw std::runtime_error("switch_controller failed");
+    }
+  }
+
   // Deactivates, cleans up and destroys the manager (the HAL trace is then complete) and returns
   // the HAL trace's evals of the last activation.
   std::vector<Eval> finish() {
@@ -211,18 +242,111 @@ class CmRig {
     return evals;
   }
 
-  std::vector<tc::CycleRecord> cycles;
-  mi::Point target{};
   std::string hal_note;
+
+ protected:
+  void run(const rclcpp::Time& t, const rclcpp::Duration& period) override {
+    cm_->read(t, period);
+    std::ignore = cm_->update(t, period);
+    cm_->write(t, period);
+  }
 
  private:
   inline static int counter_ = 0;
   TempDir dir_;
   std::shared_ptr<rclcpp::Executor> executor_;
   std::shared_ptr<controller_manager::ControllerManager> cm_;
-  std::shared_ptr<ptc::PermitTrajectoryController> controller_;
-  std::uint64_t sent_{0};
   bool finished_{false};
+};
+
+// The controller and arm_hw/DirectArmHw (test/arm_direct.urdf) over the handles the hardware
+// exports, with no controller manager in between, so a test can hold one of those handles busy
+// while the hardware publishes.
+class HwRig : public LoopRig {
+ public:
+  HwRig() {
+    hi::HardwareComponentParams p;
+    p.hardware_info = hi::parse_control_resources_from_urdf(urdf(dir_.file("hal.jsonl"))).at(0);
+    p.clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+    p.logger = rclcpp::get_logger("hw_rig");
+    hw_ = std::make_unique<arm_hw::DirectArmHw>();
+    if (hw_->init(p) != hi::CallbackReturn::SUCCESS) throw std::runtime_error("hardware init");
+    for (const auto& s : hw_->on_export_state_interfaces()) state_[s->get_name()] = s;
+    for (const auto& c : hw_->on_export_command_interfaces()) command_[c->get_name()] = c;
+    // The hardware is configured and activated in real time (its lifecycle ops are awaited).
+    const rclcpp_lifecycle::State any;
+    if (hw_->on_configure(any) != hi::CallbackReturn::SUCCESS ||
+        hw_->on_activate(any) != hi::CallbackReturn::SUCCESS) {
+      throw std::runtime_error("hardware start: " + hw_->last_error());
+    }
+    g_now.store(rc::SystemMonotonicClock{}.now().ns);
+    arm_hw::testing::set_clock(&fake_now);
+    ptc::testing::set_clock(&fake_now);
+    controller_ = std::make_shared<ptc::PermitTrajectoryController>();
+    controller_interface::ControllerInterfaceParams params;
+    params.controller_name = std::string(kName) + "_hw" + std::to_string(counter_++);
+    params.update_rate = 100;
+    params.controller_manager_update_rate = 100;
+    params.node_options = rclcpp::NodeOptions().parameter_overrides(parameters(dir_));
+    if (controller_->init(params) != controller_interface::return_type::OK ||
+        controller_->configure().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE) {
+      throw std::runtime_error("controller configure: " + controller_->last_error());
+    }
+    std::vector<hi::LoanedCommandInterface> cmd;
+    std::vector<hi::LoanedStateInterface> st;
+    for (const std::string& n : controller_->command_interface_configuration().names) {
+      cmd.emplace_back(command_.at(n), nullptr);
+    }
+    for (const std::string& n : controller_->state_interface_configuration().names) {
+      st.emplace_back(state_.at(n), nullptr);
+    }
+    controller_->assign_interfaces(std::move(cmd), std::move(st));
+    // The first read publishes a sample before the controller starts from it.
+    cycle();
+    if (controller_->get_node()->activate().id() !=
+        lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
+      throw std::runtime_error("controller activate: " + controller_->last_error());
+    }
+  }
+  ~HwRig() override {
+    const rclcpp_lifecycle::State any;
+    std::ignore = controller_->get_node()->deactivate();
+    controller_->release_interfaces();
+    std::ignore = controller_->get_node()->cleanup();
+    // The hardware awaits its deactivation on a clock that moves.
+    arm_hw::testing::set_clock(nullptr);
+    ptc::testing::set_clock(nullptr);
+    std::ignore = hw_->on_deactivate(any);
+    std::ignore = hw_->on_cleanup(any);
+  }
+  HwRig(const HwRig&) = delete;
+  HwRig& operator=(const HwRig&) = delete;
+
+  std::string ipc() const { return dir_.file("ipc.sock"); }
+  // While this is set, the named state handle is held busy for the hardware's read only.
+  std::string busy_during_read;
+
+ protected:
+  void run(const rclcpp::Time& t, const rclcpp::Duration& period) override {
+    if (busy_during_read.empty()) {
+      std::ignore = hw_->read(t, period);
+    } else {
+      BusyHandle busy(state_.at(busy_during_read));
+      std::ignore = hw_->read(t, period);
+    }
+    if (controller_->get_lifecycle_state().id() ==
+        lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
+      std::ignore = controller_->update(t, period);
+    }
+    std::ignore = hw_->write(t, period);
+  }
+
+ private:
+  inline static int counter_ = 0;
+  TempDir dir_;
+  std::unique_ptr<arm_hw::DirectArmHw> hw_;
+  std::map<std::string, hi::StateInterface::ConstSharedPtr> state_;
+  std::map<std::string, hi::CommandInterface::SharedPtr> command_;
 };
 
 // The first `n` cycles (those before the switch that ended the run).
@@ -405,4 +529,41 @@ TEST(ControllerWithDirectArmHw, LateUpdateDoesNotTripGuard) {
     EXPECT_NE(v, Verdict::kDuplicateMismatch) << e.ordinal;
   }
   expect_one_eval_per_cycle(cycles, evals);
+}
+
+// The hardware publishes a sample while joint 0's position handle is busy, so that position keeps
+// the sample before; the handle is free again by the controller's update.
+// The controller takes no part of that sample: a newer sample time never comes with joint 0's
+// position of the sample before while joint 0 moves.
+TEST(ControllerWithDirectArmHw, PartlyPublishedSampleIsNotTaken) {
+  HwRig rig;
+  Manager m(rig.ipc(), 500, 3);
+  ASSERT_TRUE(m.connected());
+  rig.arm_and_hold(m);
+  rig.send_move(m, 0.3, 1);
+  bool moving = false;
+  for (int k = 0; k < 100 && !moving; ++k) {
+    rig.renewed_cycle(m, kG1);
+    const std::size_t n = rig.cycles.size();
+    moving =
+        n >= 2 && rig.cycles[n - 1].output_state == mi::OutputState::kExecuting &&
+        std::abs(rig.cycles[n - 1].measured_urad[0] - rig.cycles[n - 2].measured_urad[0]) > 100;
+  }
+  ASSERT_TRUE(moving) << "INCONCLUSIVE: joint 0 never moved";
+  const tc::CycleRecord before = rig.cycles.back();
+  rig.busy_during_read = std::string(kJointNames[0]) + "/position";
+  rig.renewed_cycle(m, kG1);
+  rig.busy_during_read.clear();
+  const tc::CycleRecord after = rig.cycles.back();
+  if (after.hal_sampled_ns != before.hal_sampled_ns) {
+    EXPECT_NE(after.measured_urad[0], before.measured_urad[0])
+        << "sample at " << after.hal_sampled_ns
+        << " taken with joint 0's position of the sample at " << before.hal_sampled_ns;
+  } else {
+    EXPECT_EQ(after.measured_urad, before.measured_urad) << "the kept sample changed";
+  }
+  // The next sample, published whole, is taken.
+  rig.renewed_cycle(m, kG1);
+  EXPECT_GT(rig.cycles.back().hal_sampled_ns, after.hal_sampled_ns);
+  EXPECT_NE(rig.cycles.back().measured_urad[0], before.measured_urad[0]);
 }

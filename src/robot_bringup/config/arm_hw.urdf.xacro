@@ -7,6 +7,8 @@
   otherwise start an integer handle at its maximum); 64-bit values travel as uint32 halves.
   The controller writes seal/digest last, over every value it wrote; the plugin acts on nothing
   whose seal does not match (hal_contract/transaction.hpp).
+  The plugin writes hal/feedback_digest last, over one feedback sample; the controller takes no
+  sample whose seal does not match.
   hal_trace_path, when not empty, is where the plugin writes its HAL trace (JSON lines).
   xacro arm_hw.urdf.xacro plugin:=arm_hw/CanopenArmHw can_interface:=vcan_host ...
 -->
@@ -121,6 +123,7 @@
       <xacro:wide field="evaluated_seq" kind="state"/>
       <xacro:wide field="evaluated_ns" kind="state"/>
       <state_interface name="eval_digest" data_type="uint32"><param name="initial_value">0</param></state_interface>
+      <state_interface name="feedback_digest" data_type="uint32"><param name="initial_value">0</param></state_interface>
     </gpio>
   </ros2_control>
 </robot>

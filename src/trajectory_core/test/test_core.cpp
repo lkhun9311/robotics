@@ -173,6 +173,26 @@ TEST(Core, HoldFrozenWhenHalArmed) {
   EXPECT_EQ(rig.records<HoldFreezeRecord>().size(), 1U);
 }
 
+// An unsealed feedback sample freezes no hold, even with the arm confirmation in it.
+// The next sealed sample with the confirmation freezes the hold to its positions.
+TEST(Core, UnsealedSampleFreezesNoHold) {
+  CoreRig rig;
+  rig.arm(kG1, 1, at_ms(0));
+  const std::uint64_t forwarded = tx_of(rig.update(at_ms(0))).tx.arm.request_id;
+  rig.view_.feedback_sealed = false;
+  rig.view_.arm_state = kArmed;
+  rig.view_.armed_request_id = forwarded;
+  rig.update(at_ms(10));
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kFollowing);
+  EXPECT_TRUE(rig.records<HoldFreezeRecord>().empty());
+  rig.view_.feedback_sealed = true;
+  rig.view_.measured[1] += 0.0002;
+  const Joints frozen = rig.view_.measured;
+  EXPECT_EQ(positions(rig.update(at_ms(20))), frozen);
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kHolding);
+  EXPECT_EQ(rig.records<HoldFreezeRecord>().size(), 1U);
+}
+
 TEST(Core, QueuedMessagesOfOldEpochDiscarded) {
   Holding h;
   CoreRig& rig = h.rig;
@@ -393,6 +413,49 @@ TEST(Core, GoalOnlyAfterTerminalApplied) {
   rig.view_.sampled_at = at_us(++sample);
   rig.update(at_ms(t));
   EXPECT_TRUE(rig.core().status().goal_reached);
+}
+
+// An unsealed feedback sample is no goal sample, however new its sampled_at, and it does not reset
+// the count either.
+TEST(Core, UnsealedSampleIsNoGoalSample) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  rig.auto_sample_ = false;
+  const auto pts = offsets(positions(h.hold), 2, {0.0, 0.0005, 0.001});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  std::int64_t t = 10;
+  std::int64_t sample = 0;
+  std::uint64_t terminal = 0;
+  rig.view_.measured = pts.back();
+  for (int k = 0; k < 3; ++k, t += 10) {
+    rig.view_.sampled_at = at_us(++sample);
+    terminal = seq_of(rig.update(at_ms(t)));
+  }
+  rig.view_.applied_seq = terminal - 1;
+  rig.view_.sampled_at = at_us(++sample);
+  rig.update(at_ms(t));
+  t += 10;
+  ASSERT_EQ(rig.core().status().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  rig.view_.applied_seq = terminal;
+  for (int k = 0; k < 4; ++k, t += 10) {
+    rig.view_.sampled_at = at_us(++sample);
+    rig.update(at_ms(t));
+  }
+  ASSERT_FALSE(rig.core().status().goal_reached) << "INCONCLUSIVE";
+  // Unsealed, at the goal or off it: neither counts nor resets.
+  rig.view_.feedback_sealed = false;
+  for (const double off : {0.0, 0.5}) {
+    rig.view_.measured[2] = pts.back()[2] + off;
+    rig.view_.sampled_at = at_us(++sample);
+    rig.update(at_ms(t));
+    t += 10;
+    EXPECT_FALSE(rig.core().status().goal_reached) << "an unsealed sample counted, off " << off;
+  }
+  rig.view_.feedback_sealed = true;
+  rig.view_.measured = pts.back();
+  rig.view_.sampled_at = at_us(++sample);
+  rig.update(at_ms(t));
+  EXPECT_TRUE(rig.core().status().goal_reached) << "an unsealed sample reset the count";
 }
 
 // Sends one trajectory of kG1 from a holding rig and returns the reject reason (0 = admitted).

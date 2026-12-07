@@ -33,6 +33,8 @@
 //   D9   an accepted Arm is adopted in the same update (following, setpoint = measured);
 //        when the HAL reports armed with the forwarded request id, the hold freezes to that
 //        update's measured position (holding), traced once as hold_freeze.
+//        Only a feedback sample the shell read whole and found sealed (HalView::feedback_sealed)
+//        freezes the hold; otherwise following goes on to the next update.
 //   D10  forwarded request id = max(now, last + 1), never 0.
 //   D11  admission checks, in order: replay, identity, accept_by, period, count, finite, position
 //        limits, continuity with the current output, grid velocity and acceleration over [output,
@@ -55,6 +57,7 @@
 //        end_limit.
 //        goal_reached only in final_hold, once hal applied_seq reaches the terminal seq, after
 //        goal_samples fresh samples (strictly rising sampled_at) all within goal_tol.
+//        An update whose feedback sample is not sealed counts no sample and resets no count.
 //   D13  the newest Permit is relayed unchanged whatever its identity (R4: its int64 expiry's
 //        bits, unaltered); Revoke and a new epoch clear it.
 //   D14  an evaluation record is accepted when sealed and newer than the last one accepted (the
@@ -87,7 +90,13 @@ struct EvalRecord {
 
 // What the controller reads from the joints and the hal/* state interfaces.
 // arm_state is hal/arm_state (hal_contract::ArmState values; 2 is armed).
+// measured, arm_state, armed_request_id, applied_seq and sampled_at are one feedback sample
+// (hal_contract::FeedbackSample).
+// feedback_sealed is true when the shell read every value of it in this update and
+// hal/feedback_digest sealed them; otherwise those fields hold the last sealed sample and the core
+// takes no goal sample and freezes no hold from them.
 struct HalView {
+  bool feedback_sealed{false};
   Joints measured{};
   Joints velocity{};
   EvalRecord eval{};

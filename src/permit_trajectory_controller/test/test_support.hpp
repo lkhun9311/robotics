@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <sstream>
 #include <string>
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include "hal_contract/records.hpp"
+#include "hardware_interface/handle.hpp"
 #include "manager_ipc/codec.hpp"
 #include "manager_ipc/link.hpp"
 #include "manager_ipc/messages.hpp"
@@ -53,6 +55,31 @@ inline hc::AuthorityId authority(std::uint64_t manager, std::uint64_t session,
   return hc::AuthorityId{rc::ManagerInstance{manager}, rc::SessionId{session},
                          rc::Generation{generation}};
 }
+
+// Holds a handle's lock from another thread while alive.
+// The controller cannot read the handle then, and the hardware cannot write it.
+class BusyHandle {
+ public:
+  explicit BusyHandle(const hardware_interface::StateInterface::ConstSharedPtr& handle)
+      : thread_([this, handle] {
+          std::unique_lock<std::shared_mutex> lock(handle->get_mutex());
+          locked_.store(true);
+          while (!release_.load()) std::this_thread::sleep_for(Ms(1));
+        }) {
+    while (!locked_.load()) std::this_thread::sleep_for(Ms(1));
+  }
+  ~BusyHandle() {
+    release_.store(true);
+    thread_.join();
+  }
+  BusyHandle(const BusyHandle&) = delete;
+  BusyHandle& operator=(const BusyHandle&) = delete;
+
+ private:
+  std::atomic<bool> locked_{false};
+  std::atomic<bool> release_{false};
+  std::thread thread_;
+};
 
 // Whether this process holds `path` open for writing and, if so, whether every such descriptor
 // blocks (no O_NONBLOCK), from /proc/self/fd and /proc/self/fdinfo.

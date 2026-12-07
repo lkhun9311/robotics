@@ -115,6 +115,8 @@ inline std::string urdf(const UrdfOptions& o = {}) {
   }
   s += "      <state_interface name=\"eval_digest\" data_type=\"uint32\"><param "
        "name=\"initial_value\">0</param></state_interface>\n";
+  s += "      <state_interface name=\"feedback_digest\" data_type=\"uint32\"><param "
+       "name=\"initial_value\">0</param></state_interface>\n";
   s += "    </gpio>\n  </ros2_control>\n</robot>\n";
   return s;
 }

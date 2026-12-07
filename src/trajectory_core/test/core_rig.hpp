@@ -202,7 +202,7 @@ class CoreRig {
   std::uint64_t epoch() const { return epoch_; }
   std::uint64_t link_session() const { return link_session_; }
 
-  HalView view_{};
+  HalView view_{.feedback_sealed = true};
   bool auto_sample_{true};
   Output last_{};
   std::vector<TraceRecord> records_;

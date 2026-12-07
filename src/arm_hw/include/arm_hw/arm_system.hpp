@@ -64,9 +64,9 @@ struct Event;
 //
 // CONTROL PATH (read/write: no socket I/O, no wait, no allocation, no logging)
 //   read()   advances the backend (DirectArmHw only), Hal::read, publishes the joint states and
-//            the hal GPIO (sampled_at_ns included), hands the backend's dispatch records to the
-//            HAL trace; ERROR once per configure cycle on the loss of the transport or of a
-//            drive (is_loss), OK otherwise.
+//            the hal GPIO (sampled_at_ns included), feedback_digest last, hands the backend's
+//            dispatch records to the HAL trace; ERROR once per configure cycle on the loss of the
+//            transport or of a drive (is_loss), OK otherwise.
 //   write()  reads every controller command interface and seal/digest into a
 //            hal_contract::CommandTransaction and hands it to hal_contract::apply_transaction (the
 //            seal checked before any side effect, then the arm, the permit, Hal::write); a
@@ -171,6 +171,9 @@ class ArmSystem : public hardware_interface::SystemInterface {
   bool parse_params(std::string* error);
   bool bind_handles(std::string* error);
   void reset_commands();
+  // Publishes one feedback sample, feedback_digest (over the values intended) last.
+  // A write that fails because its handle is busy leaves a value the digest does not cover, so the
+  // controller does not take that sample.
   void publish(const hal_contract::Feedback& fb);
   // Publishes the evaluation record, eval_digest last.
   void publish_record(std::uint64_t ordinal, std::uint64_t seq, std::uint64_t ns,
@@ -221,6 +224,7 @@ class ArmSystem : public hardware_interface::SystemInterface {
   WideState evaluated_seq_{};
   WideState evaluated_ns_{};
   State eval_digest_{};
+  State feedback_digest_{};
 };
 
 // The arm over the CANopen backend on its socket I/O worker (canopen_backend::Worker), one Worker

@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -286,6 +287,21 @@ class Component {
   CallbackReturn init_result_{CallbackReturn::ERROR};
   std::map<std::string, hi::StateInterface::ConstSharedPtr> states_;
   std::map<std::string, hi::CommandInterface::SharedPtr> commands_;
+
+ public:
+  const hi::StateInterface::ConstSharedPtr& state_handle(const std::string& name) const {
+    return states_.at(name);
+  }
+  // The feedback sample the hal state interfaces hold now, and whether feedback_digest seals it.
+  bool sample_sealed() {
+    hc::FeedbackSample f{};
+    f.position = joints();
+    f.arm_state = hal8("arm_state");
+    f.armed_request_id = hal_wide("armed_request_id");
+    f.applied_seq = hal_wide("applied_seq");
+    f.sampled_at_ns = hal_wide("sampled_at_ns");
+    return hc::feedback_digest(f) == hal32("feedback_digest");
+  }
 };
 
 at::UrdfOptions canopen_urdf() {
@@ -649,6 +665,40 @@ TEST(ArmSystem, SampledAtPublished) {
   std::this_thread::sleep_for(Ms(10));
   ASSERT_EQ(c.read(), hi::return_type::OK);
   EXPECT_GT(c.hal_wide("sampled_at_ns"), published);
+}
+
+// read() writes feedback_digest last, over the sample it meant to publish.
+// A position it could not write (its handle busy) leaves the published values unsealed.
+TEST(ArmSystem, FeedbackSealedLast) {
+  Component c(direct());
+  c.arm();
+  std::this_thread::sleep_for(Ms(10));
+  ASSERT_EQ(c.read(), hi::return_type::OK);
+  EXPECT_TRUE(c.sample_sealed()) << "a sample published whole is not sealed";
+  const std::uint64_t sealed_at = c.hal_wide("sampled_at_ns");
+  {
+    const hi::StateInterface::ConstSharedPtr& h =
+        c.state_handle(std::string(at::kJointNames.at(3)) + "/position");
+    std::atomic<bool> locked{false};
+    std::atomic<bool> release{false};
+    // Another writer holds joint 4's handle and leaves a value of its own there.
+    std::thread holder([&] {
+      std::unique_lock<std::shared_mutex> lock(h->get_mutex());
+      std::ignore = std::const_pointer_cast<hi::StateInterface>(h)->set_value(lock, 9.0);
+      locked.store(true);
+      while (!release.load()) std::this_thread::sleep_for(Ms(1));
+    });
+    while (!locked.load()) std::this_thread::sleep_for(Ms(1));
+    std::this_thread::sleep_for(Ms(10));
+    ASSERT_EQ(c.read(), hi::return_type::OK);
+    release.store(true);
+    holder.join();
+  }
+  ASSERT_GT(c.hal_wide("sampled_at_ns"), sealed_at) << "INCONCLUSIVE: no newer sample published";
+  EXPECT_FALSE(c.sample_sealed()) << "a sample with a position from the sample before is sealed";
+  std::this_thread::sleep_for(Ms(10));
+  ASSERT_EQ(c.read(), hi::return_type::OK);
+  EXPECT_TRUE(c.sample_sealed()) << "the next sample, published whole, is not sealed";
 }
 
 TEST(ArmSystem, VerdictCarriesEvaluatedTransaction) {

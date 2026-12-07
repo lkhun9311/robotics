@@ -31,6 +31,17 @@
 //
 // EVALUATION DIGEST (evaluation_digest): CRC-32/ISO-HDLC over ordinal, seq, ns (u64 each,
 // little-endian) and verdict (u8), 25 bytes in that order.
+//
+// FEEDBACK DIGEST (feedback_digest): the hardware's state interfaces are written the same way, one
+// handle at a time behind its own try-lock, so a write the hardware could not make leaves the
+// previous sample's value, and a read the controller could not make has no value.
+// The hardware therefore writes hal/feedback_digest last, over the values of one feedback sample it
+// intended; the controller takes that sample only when it read every value of it and the digest
+// over the values it read agrees.
+// CRC-32/ISO-HDLC over 73 bytes, every value little-endian, in this order:
+//   position[0..5]                                       (u64 each, the IEEE-754 bit pattern)
+//   arm_state                                                                       (u8)
+//   armed_request_id, applied_seq, sampled_at_ns                                    (u64 each)
 namespace hal_contract {
 
 struct ArmFields {
@@ -82,5 +93,18 @@ HalVerdict apply_transaction(Hal& hal, const CommandTransaction& transaction, st
 
 std::uint32_t evaluation_digest(std::uint64_t ordinal, std::uint64_t seq, std::uint64_t ns,
                                 std::uint8_t verdict);
+
+// The values of one feedback sample as the hal state interfaces carry them.
+struct FeedbackSample {
+  Joints position{};
+  std::uint8_t arm_state{0};  // arm_hw::ArmCode
+  std::uint64_t armed_request_id{0};
+  std::uint64_t applied_seq{0};
+  std::uint64_t sampled_at_ns{0};
+};
+
+inline constexpr std::size_t kFeedbackBytes = 73;
+
+std::uint32_t feedback_digest(const FeedbackSample& sample);
 
 }  // namespace hal_contract

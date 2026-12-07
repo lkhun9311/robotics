@@ -64,7 +64,8 @@ constexpr std::size_t kStEvalOrdinal = kStSampledAt + 2;
 constexpr std::size_t kStEvaluatedSeq = kStEvalOrdinal + 2;
 constexpr std::size_t kStEvaluatedNs = kStEvaluatedSeq + 2;
 constexpr std::size_t kStEvalDigest = kStEvaluatedNs + 2;
-constexpr std::size_t kStateCount = kStEvalDigest + 1;
+constexpr std::size_t kStFeedbackDigest = kStEvalDigest + 1;
+constexpr std::size_t kStateCount = kStFeedbackDigest + 1;
 
 std::atomic<testing::Clock> g_clock{nullptr};
 std::atomic<testing::UpdateHook> g_update_hook{nullptr};
@@ -258,6 +259,7 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_config
     state_names_.push_back(std::string("hal/") + f + "_hi");
   }
   state_names_.emplace_back("hal/eval_digest");
+  state_names_.emplace_back("hal/feedback_digest");
 
   std::string ipc_path;
   std::string trace_path;
@@ -301,6 +303,10 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_activa
     return fail("the claimed interfaces do not match the configuration");
   }
   read_view();
+  // The output starts at the measured positions, so they must be one sealed feedback sample.
+  if (!view_.feedback_sealed) {
+    return fail("no sealed hal feedback sample to start from; activate again");
+  }
   core_->on_activate(view_.measured);
   last_tx_.reset();
   // The inert transaction: no arm, no permit, no setpoint identity, seal/digest 0.
@@ -365,42 +371,61 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_shutdo
 void PermitTrajectoryController::read_view() {
   // A value that cannot be read now keeps the one read before (a stale evaluation record then
   // fails its ordinal check).
-  const auto u32 = [&](std::size_t i, std::uint32_t old) {
-    return state_interfaces_[i].get_optional<std::uint32_t>().value_or(old);
+  // A 64-bit value is taken only with both its halves, so it never joins halves of two samples.
+  const auto u32 = [&](std::size_t i) {
+    return state_interfaces_[i].get_optional<std::uint32_t>();
   };
-  const auto u8 = [&](std::size_t i, std::uint8_t old) {
-    return state_interfaces_[i].get_optional<std::uint8_t>().value_or(old);
-  };
-  const auto wide = [&](std::size_t i, std::uint64_t old) {
-    return join(u32(i, lo_of(old)), u32(i + 1, hi_of(old)));
+  const auto u8 = [&](std::size_t i) { return state_interfaces_[i].get_optional<std::uint8_t>(); };
+  const auto u64 = [&](std::size_t i) -> std::optional<std::uint64_t> {
+    const std::optional<std::uint32_t> lo = u32(i);
+    const std::optional<std::uint32_t> hi = u32(i + 1);
+    if (!lo || !hi) return std::nullopt;
+    return join(*lo, *hi);
   };
   tc::HalView& v = view_;
-  bool positions_read = true;
   for (std::size_t j = 0; j < kJoints; ++j) {
-    const std::optional<double> q = state_interfaces_[j].get_optional<double>();
-    positions_read = positions_read && q.has_value();
-    v.measured[j] = q.value_or(v.measured[j]);
     v.velocity[j] =
         state_interfaces_[kStVelocity + j].get_optional<double>().value_or(v.velocity[j]);
-    v.stop[j] = u8(kStStop + j, v.stop[j]);
+    v.stop[j] = u8(kStStop + j).value_or(v.stop[j]);
   }
-  v.eval.verdict = u8(kStVerdict, v.eval.verdict);
-  v.arm_state = u8(kStArmState, v.arm_state);
-  v.armed_request_id = wide(kStArmedRequestId, v.armed_request_id);
-  v.faults = u32(kStFaults, v.faults);
-  // The positions, hal/sampled_at and hal/applied_seq are one feedback sample (D12 goal samples).
-  // Its time and applied seq are taken only with every position of it.
-  // Otherwise a kept position would count as a fresh sample, or as one taken after the terminal was
-  // applied.
-  if (positions_read) {
-    v.applied_seq = wide(kStAppliedSeq, v.applied_seq);
-    v.sampled_at = rc::MonoTime{std::bit_cast<std::int64_t>(
-        wide(kStSampledAt, std::bit_cast<std::uint64_t>(v.sampled_at.ns)))};
+  v.eval.verdict = u8(kStVerdict).value_or(v.eval.verdict);
+  v.faults = u32(kStFaults).value_or(v.faults);
+  v.eval.ordinal = u64(kStEvalOrdinal).value_or(v.eval.ordinal);
+  v.eval.seq = u64(kStEvaluatedSeq).value_or(v.eval.seq);
+  v.eval.ns = u64(kStEvaluatedNs).value_or(v.eval.ns);
+  v.eval.digest = u32(kStEvalDigest).value_or(v.eval.digest);
+
+  // The positions, hal/arm_state, armed_request_id, applied_seq and sampled_at are one feedback
+  // sample (D9 hold freeze, D12 goal samples).
+  // It is taken only when every value of it was read in this update and hal/feedback_digest seals
+  // them; otherwise the view keeps the last sealed sample, marked unsealed.
+  hc::FeedbackSample f{};
+  bool read = true;
+  for (std::size_t j = 0; j < kJoints; ++j) {
+    const std::optional<double> q = state_interfaces_[j].get_optional<double>();
+    read = read && q.has_value();
+    f.position[j] = q.value_or(0.0);
   }
-  v.eval.ordinal = wide(kStEvalOrdinal, v.eval.ordinal);
-  v.eval.seq = wide(kStEvaluatedSeq, v.eval.seq);
-  v.eval.ns = wide(kStEvaluatedNs, v.eval.ns);
-  v.eval.digest = u32(kStEvalDigest, v.eval.digest);
+  const std::optional<std::uint8_t> arm_state = u8(kStArmState);
+  const std::optional<std::uint64_t> armed_request_id = u64(kStArmedRequestId);
+  const std::optional<std::uint64_t> applied_seq = u64(kStAppliedSeq);
+  const std::optional<std::uint64_t> sampled_at = u64(kStSampledAt);
+  const std::optional<std::uint32_t> digest = u32(kStFeedbackDigest);
+  read = read && arm_state && armed_request_id && applied_seq && sampled_at && digest;
+  if (read) {
+    f.arm_state = *arm_state;
+    f.armed_request_id = *armed_request_id;
+    f.applied_seq = *applied_seq;
+    f.sampled_at_ns = *sampled_at;
+  }
+  v.feedback_sealed = read && *digest == hc::feedback_digest(f);
+  if (v.feedback_sealed) {
+    v.measured = f.position;
+    v.arm_state = f.arm_state;
+    v.armed_request_id = f.armed_request_id;
+    v.applied_seq = f.applied_seq;
+    v.sampled_at = rc::MonoTime{std::bit_cast<std::int64_t>(f.sampled_at_ns)};
+  }
 }
 
 bool PermitTrajectoryController::fail_requested(std::size_t index) const {

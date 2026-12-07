@@ -362,6 +362,7 @@ bool ArmSystem::parse_params(std::string* error) {
     hal.emplace_back(std::string(f) + "_hi", "uint32");
   }
   hal.emplace_back(std::string(kEvalDigest), "uint32");
+  hal.emplace_back(std::string(kFeedbackDigest), "uint32");
   const Expected seal = {{std::string(kDigest), "uint32"}};
   if (!check_gpio(info_, kArmGpio, wide(kArmFields), true, error) ||
       !check_gpio(info_, kPermitGpio, permit, true, error) ||
@@ -458,6 +459,7 @@ bool ArmSystem::bind_handles(std::string* error) {
     evaluated_seq_ = wide_state(kEvaluatedSeq);
     evaluated_ns_ = wide_state(kEvaluatedNs);
     eval_digest_ = state(kEvalDigest);
+    feedback_digest_ = state(kFeedbackDigest);
     verdict_ = state(kVerdict);
     arm_state_ = state(kArmState);
     armed_request_id_ = WideState{state(std::string(kArmedRequestId) + "_lo"),
@@ -488,7 +490,8 @@ bool ArmSystem::bind_handles(std::string* error) {
                              evaluated_seq_, evaluated_ns_}) {
     states_bound = states_bound && w.lo && w.hi;
   }
-  if (!permit_present_ || !verdict_ || !arm_state_ || !faults_ || !eval_digest_ || !states_bound) {
+  if (!permit_present_ || !verdict_ || !arm_state_ || !faults_ || !eval_digest_ ||
+      !feedback_digest_ || !states_bound) {
     *error = "a gpio handle is null";
     return false;
   }
@@ -675,16 +678,23 @@ void ArmSystem::set_verdict(hc::HalVerdict v) {
 }
 
 void ArmSystem::publish(const hc::Feedback& fb) {
+  hc::FeedbackSample sample{};
+  sample.position = fb.position;
+  sample.arm_state = static_cast<std::uint8_t>(arm_code(hal_->arm_state()));
+  sample.armed_request_id = hal_->armed_request_id();
+  sample.applied_seq = fb.group_applied_source_seq.value_or(0);
+  sample.sampled_at_ns = static_cast<std::uint64_t>(fb.sampled_at.ns);
   for (std::size_t i = 0; i < hc::kJoints; ++i) {
-    std::ignore = joint_pos_.at(i)->set_value(fb.position.at(i), false);
+    std::ignore = joint_pos_.at(i)->set_value(sample.position.at(i), false);
     std::ignore = joint_vel_.at(i)->set_value(fb.velocity.at(i), false);
     put8(stop_.at(i), static_cast<std::uint8_t>(stop_code(fb.stop.at(i))));
   }
-  put8(arm_state_, static_cast<std::uint8_t>(arm_code(hal_->arm_state())));
-  put(armed_request_id_, hal_->armed_request_id());
-  put(applied_seq_, fb.group_applied_source_seq.value_or(0));
+  put8(arm_state_, sample.arm_state);
+  put(armed_request_id_, sample.armed_request_id);
+  put(applied_seq_, sample.applied_seq);
   put32(faults_, fb.faults.bits());
-  put(sampled_at_, static_cast<std::uint64_t>(fb.sampled_at.ns));
+  put(sampled_at_, sample.sampled_at_ns);
+  put32(feedback_digest_, hc::feedback_digest(sample));
 }
 
 hi::return_type ArmSystem::read(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {

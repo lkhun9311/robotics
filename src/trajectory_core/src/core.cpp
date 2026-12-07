@@ -339,6 +339,7 @@ void ControllerCore::seal(SealedTransaction& s) const {
 
 void ControllerCore::evaluate_goal(const HalView& view) {
   if (state_ != State::kFinalHold || goal_reached_) return;
+  if (!view.feedback_sealed) return;
   if (view.applied_seq < terminal_seq_) return;
   if (!(view.sampled_at > last_goal_sample_)) return;
   last_goal_sample_ = view.sampled_at;
@@ -387,7 +388,8 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     case State::kFollowing:
       target = view.measured;
       want = Want::kPositions;
-      if (view.arm_state == static_cast<std::uint8_t>(hc::ArmState::kArmed) &&
+      if (view.feedback_sealed &&
+          view.arm_state == static_cast<std::uint8_t>(hc::ArmState::kArmed) &&
           view.armed_request_id == arm_.request_id) {
         // D9: frozen once, to this update's measured position.
         hold_ = view.measured;

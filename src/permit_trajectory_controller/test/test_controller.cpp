@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -136,9 +138,15 @@ class Handles {
   }
   std::uint32_t digest() const { return cmd<std::uint32_t>("seal/digest"); }
 
+  // Writes one state interface.
+  // A value of the feedback sample also goes into `sample`, and hal/feedback_digest is written
+  // again over it, as the hardware writes it last.
   template <class T>
   void set_state(const std::string& name, T value) {
     ASSERT_TRUE(state.at(name)->set_value(value)) << name;
+    if (note(name, value)) {
+      ASSERT_TRUE(seal()) << "hal/feedback_digest";
+    }
   }
   void set_state64(const std::string& name, std::uint64_t value) {
     set_state(name + "_lo", static_cast<std::uint32_t>(value & 0xFFFF'FFFFULL));
@@ -149,6 +157,22 @@ class Handles {
       set_state(std::string(kJointNames[j]) + "/position", q[j]);
       set_state(std::string(kJointNames[j]) + "/velocity", 0.0);
     }
+  }
+  // One feedback sample as ArmSystem::publish writes it: no write waits for a lock, a failed write
+  // is ignored, and hal/feedback_digest over the values intended comes last.
+  void publish(const hc::Joints& q, std::uint64_t applied_seq, std::uint64_t sampled_at_ns) {
+    const auto put = [&](const std::string& name, auto value) {
+      std::ignore = note(name, value);
+      std::ignore = state.at(name)->set_value(value, false);
+    };
+    for (std::size_t j = 0; j < 6; ++j) put(std::string(kJointNames[j]) + "/position", q[j]);
+    for (const auto& [name, value] :
+         {std::pair<std::string, std::uint64_t>{"hal/applied_seq", applied_seq},
+          std::pair<std::string, std::uint64_t>{"hal/sampled_at_ns", sampled_at_ns}}) {
+      put(name + "_lo", static_cast<std::uint32_t>(value & 0xFFFF'FFFFULL));
+      put(name + "_hi", static_cast<std::uint32_t>(value >> 32U));
+    }
+    std::ignore = seal();
   }
   // The HAL's evaluation record, eval_digest last.
   void set_eval(std::uint64_t ordinal, std::uint64_t seq, std::uint64_t ns, std::uint8_t verdict) {
@@ -161,6 +185,43 @@ class Handles {
 
   std::map<std::string, hi::CommandInterface::SharedPtr> command;
   std::map<std::string, hi::StateInterface::SharedPtr> state;
+  // The feedback sample last written, as the hardware means it.
+  hc::FeedbackSample sample{};
+
+ private:
+  // Notes a value of the feedback sample; false for any other interface.
+  template <class T>
+  bool note(const std::string& name, T value) {
+    const auto half = [&](std::uint64_t& field, const std::string& prefix) {
+      if constexpr (std::is_same_v<T, std::uint32_t>) {
+        if (name == prefix + "_lo") field = (field & ~0xFFFF'FFFFULL) | value;
+        if (name == prefix + "_hi") {
+          field = (field & 0xFFFF'FFFFULL) | (static_cast<std::uint64_t>(value) << 32U);
+        }
+      }
+      return name == prefix + "_lo" || name == prefix + "_hi";
+    };
+    if constexpr (std::is_same_v<T, double>) {
+      for (std::size_t j = 0; j < 6; ++j) {
+        if (name == std::string(kJointNames[j]) + "/position") {
+          sample.position[j] = value;
+          return true;
+        }
+      }
+      return false;
+    } else if constexpr (std::is_same_v<T, std::uint8_t>) {
+      if (name != "hal/arm_state") return false;
+      sample.arm_state = value;
+      return true;
+    } else {
+      return half(sample.armed_request_id, "hal/armed_request_id") ||
+             half(sample.applied_seq, "hal/applied_seq") ||
+             half(sample.sampled_at_ns, "hal/sampled_at_ns");
+    }
+  }
+  bool seal() {
+    return state.at("hal/feedback_digest")->set_value(hc::feedback_digest(sample), false);
+  }
 };
 
 class Rig {
@@ -595,7 +656,7 @@ TEST(PermitTrajectoryController, StalledTraceDoesNotDelayRevocation) {
   TempDir fifo_dir;
   const std::string fifo = fifo_dir.file("trace.fifo");
   ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
-  // Open before the controller, so its open of the FIFO for writing finds a reader.
+  // Open before the controller, so its open of the FIFO for writing does not wait.
   FifoReader reader(fifo);
   ASSERT_GE(reader.fd(), 0) << std::strerror(errno);
   Rig rig([&](std::vector<rclcpp::Parameter>& p) {
@@ -652,30 +713,6 @@ mi::Status update_and_status(Rig& rig, Manager& m) {
   return got.value_or(mi::Status{});
 }
 
-// Holds a handle's lock from another thread while alive, so the controller cannot read it.
-class BusyHandle {
- public:
-  explicit BusyHandle(const hi::StateInterface::SharedPtr& handle)
-      : thread_([this, handle] {
-          std::unique_lock<std::shared_mutex> lock(handle->get_mutex());
-          locked_.store(true);
-          while (!release_.load()) std::this_thread::sleep_for(Ms(1));
-        }) {
-    while (!locked_.load()) std::this_thread::sleep_for(Ms(1));
-  }
-  ~BusyHandle() {
-    release_.store(true);
-    thread_.join();
-  }
-  BusyHandle(const BusyHandle&) = delete;
-  BusyHandle& operator=(const BusyHandle&) = delete;
-
- private:
-  std::atomic<bool> locked_{false};
-  std::atomic<bool> release_{false};
-  std::thread thread_;
-};
-
 }  // namespace
 
 // The trace FIFO's reader goes away mid-run: the lost lines are counted, and the process lives.
@@ -684,7 +721,7 @@ TEST(PermitTrajectoryController, TraceReaderCloseIsCountedNotFatal) {
   TempDir fifo_dir;
   const std::string fifo = fifo_dir.file("trace.fifo");
   ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
-  // Open before the controller, so its open of the FIFO for writing does not wait.
+  // Open before the controller, so its open of the FIFO for writing finds a reader.
   int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
   ASSERT_GE(reader, 0) << std::strerror(errno);
   Rig rig([&](std::vector<rclcpp::Parameter>& p) {
@@ -837,6 +874,107 @@ TEST(PermitTrajectoryController, KeptPositionBeforeTerminalIsNoGoalSample) {
   }
   rig.h.set_state64("hal/sampled_at_ns", ++sampled);
   EXPECT_TRUE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE: the fifth sample";
+}
+
+// The hardware publishes a sample while one position handle is busy, so that position keeps the
+// sample before; the handle is free again by the controller's update.
+// That sample is no goal sample: here the busy joint has left the goal, and four samples at the
+// goal came before it.
+TEST(PermitTrajectoryController, PartlyPublishedSampleIsNoGoalSample) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  const std::vector<mi::Point> points = run_to_final_hold(rig, m);
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  const std::uint64_t terminal = rig.h.cmd64("setpoint", "seq");
+  hc::Joints goal{};
+  std::copy(points.back().begin(), points.back().end(), goal.begin());
+  std::uint64_t sampled = 1'000;
+  for (int k = 1; k <= 4; ++k) {
+    rig.h.publish(goal, terminal, ++sampled);
+    ASSERT_FALSE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE: sample " << k;
+  }
+  hc::Joints away = goal;
+  away[3] += 0.1;
+  {
+    BusyHandle busy(rig.h.state.at("wrist_1_joint/position"));
+    rig.h.publish(away, terminal, ++sampled);
+  }
+  const mi::Status s = update_and_status(rig, m);
+  EXPECT_FALSE(s.goal_reached)
+      << "goal reached on a sample whose wrist_1 position was never published";
+  EXPECT_EQ(s.hal_sampled_ns, static_cast<std::int64_t>(sampled - 1))
+      << "Status reports the time of a sample the controller did not take";
+}
+
+// A 64-bit value is taken from one sample only.
+// Here hal/sampled_at_ns_lo cannot be read on the update whose sample crossed a low-word rollover;
+// its old low half with the new high half would read about 4.29 s ahead.
+TEST(PermitTrajectoryController, HalfReadSampleTimeIsNeverJoined) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  const std::vector<mi::Point> points = run_to_final_hold(rig, m);
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  const std::uint64_t terminal = rig.h.cmd64("setpoint", "seq");
+  hc::Joints goal{};
+  std::copy(points.back().begin(), points.back().end(), goal.begin());
+  const std::uint64_t before = 0xFFFF'FFF0ULL;
+  rig.h.publish(goal, terminal, before);
+  ASSERT_FALSE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE";
+  std::uint64_t sampled = 0x1'0000'0005ULL;
+  rig.h.publish(goal, terminal, sampled);
+  {
+    BusyHandle busy(rig.h.state.at("hal/sampled_at_ns_lo"));
+    const mi::Status s = update_and_status(rig, m);
+    const auto got = static_cast<std::uint64_t>(s.hal_sampled_ns);
+    EXPECT_TRUE(got == before || got == sampled)
+        << "hal_sampled_ns " << got << " is neither sample's time";
+  }
+  // The goal needs goal_samples (5) samples; the first was before, three more do not reach it.
+  for (int k = 1; k <= 3; ++k) {
+    rig.h.publish(goal, terminal, ++sampled);
+    ASSERT_FALSE(update_and_status(rig, m).goal_reached) << "sample " << k;
+  }
+  rig.h.publish(goal, terminal, ++sampled);
+  EXPECT_TRUE(update_and_status(rig, m).goal_reached)
+      << "four genuine samples after the half-read one did not reach the goal";
+}
+
+// The update that first sees the arm confirmation cannot read wrist_1's position.
+// The hold is frozen to one whole sample, never to new positions with wrist_1's old one.
+TEST(PermitTrajectoryController, ArmConfirmationFreezesNoMixedHold) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFollowing) << "INCONCLUSIVE";
+  hc::Joints moved = kStart;
+  for (double& q : moved) q += 0.05;
+  rig.h.publish(moved, 0, 2'000);
+  rig.h.set_state("hal/arm_state", kArmed);
+  rig.h.set_state64("hal/armed_request_id", rig.h.cmd64("arm", "request_id"));
+  const auto whole = [](const auto& got, const hc::Joints& want) {
+    for (std::size_t j = 0; j < 6; ++j) {
+      if (std::abs(got[j] - want[j]) > 1e-12) return false;
+    }
+    return true;
+  };
+  {
+    BusyHandle busy(rig.h.state.at("wrist_1_joint/position"));
+    rig.update();
+    const tc::CycleRecord c = rig.c().last_cycle();
+    EXPECT_TRUE(whole(c.positions, kStart) || whole(c.positions, moved))
+        << "state " << static_cast<int>(c.output_state) << ", wrist_1 " << c.positions[3]
+        << ", wrist_2 " << c.positions[4] << ": a mix of two samples";
+  }
+  rig.update();
+  const tc::CycleRecord c = rig.c().last_cycle();
+  EXPECT_EQ(c.output_state, mi::OutputState::kHolding);
+  EXPECT_TRUE(whole(c.positions, moved)) << "wrist_1 " << c.positions[3];
 }
 
 TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {

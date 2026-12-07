@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "hal_contract/transaction.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <limits>
@@ -41,7 +42,7 @@ class Packer {
   std::span<const std::uint8_t> bytes() const { return {bytes_.data(), n_}; }
 
  private:
-  std::array<std::uint8_t, kTransactionBytes> bytes_{};
+  std::array<std::uint8_t, std::max(kTransactionBytes, kFeedbackBytes)> bytes_{};
   std::size_t n_{0};
 };
 
@@ -114,6 +115,16 @@ std::uint32_t evaluation_digest(std::uint64_t ordinal, std::uint64_t seq, std::u
   }
   bytes.at(n) = verdict;
   return crc32(bytes);
+}
+
+std::uint32_t feedback_digest(const FeedbackSample& f) {
+  Packer p;
+  for (const double q : f.position) p.u64(std::bit_cast<std::uint64_t>(q));
+  p.u8(f.arm_state);
+  p.u64(f.armed_request_id);
+  p.u64(f.applied_seq);
+  p.u64(f.sampled_at_ns);
+  return crc32(p.bytes());
 }
 
 }  // namespace hal_contract

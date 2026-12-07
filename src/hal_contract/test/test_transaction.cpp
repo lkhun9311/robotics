@@ -187,6 +187,46 @@ TEST(Transaction, Crc32CheckValue) {
   EXPECT_EQ(hc::evaluation_digest(5, 8, 1'000'000, 19), hc::crc32(e));
 }
 
+// feedback_digest is the CRC over its documented 73 bytes, and every value of the sample changes
+// it.
+TEST(Transaction, FeedbackDigestLayoutAndEveryValue) {
+  hc::FeedbackSample base{};
+  base.position = {0.1, -0.2, 0.3, -0.4, 0.5, -0.6};
+  base.arm_state = 2;
+  base.armed_request_id = 0x1'0000'0007ULL;
+  base.applied_seq = 0x2'0000'0009ULL;
+  base.sampled_at_ns = 0x3'FFFF'FFF0ULL;
+  std::vector<std::uint8_t> bytes;
+  const auto u64 = [&](std::uint64_t v) {
+    for (int k = 0; k < 8; ++k) bytes.push_back(static_cast<std::uint8_t>(v >> (8 * k)));
+  };
+  for (const double q : base.position) u64(std::bit_cast<std::uint64_t>(q));
+  bytes.push_back(base.arm_state);
+  u64(base.armed_request_id);
+  u64(base.applied_seq);
+  u64(base.sampled_at_ns);
+  ASSERT_EQ(bytes.size(), hc::kFeedbackBytes);
+  EXPECT_EQ(hc::feedback_digest(base), hc::crc32(bytes)) << "the layout is not the documented one";
+  using Edit = std::function<void(hc::FeedbackSample&)>;
+  std::vector<std::pair<const char*, Edit>> edits{
+      {"arm_state", [](hc::FeedbackSample& f) { f.arm_state ^= 1U; }},
+      {"armed_request_id lo", [](hc::FeedbackSample& f) { f.armed_request_id ^= 1ULL; }},
+      {"armed_request_id hi", [](hc::FeedbackSample& f) { f.armed_request_id ^= 1ULL << 63U; }},
+      {"applied_seq lo", [](hc::FeedbackSample& f) { f.applied_seq ^= 1ULL; }},
+      {"applied_seq hi", [](hc::FeedbackSample& f) { f.applied_seq ^= 1ULL << 32U; }},
+      {"sampled_at lo", [](hc::FeedbackSample& f) { f.sampled_at_ns ^= 1ULL; }},
+      {"sampled_at hi", [](hc::FeedbackSample& f) { f.sampled_at_ns ^= 1ULL << 32U; }}};
+  for (std::size_t j = 0; j < hc::kJoints; ++j) {
+    edits.emplace_back("position",
+                       [j](hc::FeedbackSample& f) { f.position.at(j) = -f.position.at(j); });
+  }
+  for (const auto& [name, edit] : edits) {
+    hc::FeedbackSample changed = base;
+    edit(changed);
+    EXPECT_NE(hc::feedback_digest(changed), hc::feedback_digest(base)) << name;
+  }
+}
+
 TEST(Transaction, EveryInterfaceChangesDigest) {
   Rig r;
   const hc::CommandTransaction base = r.sealed_tx(42, 0.25);

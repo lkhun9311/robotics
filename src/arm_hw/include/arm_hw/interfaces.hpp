@@ -36,6 +36,9 @@
 //                       evaluated_ns_lo/hi (the instant write() evaluated at)
 //                       verdict (above)
 //                       eval_digest (hal_contract::evaluation_digest of the four)
+//                       feedback_digest (hal_contract::feedback_digest of the six joint
+//                       positions, arm_state, armed_request_id, applied_seq and sampled_at_ns,
+//                       written last by read())
 // HANDLE_DATATYPE of hardware_interface 4.48.1 has no 64-bit integer, so 64-bit values travel as
 // exact 32-bit halves (a double would lose 2^53 + 1).
 // Every GPIO command interface must have an explicit initial_value of 0 in the URDF: ros2_control
@@ -85,6 +88,7 @@ inline constexpr std::string_view kEvalOrdinal = "eval_ordinal";
 inline constexpr std::string_view kEvaluatedSeq = "evaluated_seq";
 inline constexpr std::string_view kEvaluatedNs = "evaluated_ns";
 inline constexpr std::string_view kEvalDigest = "eval_digest";
+inline constexpr std::string_view kFeedbackDigest = "feedback_digest";
 
 // hal/arm_state.
 enum class ArmCode : std::uint8_t { kIdle = 0, kArming = 1, kArmed = 2, kFailed = 3 };
