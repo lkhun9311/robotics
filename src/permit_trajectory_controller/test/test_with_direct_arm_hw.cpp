@@ -26,6 +26,7 @@
 #include "controller_manager/controller_manager.hpp"
 #include "controller_manager_msgs/srv/switch_controller.hpp"
 #include "hal_contract/records.hpp"
+#include "hal_contract/transaction.hpp"
 #include "hardware_interface/component_parser.hpp"
 #include "hardware_interface/loaned_command_interface.hpp"
 #include "hardware_interface/loaned_state_interface.hpp"
@@ -325,6 +326,8 @@ class HwRig : public LoopRig {
   std::string ipc() const { return dir_.file("ipc.sock"); }
   // While this is set, the named state handle is held busy for the hardware's read only.
   std::string busy_during_read;
+  // Whether hal/feedback_digest sealed the sample the state handles held after the last read.
+  bool sealed_after_read{false};
 
  protected:
   void run(const rclcpp::Time& t, const rclcpp::Duration& period) override {
@@ -334,6 +337,7 @@ class HwRig : public LoopRig {
       BusyHandle busy(state_.at(busy_during_read));
       std::ignore = hw_->read(t, period);
     }
+    sealed_after_read = sample_sealed();
     if (controller_->get_lifecycle_state().id() ==
         lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
       std::ignore = controller_->update(t, period);
@@ -342,6 +346,33 @@ class HwRig : public LoopRig {
   }
 
  private:
+  std::uint32_t hal32(const std::string& name) const {
+    std::uint32_t v = 0;
+    if (!state_.at("hal/" + name)->get_value(v, true)) throw std::runtime_error("read hal/" + name);
+    return v;
+  }
+  std::uint64_t hal_wide(const std::string& field) const {
+    return arm_hw::join(arm_hw::Halves{hal32(field + "_lo"), hal32(field + "_hi")});
+  }
+  bool sample_sealed() const {
+    hal_contract::FeedbackSample f{};
+    for (std::size_t i = 0; i < f.position.size(); ++i) {
+      const std::string name = std::string(kJointNames.at(i)) + "/position";
+      if (!state_.at(name)->get_value(f.position.at(i), true)) {
+        throw std::runtime_error("read " + name);
+      }
+    }
+    std::uint8_t arm_state = 0;
+    if (!state_.at("hal/arm_state")->get_value(arm_state, true)) {
+      throw std::runtime_error("read hal/arm_state");
+    }
+    f.arm_state = arm_state;
+    f.armed_request_id = hal_wide("armed_request_id");
+    f.applied_seq = hal_wide("applied_seq");
+    f.sampled_at_ns = hal_wide("sampled_at_ns");
+    return hal_contract::feedback_digest(f) == hal32("feedback_digest");
+  }
+
   inline static int counter_ = 0;
   TempDir dir_;
   std::unique_ptr<arm_hw::DirectArmHw> hw_;
@@ -554,6 +585,8 @@ TEST(ControllerWithDirectArmHw, PartlyPublishedSampleIsNotTaken) {
   rig.busy_during_read = std::string(kJointNames[0]) + "/position";
   rig.renewed_cycle(m, kG1);
   rig.busy_during_read.clear();
+  ASSERT_FALSE(rig.sealed_after_read)
+      << "INCONCLUSIVE: the read with joint 0's position held busy left a sealed sample";
   const tc::CycleRecord after = rig.cycles.back();
   if (after.hal_sampled_ns != before.hal_sampled_ns) {
     EXPECT_NE(after.measured_urad[0], before.measured_urad[0])
@@ -564,6 +597,7 @@ TEST(ControllerWithDirectArmHw, PartlyPublishedSampleIsNotTaken) {
   }
   // The next sample, published whole, is taken.
   rig.renewed_cycle(m, kG1);
+  EXPECT_TRUE(rig.sealed_after_read) << "a read with no handle held left an unsealed sample";
   EXPECT_GT(rig.cycles.back().hal_sampled_ns, after.hal_sampled_ns);
   EXPECT_NE(rig.cycles.back().measured_urad[0], before.measured_urad[0]);
 }

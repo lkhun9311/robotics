@@ -700,8 +700,8 @@ namespace {
 // The statuses waiting from earlier updates are read first: a full socket queue drops new ones.
 // The I/O thread sends at most one Status per kStatusPeriod of the controller's clock, here the
 // fake one.
-// When the Status of the update before goes out only after this update moved the clock, the new
-// one waits for that clock to move again, so after 100 ms the clock moves by kStatusPeriod.
+// When the Status of the update before goes out only after this update moved the clock, the new one
+// waits for that clock to move again, so after 100 ms the clock moves by kStatusPeriod.
 mi::Status update_and_status(Rig& rig, Manager& m) {
   std::ignore = m.statuses();
   rig.update();
