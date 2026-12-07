@@ -141,8 +141,6 @@ class Listener {
   std::string path_;
   dev_t dev_{0};
   ino_t ino_{0};
-  dev_t lock_dev_{0};
-  ino_t lock_ino_{0};
 };
 
 struct ListenResult {

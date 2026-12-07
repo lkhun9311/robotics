@@ -55,8 +55,6 @@ ListenResult failure(ListenError error, int sys_errno = 0) {
 // listen() (whose socket refuses connections as a stale one does) loses its path to another.
 struct PathLock {
   int fd{-1};
-  dev_t dev{0};
-  ino_t ino{0};
   int sys_errno{0};
   bool busy{false};
 };
@@ -93,8 +91,6 @@ PathLock lock_path(const std::string& path) {
     if (::lstat(path.c_str(), &named) == 0 && named.st_dev == held.st_dev &&
         named.st_ino == held.st_ino) {
       l.fd = fd;
-      l.dev = held.st_dev;
-      l.ino = held.st_ino;
       return l;
     }
     ::close(fd);
@@ -105,10 +101,13 @@ PathLock lock_path(const std::string& path) {
 
 // Unlinks the lock file while still holding it, then lets it go.
 // A waiting opener then finds its file gone and opens the path again.
-void unlock_path(const std::string& path, int fd, dev_t dev, ino_t ino) {
+// The file at the path is unlinked only if it is the inode the descriptor holds.
+void unlock_path(const std::string& path, int fd) {
   if (fd < 0) return;
+  struct stat held {};
   struct stat named {};
-  if (::lstat(path.c_str(), &named) == 0 && named.st_dev == dev && named.st_ino == ino) {
+  if (::fstat(fd, &held) == 0 && ::lstat(path.c_str(), &named) == 0 &&
+      named.st_dev == held.st_dev && named.st_ino == held.st_ino) {
     ::unlink(path.c_str());
   }
   ::close(fd);
@@ -288,10 +287,8 @@ ListenResult Listener::open(std::string_view path) {
   ListenResult r = open_locked(addr, path);
   if (r.listener) {
     r.listener->lock_fd_ = lock.fd;
-    r.listener->lock_dev_ = lock.dev;
-    r.listener->lock_ino_ = lock.ino;
   } else {
-    unlock_path(lock_name, lock.fd, lock.dev, lock.ino);
+    unlock_path(lock_name, lock.fd);
   }
   return r;
 }
@@ -346,9 +343,7 @@ Listener::Listener(Listener&& other) noexcept
       lock_fd_(other.lock_fd_),
       path_(std::move(other.path_)),
       dev_(other.dev_),
-      ino_(other.ino_),
-      lock_dev_(other.lock_dev_),
-      lock_ino_(other.lock_ino_) {
+      ino_(other.ino_) {
   other.fd_ = -1;
   other.lock_fd_ = -1;
 }
@@ -361,8 +356,6 @@ Listener& Listener::operator=(Listener&& other) noexcept {
     path_ = std::move(other.path_);
     dev_ = other.dev_;
     ino_ = other.ino_;
-    lock_dev_ = other.lock_dev_;
-    lock_ino_ = other.lock_ino_;
     other.fd_ = -1;
     other.lock_fd_ = -1;
   }
@@ -381,7 +374,7 @@ void Listener::close_and_unlink() {
   ::close(fd_);
   fd_ = -1;
   // The lock goes last, so no other listener touches the path before this one has left it.
-  unlock_path(path_ + ".lock", lock_fd_, lock_dev_, lock_ino_);
+  unlock_path(path_ + ".lock", lock_fd_);
   lock_fd_ = -1;
 }
 
