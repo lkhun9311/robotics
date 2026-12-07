@@ -284,6 +284,40 @@ TEST(Core, WriteFailedRetriesThePoint) {
   EXPECT_EQ(tx_of(hold).point_index, 4U);
 }
 
+// Status names only transactions the HAL received whole: torn writes, however many, are no
+// progress, so a manager never renews the permit on them.
+TEST(Core, TornWritesAreNoProgress) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  // Torn holds first: the hold written at 0 ms stays the progress.
+  for (const std::int64_t t : {10, 20, 30}) {
+    rig.update(at_ms(t));
+    rig.core().write_failed();
+    EXPECT_EQ(rig.core().status().progress_seq, seq_of(h.hold)) << t << " ms";
+  }
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(35));
+  const Output first = rig.update(at_ms(40));
+  ASSERT_EQ(tx_of(first).point_index, 0U) << "INCONCLUSIVE";
+  const Output second = rig.update(at_ms(50));
+  ASSERT_EQ(tx_of(second).point_index, 1U) << "INCONCLUSIVE";
+  // Point 2, torn three times.
+  for (const std::int64_t t : {60, 70, 80}) {
+    const Output o = rig.update(at_ms(t));
+    ASSERT_EQ(tx_of(o).point_index, 2U) << "INCONCLUSIVE: " << t << " ms";
+    rig.core().write_failed();
+    const mi::Status s = rig.core().status();
+    EXPECT_EQ(s.progress_seq, seq_of(second)) << "a torn write advanced progress at " << t;
+    EXPECT_EQ(s.point_index, 1U) << t << " ms";
+    EXPECT_EQ(s.output, pts[1]) << t << " ms";
+  }
+  const Output whole = rig.update(at_ms(90));
+  EXPECT_EQ(tx_of(whole).point_index, 2U);
+  EXPECT_EQ(rig.core().status().progress_seq, seq_of(whole));
+  EXPECT_EQ(rig.core().status().point_index, 2U);
+}
+
 TEST(Core, HoldsIssueFreshSeqEveryUpdate) {
   // R5-4: holding and final_hold, one update 3 ms after the previous.
   Holding h;
@@ -516,6 +550,28 @@ TEST(Core, TerminalStepChecked) {
             code(RejectReason::kAccelerationLimit));
 }
 
+// The output is at rest before point 0, so the step into it is an acceleration from rest, checked
+// even when continuity_tol exceeds a_max T^2.
+TEST(Core, AccelerationFromRestIntoFirstPoint) {
+  CoreConfig config = test_config();
+  config.continuity_tol = 0.005;
+  CoreRig rig(config);
+  rig.arm_and_hold(kG1, 1, at_ms(-20));
+  rig.update(at_ms(0));
+  // 3 mrad from rest in one step is 30 rad/s^2; every later second difference stays within
+  // 0.5 mrad and every step within 3 mrad.
+  EXPECT_EQ(try_admit(rig,
+                      {kG1, 1, 1,
+                       offsets(kStart, 0, {0.003, 0.0055, 0.0075, 0.009, 0.010, 0.0105, 0.0105})},
+                      at_ms(5)),
+            code(RejectReason::kAccelerationLimit));
+  // 0.99 mrad from rest is 9.9 rad/s^2: admitted.
+  EXPECT_EQ(
+      try_admit(rig, {kG1, 2, 2, offsets(kStart, 0, {0.00099, 0.00198, 0.0026, 0.0029, 0.003})},
+                at_ms(5)),
+      0);
+}
+
 TEST(Core, EndLimitTooSoonBoundary) {
   Holding h;
   TrajectorySpec s{kG1, 1, 1, offsets(kStart, 0, {0.0, 0.0, 0.0})};
@@ -658,6 +714,30 @@ TEST(Core, EndLimitFreezesOutput) {
   }
   EXPECT_EQ(try_admit(rig, {kG1, 2, 2, offsets(pts[1], 0, {0.0})}, at_ms(86)),
             code(RejectReason::kBusy));
+}
+
+// After end_limit the output repeats only what the HAL received whole: a point whose write was
+// torn is never written at or after end_limit (R6, B6b).
+TEST(Core, EndLimitNeverWritesATornPoint) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const auto pts = offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003});
+  TrajectorySpec s{kG1, 1, 1, pts};
+  s.end_limit_ns = at_ms(5).ns + 6 * kTns;
+  ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  rig.update(at_ms(10));
+  const Output last = rig.update(at_ms(20));  // point 1, written whole
+  const Output torn = rig.update(at_ms(30));  // point 2, torn
+  ASSERT_EQ(tx_of(torn).point_index, 2U) << "INCONCLUSIVE";
+  rig.core().write_failed();
+  for (const std::int64_t ms : {65, 75}) {
+    const Output o = rig.update(at_ms(ms));
+    EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kEndLimitExceeded);
+    EXPECT_EQ(seq_of(o), seq_of(last)) << "a torn transaction written after end_limit";
+    EXPECT_EQ(positions(o), pts[1]) << ms << " ms";
+    EXPECT_EQ(tx_of(o).point_index, 1U) << ms << " ms";
+    EXPECT_EQ(tx_of(o).digest, hc::transaction_digest(tx_of(o).tx));
+  }
 }
 
 TEST(Core, PermitRelayedNeverExtended) {

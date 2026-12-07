@@ -37,6 +37,8 @@
 //   D11  admission checks, in order: replay, identity, accept_by, period, count, finite,
 //        position limits, continuity with the current output, grid velocity and acceleration
 //        with one rest sample at each end, end_limit, state holding or final_hold.
+//        The output is at rest before point 0, so the step into point 0 is checked as an
+//        acceleration from rest (continuity_tol may exceed a_max T^2).
 //        A request that passes the replay check raises the high-water marks whatever follows.
 //   D12  a fresh transaction whose positions differ from the previous fresh one is written only
 //        period/2 after it; otherwise the update repeats the previous transaction (same seq and
@@ -47,6 +49,10 @@
 //        executing advances one point per written update; end_limit reached before the last
 //        point is written gives end_limit_exceeded, which repeats the last transaction exactly
 //        (R6).
+//        "The last transaction" is always the last one written whole: after a torn write the
+//        core is back where it was before that update (write_failed()), so Status.progress_seq
+//        and point_index never name a torn transaction, and no torn point is written at or after
+//        end_limit.
 //        goal_reached only in final_hold, once hal applied_seq reaches the terminal seq, after
 //        goal_samples fresh samples (strictly rising sampled_at) all within goal_tol.
 //   D13  the newest Permit is relayed unchanged whatever its identity (R4: its int64 expiry's
@@ -126,10 +132,10 @@ class ControllerCore {
               const manager_ipc::ManagerMessage& message, runtime_core::MonoTime now);
   Output update(const HalView& view, runtime_core::MonoTime now);
   // A command interface write of the transaction the last update() returned failed (v5 D16).
-  // The HAL refuses that torn transaction whole, so a trajectory point it carried was not applied:
-  // the next update writes the same point again, under a fresh seq (D12: positions unchanged, so no
-  // spacing applies).
-  // Does nothing when that transaction advanced no point.
+  // The HAL refuses that torn transaction whole, so the last transaction, the output, the time of
+  // the last fresh write and the adoption's first-write mark go back to what that update found.
+  // A trajectory point the torn transaction carried was not applied: the next update writes the
+  // same point again, under a fresh seq (seqs are never reused).
   void write_failed();
 
   // The core-owned fields; the transport counters (torn_writes, status_overwrites,
@@ -170,6 +176,15 @@ class ControllerCore {
   void fill_cycle(const HalView& view, runtime_core::MonoTime now, const Output& out,
                   bool suppressed, bool eval_ok);
 
+  // What the HAL had received whole when an update began; write_failed() puts it back.
+  struct Written {
+    SealedTransaction last{};
+    Joints output{};
+    runtime_core::MonoTime fresh_at{};
+    bool adoption_unwritten{false};
+    bool since_activation{false};
+  };
+
   // Members are ordered by size, not by topic, so the class carries no padding.
   // 8-byte values.
   TraceSink sink_{nullptr};
@@ -205,6 +220,7 @@ class ControllerCore {
   CoreConfig config_;
   HalView last_view_{};
   SealedTransaction last_{};  // the last transaction written, fresh or repeated
+  Written before_{};          // the written state the current update started from
   CycleRecord cycle_{};
   // The admitted trajectory, stored in place (512 x 6 doubles).
   std::array<manager_ipc::Point, manager_ipc::kMaxPoints> points_{};
