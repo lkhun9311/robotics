@@ -34,10 +34,10 @@
 //        when the HAL reports armed with the forwarded request id, the hold freezes to that
 //        update's measured position (holding), traced once as hold_freeze.
 //   D10  forwarded request id = max(now, last + 1), never 0.
-//   D11  admission checks, in order: replay, identity, accept_by, period, count, finite,
-//        position limits, continuity with the current output, grid velocity and acceleration
-//        with one rest sample at each end, end_limit, state holding or final_hold.
-//        The output is at rest before point 0, so the step into point 0 is checked as an
+//   D11  admission checks, in order: replay, identity, accept_by, period, count, finite, position
+//        limits, continuity with the current output, grid velocity and acceleration over [output,
+//        output, point 0, ..., last point, last point], end_limit, state holding or final_hold.
+//        The output stands still before point 0, so the step into point 0 is checked as an
 //        acceleration from rest (continuity_tol may exceed a_max T^2).
 //        A request that passes the replay check raises the high-water marks whatever follows.
 //   D12  a fresh transaction whose positions differ from the previous fresh one is written only
@@ -49,9 +49,9 @@
 //        executing advances one point per written update; end_limit reached before the last
 //        point is written gives end_limit_exceeded, which repeats the last transaction exactly
 //        (R6).
-//        "The last transaction" is always the last one written whole: after a torn write the
-//        core is back where it was before that update (write_failed()), so Status.progress_seq
-//        and point_index never name a torn transaction, and no torn point is written at or after
+//        "The last transaction" is always the last one counted as written: after a torn write the
+//        core is back where it was before that update (write_failed()), so Status.progress_seq and
+//        point_index never name a torn transaction, and no torn point is written at or after
 //        end_limit.
 //        goal_reached only in final_hold, once hal applied_seq reaches the terminal seq, after
 //        goal_samples fresh samples (strictly rising sampled_at) all within goal_tol.
@@ -132,10 +132,14 @@ class ControllerCore {
               const manager_ipc::ManagerMessage& message, runtime_core::MonoTime now);
   Output update(const HalView& view, runtime_core::MonoTime now);
   // A command interface write of the transaction the last update() returned failed (v5 D16).
-  // The HAL refuses that torn transaction whole, so the last transaction, the output, the time of
-  // the last fresh write and the adoption's first-write mark go back to what that update found.
-  // A trajectory point the torn transaction carried was not applied: the next update writes the
-  // same point again, under a fresh seq (seqs are never reused).
+  // The HAL may have refused that torn transaction (its digest mismatched) or applied it (the
+  // failed write targeted an interface that already held the intended value); the core treats it as
+  // not written.
+  // So the last transaction, the output, the time of the last fresh write and the adoption's
+  // first-write mark go back to what that update found, and the next update writes a trajectory
+  // point the torn transaction carried again, under a fresh seq (seqs are never reused).
+  // If the HAL did apply it, the worst case is a one-period slip of that point, or after end_limit
+  // a refused repeat (kRegression instead of kDuplicate), never backward motion.
   void write_failed();
 
   // The core-owned fields; the transport counters (torn_writes, status_overwrites,
@@ -176,7 +180,7 @@ class ControllerCore {
   void fill_cycle(const HalView& view, runtime_core::MonoTime now, const Output& out,
                   bool suppressed, bool eval_ok);
 
-  // What the HAL had received whole when an update began; write_failed() puts it back.
+  // What counted as written when an update began; write_failed() puts it back.
   struct Written {
     SealedTransaction last{};
     Joints output{};

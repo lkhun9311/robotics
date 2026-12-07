@@ -261,8 +261,8 @@ std::optional<RejectReason> ControllerCore::check(const mi::Trajectory& t, rc::M
       return RejectReason::kDiscontinuity;
     }
   }
-  // The grid extended by the current output twice before point 0 and the last point repeated
-  // after it.
+  // The grid extended by the current output twice before point 0 and the last point repeated after
+  // it.
   // Admission needs holding or final_hold, whose output stands still, so the step into point 0 is
   // an acceleration from rest, checked here and not left to continuity_tol.
   const double dt = static_cast<double>(config_.period.ns) * 1e-9;
@@ -479,7 +479,7 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
 }
 
 void ControllerCore::write_failed() {
-  // The HAL still holds the transaction written before this update.
+  // The torn transaction counts as not written, whether the HAL refused or applied it (core.hpp).
   last_ = before_.last;
   output_ = before_.output;
   last_fresh_at_ = before_.fresh_at;

@@ -284,8 +284,8 @@ TEST(Core, WriteFailedRetriesThePoint) {
   EXPECT_EQ(tx_of(hold).point_index, 4U);
 }
 
-// Status names only transactions the HAL received whole: torn writes, however many, are no
-// progress, so a manager never renews the permit on them.
+// Status names only transactions written without a failed interface write: torn writes, however
+// many, are no progress, so a manager never renews the permit on them.
 TEST(Core, TornWritesAreNoProgress) {
   Holding h;
   CoreRig& rig = h.rig;
@@ -558,8 +558,8 @@ TEST(Core, AccelerationFromRestIntoFirstPoint) {
   CoreRig rig(config);
   rig.arm_and_hold(kG1, 1, at_ms(-20));
   rig.update(at_ms(0));
-  // 3 mrad from rest in one step is 30 rad/s^2; every later second difference stays within
-  // 0.5 mrad and every step within 3 mrad.
+  // 3 mrad from rest in one step is 30 rad/s^2; every later second difference stays within 0.5 mrad
+  // and every step within 3 mrad.
   EXPECT_EQ(try_admit(rig,
                       {kG1, 1, 1,
                        offsets(kStart, 0, {0.003, 0.0055, 0.0075, 0.009, 0.010, 0.0105, 0.0105})},
@@ -716,8 +716,8 @@ TEST(Core, EndLimitFreezesOutput) {
             code(RejectReason::kBusy));
 }
 
-// After end_limit the output repeats only what the HAL received whole: a point whose write was
-// torn is never written at or after end_limit (R6, B6b).
+// After end_limit the output repeats only what counts as written: a point whose write was torn is
+// never written at or after end_limit (R6, B6b).
 TEST(Core, EndLimitNeverWritesATornPoint) {
   Holding h;
   CoreRig& rig = h.rig;
