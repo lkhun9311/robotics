@@ -68,6 +68,8 @@ def test_controller_values_are_the_plan_values():
     assert params["continuity_tol"] == 0.001 and params["goal_tol"] == 0.01
     manager = yaml.safe_load(YAML.read_text(encoding="utf-8"))["controller_manager"]
     assert manager["ros__parameters"]["update_rate"] == 100
+    # The controller manager does not clamp the command itself (pinned, not left to the default).
+    assert manager["ros__parameters"]["enforce_command_limits"] is False
     # Every value the controller types as a double is written as one.
     for key in ("v_max", "a_max", "continuity_tol", "goal_tol"):
         assert type(params[key]) is float, key

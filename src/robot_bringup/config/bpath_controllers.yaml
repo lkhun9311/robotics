@@ -6,6 +6,9 @@
 controller_manager:
   ros__parameters:
     update_rate: 100
+    # The controller manager's own command limiting stays off (the 4.48.1 default, pinned here).
+    # The HAL guard and the controller's admission are the only limits on the command.
+    enforce_command_limits: false
 permit_trajectory_controller:
   ros__parameters:
     type: permit_trajectory_controller/PermitTrajectoryController
