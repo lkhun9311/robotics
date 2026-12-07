@@ -111,7 +111,9 @@ void ControllerCore::clear_authority() {
   trajectory_id_ = 0;
   origin_ = 0;
   next_index_ = 0;
-  terminal_written_ = false;
+  has_pending_ = false;
+  pending_ = {};
+  confirmed_ = {};
   terminal_seq_ = 0;
   goal_reached_ = false;
   goal_count_ = 0;
@@ -312,7 +314,10 @@ void ControllerCore::on_trajectory(const mi::Header& header, const mi::Trajector
   origin_ = t.origin;
   end_limit_ = rc::MonoTime{t.end_limit_ns};
   next_index_ = 0;
-  terminal_written_ = false;
+  has_pending_ = false;
+  pending_ = {};
+  // Before a point is confirmed, R6 repeats the hold last written.
+  confirmed_ = last_;
   terminal_seq_ = 0;
   goal_reached_ = false;
   goal_count_ = 0;
@@ -352,10 +357,29 @@ void ControllerCore::evaluate_goal(const HalView& view) {
   goal_reached_ = goal_count_ >= config_.goal_samples;
 }
 
+void ControllerCore::confirm(bool eval_ok) {
+  if (state_ != State::kExecuting || !has_pending_ || !eval_ok) return;
+  const auto verdict = static_cast<hc::HalVerdict>(last_eval_.verdict);
+  if (last_eval_.seq != pending_.tx.setpoint.snapshot.source_seq ||
+      (verdict != hc::HalVerdict::kSend && verdict != hc::HalVerdict::kDuplicate)) {
+    return;
+  }
+  // The HAL applied it, so it counts as written even if its write was torn.
+  has_pending_ = false;
+  confirmed_ = pending_;
+  last_ = pending_;
+  output_ = pending_.tx.setpoint.snapshot.position;
+  if (next_index_ + 1 == count_) {
+    terminal_seq_ = pending_.tx.setpoint.snapshot.source_seq;
+    state_ = State::kFinalHold;
+  } else {
+    ++next_index_;
+  }
+}
+
 Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   ++ordinal_;
-  advanced_ = false;
-  before_ = Written{last_, output_, last_fresh_at_, adoption_unwritten_, written_since_activation_};
+  sent_point_ = false;
   last_update_ = now;
   last_view_ = view;
 
@@ -371,9 +395,12 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     last_eval_ = e;
   }
   eval_ok_ = eval_ok;
+  confirm(eval_ok);
+  before_ = Written{last_, output_, last_fresh_at_, adoption_unwritten_, written_since_activation_};
 
-  // The positions this update wants, or none for a repeat (R6) or no output at all.
-  enum class Want : std::uint8_t { kNothing, kPositions, kRepeat };
+  // The positions this update wants, the pending point again, the last confirmed transaction (R6),
+  // or no output at all.
+  enum class Want : std::uint8_t { kNothing, kPositions, kPending, kRepeat };
   Want want = Want::kNothing;
   Joints target{};
   switch (state_) {
@@ -406,13 +433,11 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
       want = Want::kPositions;
       break;
     case State::kExecuting:
-      if (terminal_written_) {
-        state_ = State::kFinalHold;
-        target = points_[count_ - 1];
-        want = Want::kPositions;
-      } else if (now >= end_limit_) {
+      if (now >= end_limit_) {
         state_ = State::kEndLimitExceeded;
         want = Want::kRepeat;
+      } else if (has_pending_) {
+        want = Want::kPending;
       } else {
         target = points_[next_index_];
         want = Want::kPositions;
@@ -430,8 +455,16 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   Output out{};
   bool suppressed = false;
   if (want == Want::kRepeat) {
-    // R6: the last transaction exactly, with the current arm and permit fields.
-    seal(last_);
+    // R6: the last confirmed transaction exactly, with the current arm and permit fields.
+    seal(confirmed_);
+    last_ = confirmed_;
+    out.tx = last_;
+  } else if (want == Want::kPending) {
+    // D12: unconfirmed, so the same seq and positions again, with the current arm and permit
+    // fields.
+    seal(pending_);
+    last_ = pending_;
+    sent_point_ = true;
     out.tx = last_;
   } else if (want == Want::kPositions) {
     const hc::AuthorityId id = adopted_ ? *adopted_ : last_.tx.setpoint.id;
@@ -458,13 +491,9 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
       }
       seal(s);
       if (state_ == State::kExecuting) {
-        advanced_ = true;
-        if (next_index_ + 1 == count_) {
-          terminal_written_ = true;
-          terminal_seq_ = s.tx.setpoint.snapshot.source_seq;
-        } else {
-          ++next_index_;
-        }
+        has_pending_ = true;
+        pending_ = s;
+        sent_point_ = true;
       }
       last_ = s;
       adoption_unwritten_ = false;
@@ -481,21 +510,17 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
 }
 
 void ControllerCore::write_failed() {
-  // The torn transaction counts as not written, whether the HAL refused or applied it (core.hpp).
+  // Status does not count the torn transaction, whether the HAL refused or applied it (core.hpp).
   last_ = before_.last;
   output_ = before_.output;
+  // A trajectory point waits for its evaluation record instead (D12).
+  if (sent_point_) {
+    sent_point_ = false;
+    return;
+  }
   last_fresh_at_ = before_.fresh_at;
   adoption_unwritten_ = before_.adoption_unwritten;
   written_since_activation_ = before_.since_activation;
-  if (!advanced_) return;
-  advanced_ = false;
-  // Back to the point the torn transaction carried.
-  if (terminal_written_) {
-    terminal_written_ = false;
-    terminal_seq_ = 0;
-  } else {
-    --next_index_;
-  }
 }
 
 void ControllerCore::fill_cycle(const HalView& view, rc::MonoTime now, const Output& out,
@@ -545,9 +570,9 @@ mi::Status ControllerCore::status() const {
   s.progress_seq = last_.tx.setpoint.snapshot.source_seq;
   s.output_state = state_;
   s.trajectory_id = trajectory_id_;
-  // The last point of trajectory_id written; 0 until its first point is written (trajectory ids
-  // only grow, so last_ belongs to it exactly when the ids match).
-  s.point_index = last_.trajectory_id == trajectory_id_ ? last_.point_index : 0;
+  // The last point of trajectory_id the HAL confirmed; 0 until its first point is confirmed
+  // (trajectory ids only grow, so confirmed_ belongs to it exactly when the ids match).
+  s.point_index = confirmed_.trajectory_id == trajectory_id_ ? confirmed_.point_index : 0;
   s.origin = origin_;
   s.measured = last_view_.measured;
   s.output = output_;

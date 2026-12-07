@@ -601,3 +601,46 @@ TEST(ControllerWithDirectArmHw, PartlyPublishedSampleIsNotTaken) {
   EXPECT_GT(rig.cycles.back().hal_sampled_ns, after.hal_sampled_ns);
   EXPECT_NE(rig.cycles.back().measured_urad[0], before.measured_urad[0]);
 }
+
+// A command interface write fails mid-cruise on an interface that already holds its value
+// (arm/manager_lo), so DirectArmHw reads the whole transaction and its HAL sends it.
+// That point counts as applied by the HAL's evaluation record: it is not written again under a new
+// seq, which the HAL's acceleration guard would refuse at 0.4 rad/s, and the move completes.
+TEST(ControllerWithDirectArmHw, AppliedTornWriteKeepsTrajectory) {
+  CmRig rig;
+  Manager m(rig.ipc(), 500, 3);
+  ASSERT_TRUE(m.connected());
+  rig.arm_and_hold(m);
+  rig.send_move(m, 0.3, 1);
+  // plan_move reaches 0.4 rad/s after 0.2 s.
+  for (int k = 0; k < 30; ++k) rig.renewed_cycle(m, kG1);
+  ASSERT_EQ(rig.cycles.back().output_state, mi::OutputState::kExecuting)
+      << "INCONCLUSIVE: not cruising";
+  ptc::testing::fail_next_set("arm/manager_lo");
+  const std::size_t torn_at = rig.cycles.size();
+  bool reached = false;
+  for (int k = 0; k < 400 && !reached; ++k) {
+    rig.renewed_cycle(m, kG1);
+    reached = rig.cycles.back().output_state == mi::OutputState::kFinalHold &&
+              std::abs(rig.joint0() - rig.target[0]) <= 0.01;
+  }
+  ptc::testing::fail_next_set("");
+  ASSERT_TRUE(rig.cycles[torn_at].torn) << "INCONCLUSIVE: no torn write";
+  EXPECT_TRUE(reached) << "joint 0 at " << rig.joint0() << ", target " << rig.target[0];
+  const std::size_t until = rig.cycles.size();
+  const std::int64_t torn_ns = rig.cycles[torn_at].t_ns;
+  const std::int64_t end_ns = rig.cycles[until - 1].t_ns;
+  const std::vector<Eval> evals = rig.finish();
+  int after = 0;
+  for (const Eval& e : evals) {
+    if (e.ns < torn_ns || e.ns > end_ns) continue;
+    ++after;
+    const auto v = static_cast<Verdict>(e.verdict);
+    EXPECT_TRUE(v == Verdict::kSend || v == Verdict::kDuplicate)
+        << "eval " << e.ordinal << ", " << (e.ns - torn_ns) / 1'000'000
+        << " ms after the torn write: " << hc::to_string(v);
+  }
+  EXPECT_GT(after, 10) << "INCONCLUSIVE";
+  expect_only_send_or_suppressed_duplicate(first(rig.cycles, until), until);
+  expect_one_eval_per_cycle(first(rig.cycles, until), evals);
+}

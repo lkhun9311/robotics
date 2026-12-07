@@ -17,7 +17,10 @@
 // Every Arm the model does not adopt is rejected as kReplay and changes no adoption.
 // Spacing (D12): a new seq whose positions differ from the previous new seq of the same identity
 // comes at least T/2 after it, except the first transaction of an adoption; a repeated seq repeats
-// its positions exactly; seq never decreases.
+// its positions exactly.
+// A seq below the newest one is only ever an earlier transaction repeated exactly (R6 repeats the
+// last confirmed point while a later one was refused).
+// The fake HAL confirms what it is sent, and now and then refuses it.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -29,6 +32,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "core_rig.hpp"
@@ -48,6 +52,7 @@ struct Coverage {
   int epochs{0};
   int refused_instances{0};
   int suppressed{0};
+  int refusals{0};
 };
 
 class Model {
@@ -149,8 +154,14 @@ class Model {
     }
     // D12 spacing, seq order and exact repeats.
     const std::uint64_t seq = tx.setpoint.snapshot.source_seq;
+    if (has_fresh_ && seq < fresh_seq_) {
+      const auto earlier = written_.find(seq);
+      ASSERT_NE(earlier, written_.end()) << "update " << update << ": seq went back";
+      ASSERT_EQ(tx.setpoint.snapshot.position, earlier->second.first) << "update " << update;
+      ASSERT_EQ(tx.setpoint.id, earlier->second.second) << "update " << update;
+      return;
+    }
     if (has_fresh_) {
-      ASSERT_GE(seq, fresh_seq_) << "update " << update << ": seq went back";
       if (seq == fresh_seq_) {
         ASSERT_EQ(tx.setpoint.snapshot.position, fresh_positions_) << "update " << update;
         ASSERT_EQ(tx.setpoint.id, fresh_id_) << "update " << update;
@@ -167,6 +178,7 @@ class Model {
       fresh_positions_ = tx.setpoint.snapshot.position;
       fresh_id_ = tx.setpoint.id;
       first_of_adoption_ = false;
+      written_[seq] = {fresh_positions_, fresh_id_};
     }
   }
 
@@ -196,6 +208,7 @@ class Model {
   rc::MonoTime fresh_at_{};
   Joints fresh_positions_{};
   hc::AuthorityId fresh_id_{};
+  std::map<std::uint64_t, std::pair<Joints, hc::AuthorityId>> written_;
 };
 
 bool identity_reason(RejectReason r) {
@@ -357,6 +370,10 @@ Coverage run(std::uint64_t seed) {
         arming != 0 ? std::uint8_t{1} : (hal_armed != 0 ? kArmed : std::uint8_t{0});
     rig.view_.armed_request_id = hal_armed;
     if (last_tx) rig.view_.applied_seq = last_tx->setpoint.snapshot.source_seq;
+    if (chance(0.05)) {
+      rig.next_verdict_ = hc::HalVerdict::kPermitExpired;
+      ++cov.refusals;
+    }
 
     const Output out = rig.update(now);
     model.check(out, now, k);
@@ -378,13 +395,14 @@ TEST(Core, AdoptionIdentityProperty) {
     EXPECT_GE(c.admissions, 50);
     EXPECT_GE(c.rejections, 50);
     EXPECT_GE(c.generation_changes, 10);
-    RecordProperty("seed_" + std::to_string(seed),
-                   std::to_string(c.arms) + " arms, " + std::to_string(c.admissions) +
-                       " admissions, " + std::to_string(c.rejections) + " rejections, " +
-                       std::to_string(c.generation_changes) + " generation changes, " +
-                       std::to_string(c.epochs) + " epochs (" +
-                       std::to_string(c.refused_instances) + " refused), " +
-                       std::to_string(c.suppressed) + " suppressed");
+    EXPECT_GE(c.refusals, 100);
+    RecordProperty(
+        "seed_" + std::to_string(seed),
+        std::to_string(c.arms) + " arms, " + std::to_string(c.admissions) + " admissions, " +
+            std::to_string(c.rejections) + " rejections, " + std::to_string(c.generation_changes) +
+            " generation changes, " + std::to_string(c.epochs) + " epochs (" +
+            std::to_string(c.refused_instances) + " refused), " + std::to_string(c.suppressed) +
+            " suppressed, " + std::to_string(c.refusals) + " refusals");
   }
 }
 

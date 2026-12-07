@@ -21,10 +21,12 @@ const hc::AuthorityId kG2 = authority(100, 2, 2);
 std::uint64_t bits(std::int64_t v) { return std::bit_cast<std::uint64_t>(v); }
 
 // A rig holding kG1 at kStart, the hold written fresh at 0 ms, a permit open to 40 ms.
+// auto_eval false: the test writes the evaluation records itself.
 struct Holding {
   CoreRig rig;
   Output hold;
-  Holding() {
+  explicit Holding(bool auto_eval = true) {
+    rig.auto_eval_ = auto_eval;
     rig.arm_and_hold(kG1, 1, at_ms(-20));
     rig.permit(kG1, at_ms(40).ns, at_ms(0));
     hold = rig.update(at_ms(0));
@@ -263,49 +265,109 @@ TEST(Core, AdvanceNeedsHalfPeriod) {
   EXPECT_GT(seq_of(out[3]), seq_of(out[2]));
 }
 
-// A torn write of a point (v5 D16) puts that point back: the next update writes it again under a
-// fresh seq, never suppressed, and no point is skipped, the terminal one included.
+// A torn write of a point (v5 D16) leaves that point unconfirmed until the HAL's evaluation record
+// names its seq with kSend or kDuplicate.
+// Refused (kTornSnapshot), the next update writes the same transaction again, same seq; applied
+// (kSend), the next point follows, and no point is written twice or skipped.
 TEST(Core, WriteFailedRetriesThePoint) {
   Holding h;
   CoreRig& rig = h.rig;
   const Joints base = positions(h.hold);
   const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
   rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
-  std::vector<std::uint32_t> whole;
-  std::uint64_t torn_seq = 0;
-  std::int64_t t = 10;
-  // Tear point 2 once and the terminal point 4 once.
-  for (const bool tear : {false, false, true, false, false, true, false}) {
+  std::vector<Output> out;
+  for (const std::int64_t t : {10, 20, 30}) {
     rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
-    const Output o = rig.update(at_ms(t));
-    t += 10;
+    out.push_back(rig.update(at_ms(t)));
+  }
+  ASSERT_EQ(tx_of(out[2]).point_index, 2U) << "INCONCLUSIVE";
+  // Point 2 torn, and the HAL refused it.
+  rig.core().write_failed();
+  rig.next_verdict_ = hc::HalVerdict::kTornSnapshot;
+  EXPECT_EQ(rig.core().status().point_index, 1U);
+  EXPECT_EQ(rig.core().status().progress_seq, seq_of(out[1])) << "progress names a torn write";
+  for (const std::int64_t t : {40, 50, 60}) {
+    rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
+    out.push_back(rig.update(at_ms(t)));
     ASSERT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kExecuting) << t;
     EXPECT_FALSE(rig.core().cycle_record().suppressed) << t;
-    if (torn_seq != 0) {
-      EXPECT_GT(seq_of(o), torn_seq) << "the retry reused the torn seq";
-      EXPECT_EQ(tx_of(o).point_index, whole.empty() ? 0U : whole.back() + 1) << t;
-      torn_seq = 0;
-    }
-    if (tear) {
-      torn_seq = seq_of(o);
-      rig.core().write_failed();
-    } else {
-      whole.push_back(tx_of(o).point_index);
-    }
   }
-  EXPECT_EQ(whole, (std::vector<std::uint32_t>{0, 1, 2, 3, 4})) << "a torn point was skipped";
-  // The terminal point, written whole, leads to final_hold.
-  rig.update(at_ms(t));
+  EXPECT_EQ(tx_of(out[3]).point_index, 2U) << "the refused point was skipped";
+  EXPECT_EQ(seq_of(out[3]), seq_of(out[2])) << "the refused point was given a new seq";
+  EXPECT_EQ(positions(out[3]), pts[2]);
+  EXPECT_EQ(tx_of(out[4]).point_index, 3U);
+  EXPECT_GT(seq_of(out[4]), seq_of(out[3]));
+  // The terminal point 4, torn, but applied by the HAL: final_hold follows.
+  ASSERT_EQ(tx_of(out[5]).point_index, 4U) << "INCONCLUSIVE";
+  rig.core().write_failed();
+  rig.update(at_ms(70));
   EXPECT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kFinalHold);
+  EXPECT_EQ(rig.core().status().point_index, 4U);
   // A torn hold has no point to put back.
   rig.core().write_failed();
-  const Output hold = rig.update(at_ms(t + 10));
+  const Output hold = rig.update(at_ms(80));
   EXPECT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kFinalHold);
   EXPECT_EQ(tx_of(hold).point_index, 4U);
 }
 
+// A point the HAL refuses (kPermitExpired here) is written again under its own seq until an
+// evaluation record confirms it; it is neither skipped nor given a new seq.
+TEST(Core, RefusedPointIsNotAdvanced) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  rig.update(at_ms(10));
+  const Output sent = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(sent).point_index, 1U) << "INCONCLUSIVE";
+  for (const std::int64_t t : {30, 40, 50}) {
+    rig.next_verdict_ = hc::HalVerdict::kPermitExpired;
+    rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
+    const Output o = rig.update(at_ms(t));
+    ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+    EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kExecuting) << t;
+    EXPECT_EQ(seq_of(o), seq_of(sent)) << t << " ms: the refused point was not written again";
+    EXPECT_EQ(positions(o), pts[1]) << t << " ms";
+    EXPECT_EQ(tx_of(o).point_index, 1U) << t << " ms";
+    EXPECT_EQ(tx_of(o).tx.permit.expires_ns, bits(at_ms(t + 40).ns)) << "not resealed";
+    EXPECT_EQ(tx_of(o).digest, hc::transaction_digest(tx_of(o).tx));
+    EXPECT_EQ(rig.core().status().point_index, 0U) << t << " ms";
+  }
+  // Applied at last: point 2 follows.
+  const Output next = rig.update(at_ms(60));
+  EXPECT_EQ(tx_of(next).point_index, 2U);
+  EXPECT_GT(seq_of(next), seq_of(sent));
+  EXPECT_EQ(rig.core().status().point_index, 1U);
+}
+
+// An evaluation record that is lost (its seal broken) confirms nothing: the point is written again
+// under its seq, and the HAL's kDuplicate for it on the next sealed record confirms it.
+TEST(Core, LostEvalResendsTheSameSeq) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  rig.update(at_ms(10));
+  const Output sent = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(sent).point_index, 1U) << "INCONCLUSIVE";
+  rig.tear_next_eval_ = true;
+  const Output again = rig.update(at_ms(30));
+  ASSERT_FALSE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(seq_of(again), seq_of(sent));
+  EXPECT_EQ(positions(again), pts[1]);
+  EXPECT_EQ(rig.core().status().point_index, 0U);
+  const Output next = rig.update(at_ms(40));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok);
+  EXPECT_EQ(rig.core().status().hal_verdict, static_cast<std::uint8_t>(hc::HalVerdict::kDuplicate));
+  EXPECT_EQ(tx_of(next).point_index, 2U);
+  EXPECT_EQ(rig.core().status().point_index, 1U);
+}
+
 // Status names only transactions written without a failed interface write: torn writes, however
 // many, are no progress, so a manager never renews the permit on them.
+// Status.point_index is the last point the HAL confirmed.
 TEST(Core, TornWritesAreNoProgress) {
   Holding h;
   CoreRig& rig = h.rig;
@@ -322,11 +384,12 @@ TEST(Core, TornWritesAreNoProgress) {
   ASSERT_EQ(tx_of(first).point_index, 0U) << "INCONCLUSIVE";
   const Output second = rig.update(at_ms(50));
   ASSERT_EQ(tx_of(second).point_index, 1U) << "INCONCLUSIVE";
-  // Point 2, torn three times.
+  // Point 2, torn three times, refused each time.
   for (const std::int64_t t : {60, 70, 80}) {
     const Output o = rig.update(at_ms(t));
     ASSERT_EQ(tx_of(o).point_index, 2U) << "INCONCLUSIVE: " << t << " ms";
     rig.core().write_failed();
+    rig.next_verdict_ = hc::HalVerdict::kTornSnapshot;
     const mi::Status s = rig.core().status();
     EXPECT_EQ(s.progress_seq, seq_of(second)) << "a torn write advanced progress at " << t;
     EXPECT_EQ(s.point_index, 1U) << t << " ms";
@@ -335,6 +398,8 @@ TEST(Core, TornWritesAreNoProgress) {
   const Output whole = rig.update(at_ms(90));
   EXPECT_EQ(tx_of(whole).point_index, 2U);
   EXPECT_EQ(rig.core().status().progress_seq, seq_of(whole));
+  EXPECT_EQ(rig.core().status().point_index, 1U) << "confirmed before its evaluation";
+  rig.update(at_ms(100));
   EXPECT_EQ(rig.core().status().point_index, 2U);
 }
 
@@ -779,6 +844,33 @@ TEST(Core, EndLimitFreezesOutput) {
             code(RejectReason::kBusy));
 }
 
+// R6: after end_limit the output repeats the last transaction the HAL confirmed.
+// Point 2 was written whole but refused, so point 1's transaction is repeated, under its own seq.
+TEST(Core, EndLimitRepeatsTheLastConfirmedTransaction) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const auto pts = offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003});
+  TrajectorySpec s{kG1, 1, 1, pts};
+  s.end_limit_ns = at_ms(5).ns + 6 * kTns;
+  ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  rig.update(at_ms(10));
+  const Output confirmed = rig.update(at_ms(20));  // point 1
+  const Output refused = rig.update(at_ms(30));    // point 2
+  ASSERT_EQ(tx_of(refused).point_index, 2U) << "INCONCLUSIVE";
+  rig.next_verdict_ = hc::HalVerdict::kPermitExpired;
+  rig.permit(kG1, at_ms(100).ns, at_ms(65));
+  for (const std::int64_t ms : {65, 75}) {
+    const Output o = rig.update(at_ms(ms));
+    EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kEndLimitExceeded);
+    EXPECT_EQ(seq_of(o), seq_of(confirmed)) << ms << " ms: not the last confirmed transaction";
+    EXPECT_EQ(positions(o), pts[1]) << ms << " ms";
+    EXPECT_EQ(tx_of(o).point_index, 1U) << ms << " ms";
+    EXPECT_EQ(tx_of(o).tx.permit.expires_ns, bits(at_ms(100).ns));
+    EXPECT_EQ(tx_of(o).digest, hc::transaction_digest(tx_of(o).tx));
+  }
+  EXPECT_EQ(rig.core().status().point_index, 1U);
+}
+
 // After end_limit the output repeats only what counts as written: a point whose write was torn is
 // never written at or after end_limit (R6, B6b).
 TEST(Core, EndLimitNeverWritesATornPoint) {
@@ -790,9 +882,10 @@ TEST(Core, EndLimitNeverWritesATornPoint) {
   ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
   rig.update(at_ms(10));
   const Output last = rig.update(at_ms(20));  // point 1, written whole
-  const Output torn = rig.update(at_ms(30));  // point 2, torn
+  const Output torn = rig.update(at_ms(30));  // point 2, torn, refused by the HAL
   ASSERT_EQ(tx_of(torn).point_index, 2U) << "INCONCLUSIVE";
   rig.core().write_failed();
+  rig.next_verdict_ = hc::HalVerdict::kTornSnapshot;
   for (const std::int64_t ms : {65, 75}) {
     const Output o = rig.update(at_ms(ms));
     EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kEndLimitExceeded);
@@ -879,7 +972,7 @@ TEST(Core, OriginEchoedNotTrusted) {
 }
 
 TEST(Core, EvalRecordNeedsDigestAndNewerOrdinal) {
-  Holding h;
+  Holding h{false};
   CoreRig& rig = h.rig;
   const auto record = [](std::uint64_t ordinal) {
     EvalRecord e{ordinal, 40 + ordinal, 1000 + ordinal, 0, 0};
@@ -923,7 +1016,7 @@ TEST(Core, EvalRecordNeedsDigestAndNewerOrdinal) {
 TEST(Core, StatusVerdictIsTheAcceptedRecord) {
   // Status.hal_verdict is the verdict of the last evaluation record accepted, never one whose seal
   // failed.
-  Holding h;
+  Holding h{false};
   CoreRig& rig = h.rig;
   EvalRecord good{4, 40, 1000, static_cast<std::uint8_t>(hc::HalVerdict::kNoPermit), 0};
   good.digest = hc::evaluation_digest(good.ordinal, good.seq, good.ns, good.verdict);
@@ -944,7 +1037,7 @@ TEST(Core, StatusVerdictIsTheAcceptedRecord) {
 // The hardware never writes the missed ordinal again, so the next sealed record with a higher
 // ordinal is the new baseline.
 TEST(Core, EvalGapRebaselines) {
-  Holding h;
+  Holding h{false};
   CoreRig& rig = h.rig;
   const auto record = [](std::uint64_t ordinal, hc::HalVerdict verdict) {
     const auto v = static_cast<std::uint8_t>(verdict);
@@ -998,12 +1091,15 @@ TEST(Core, StatusPointIndexBelongsToItsTrajectory) {
   ASSERT_TRUE(rig.core().cycle_record().suppressed) << "INCONCLUSIVE: point 0 not suppressed";
   EXPECT_EQ(rig.core().status().trajectory_id, 2U);
   EXPECT_EQ(rig.core().status().point_index, 0U) << "suppressed, nothing of trajectory 2 written";
-  for (const std::int64_t t : {45, 55}) {
-    const Output o = rig.update(at_ms(t));
-    EXPECT_EQ(rig.core().status().trajectory_id, tx_of(o).trajectory_id) << t << " ms";
-    EXPECT_EQ(rig.core().status().point_index, tx_of(o).point_index) << t << " ms";
+  // Status.point_index is the last point the HAL confirmed, one update behind the point written.
+  const std::vector<std::int64_t> times{45, 55, 65};
+  const std::vector<std::uint32_t> confirmed{0, 0, 1};
+  for (std::size_t k = 0; k < times.size(); ++k) {
+    rig.update(at_ms(times[k]));
+    EXPECT_EQ(rig.core().status().trajectory_id, 2U) << times[k] << " ms";
+    EXPECT_EQ(rig.core().status().point_index, confirmed[k]) << times[k] << " ms";
   }
-  EXPECT_EQ(rig.core().status().point_index, 1U);
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kFinalHold);
 }
 
 TEST(Core, CycleRecordCarriesTransaction) {

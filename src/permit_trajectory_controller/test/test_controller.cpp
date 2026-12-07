@@ -286,11 +286,17 @@ class Rig {
   }
 
   // One update `step` after the previous one.
+  // Then, unless hal_evals is off, the hardware's write as the HAL makes it: it evaluates the
+  // transaction the handles hold and publishes its evaluation record for the next update.
   void update(rc::Duration step = kT) {
     advance(step);
     ASSERT_EQ(controller_->update(rclcpp::Time(0, 0, RCL_STEADY_TIME), rclcpp::Duration(0, 0)),
               controller_interface::return_type::OK);
+    if (hal_evals) evaluate();
   }
+  // The verdict the next evaluation gives instead of the fake HAL's own, once.
+  std::optional<hc::HalVerdict> next_verdict{};
+  bool hal_evals{true};
   // Waits until the I/O thread has queued `n` datagrams in all.
   void wait_received(std::uint64_t n) {
     ASSERT_TRUE(eventually([&] { return controller_->received() >= n; }))
@@ -309,9 +315,27 @@ class Rig {
   Handles h;
 
  private:
+  // A torn transaction is kTornSnapshot; a sealed one is kSend, or kDuplicate when its seq is the
+  // one last sent.
+  void evaluate() {
+    const hc::CommandTransaction t = h.transaction();
+    const std::uint64_t seq = t.setpoint.snapshot.source_seq;
+    hc::HalVerdict v = hc::HalVerdict::kTornSnapshot;
+    if (h.digest() == hc::transaction_digest(t)) {
+      v = seq == sent_seq_ ? hc::HalVerdict::kDuplicate : hc::HalVerdict::kSend;
+    }
+    v = next_verdict.value_or(v);
+    next_verdict.reset();
+    if (v == hc::HalVerdict::kSend) sent_seq_ = seq;
+    h.set_eval(++eval_ordinal_, seq, static_cast<std::uint64_t>(fake_now().ns),
+               static_cast<std::uint8_t>(v));
+  }
+
   inline static int counter_ = 0;
   TempDir dir_;
   std::shared_ptr<ptc::PermitTrajectoryController> controller_;
+  std::uint64_t sent_seq_{0};
+  std::uint64_t eval_ordinal_{0};
 };
 
 // A test hook that holds the I/O thread at the top of its loop until released.
@@ -545,8 +569,11 @@ TEST(PermitTrajectoryController, FailedWriteIsRefusedDownstream) {
   EXPECT_EQ(torn_cycles, 1U);
 }
 
-// A command interface write that fails tears the transaction, which the HAL refuses whole.
-// The point it carried is written again, under a fresh seq, by the next update.
+// A command interface write that fails tears the transaction.
+// The point it carried counts as applied only once the HAL's evaluation record names its seq with
+// kSend or kDuplicate.
+// Refused (the failed write left a field the seal does not match), the same transaction is written
+// again, same seq; applied (the field already held its value), the next point follows.
 TEST(PermitTrajectoryController, TornWriteRetriesTheSamePoint) {
   ClockScope clock;
   Rig rig;
@@ -574,36 +601,45 @@ TEST(PermitTrajectoryController, TornWriteRetriesTheSamePoint) {
     std::uint32_t point;
     std::uint64_t seq;
     bool torn;
-    bool suppressed;
   };
   std::vector<Written> executing;
-  const std::size_t tear_at = 3;
-  for (std::size_t k = 0; k < points.size() + 3; ++k) {
+  const std::size_t refused_at = 3;
+  const std::size_t applied_at = 7;
+  for (std::size_t k = 0; k < points.size() + 4; ++k) {
     m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
     rig.wait_received(++received);
-    if (executing.size() == tear_at) ptc::testing::fail_next_set("setpoint/seq_lo");
+    if (executing.size() == refused_at) ptc::testing::fail_next_set("setpoint/seq_lo");
+    if (executing.size() == applied_at) ptc::testing::fail_next_set("arm/manager_lo");
     rig.update();
     const tc::CycleRecord& c = rig.c().last_cycle();
     if (c.output_state == mi::OutputState::kExecuting) {
-      executing.push_back(Written{c.point_index, c.seq, c.torn, c.suppressed});
+      executing.push_back(Written{c.point_index, c.seq, c.torn});
     }
   }
-  ASSERT_GT(executing.size(), tear_at + 1) << "INCONCLUSIVE: the trajectory did not execute";
-  ASSERT_TRUE(executing[tear_at].torn) << "INCONCLUSIVE: no torn write";
-  const Written& torn = executing[tear_at];
-  const Written& retry = executing[tear_at + 1];
-  EXPECT_EQ(retry.point, torn.point) << "the torn point was skipped";
-  EXPECT_GT(retry.seq, torn.seq) << "the retry reused the torn transaction's seq";
+  ASSERT_GT(executing.size(), applied_at + 1) << "INCONCLUSIVE: the trajectory did not execute";
+  ASSERT_TRUE(executing[refused_at].torn) << "INCONCLUSIVE: no torn write";
+  ASSERT_TRUE(executing[applied_at].torn) << "INCONCLUSIVE: no torn write";
+  const Written& refused = executing[refused_at];
+  const Written& retry = executing[refused_at + 1];
+  EXPECT_EQ(retry.point, refused.point) << "the refused point was skipped";
+  EXPECT_EQ(retry.seq, refused.seq) << "the refused point was written under a new seq";
   EXPECT_FALSE(retry.torn);
-  EXPECT_FALSE(retry.suppressed);
-  // Every point reaches the hardware in a whole transaction, in order, none skipped.
-  std::vector<std::uint32_t> whole;
+  const Written& applied = executing[applied_at];
+  const Written& next = executing[applied_at + 1];
+  EXPECT_EQ(next.point, applied.point + 1) << "the applied point was written again";
+  EXPECT_GT(next.seq, applied.seq);
+  // Every point reaches the hardware, in order, none skipped, each under one seq.
+  std::vector<std::uint32_t> points_seen;
+  std::map<std::uint32_t, std::set<std::uint64_t>> seqs;
   for (const Written& w : executing) {
-    if (!w.torn) whole.push_back(w.point);
+    if (points_seen.empty() || points_seen.back() != w.point) points_seen.push_back(w.point);
+    seqs[w.point].insert(w.seq);
   }
   std::vector<std::uint32_t> expected(points.size());
   for (std::size_t k = 0; k < expected.size(); ++k) expected[k] = static_cast<std::uint32_t>(k);
-  EXPECT_EQ(whole, expected);
+  EXPECT_EQ(points_seen, expected);
+  for (const auto& [point, s] : seqs) EXPECT_EQ(s.size(), 1U) << "point " << point;
+  EXPECT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold);
 }
 
 namespace {
@@ -1129,6 +1165,7 @@ TEST(PermitTrajectoryController, DeactivateClearsPresent) {
 TEST(PermitTrajectoryController, EvaluationBaselineAfterDelayedActivation) {
   ClockScope clock;
   Rig rig;
+  rig.hal_evals = false;
   // The hardware has written 500 times before this controller is activated.
   rig.h.set_eval(500, 0, static_cast<std::uint64_t>(fake_now().ns), 2);
   rig.start();
@@ -1146,6 +1183,7 @@ TEST(PermitTrajectoryController, EvaluationBaselineAfterDelayedActivation) {
 TEST(PermitTrajectoryController, FrozenCheckedRecordFlagged) {
   ClockScope clock;
   Rig rig;
+  rig.hal_evals = false;
   rig.h.set_eval(7, 0, 1, 2);
   rig.start();
   rig.update();

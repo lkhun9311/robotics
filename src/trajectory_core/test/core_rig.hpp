@@ -170,8 +170,12 @@ class CoreRig {
   }
 
   // One update with view_; sampled_at follows now unless auto_sample_ is off.
+  // Unless auto_eval_ is off, view_.eval first becomes the fake HAL's evaluation record of the
+  // previous output, as hal/eval_* publishes it after write(): kSend for a new seq, kDuplicate for
+  // the seq last sent, or next_verdict_ once; tear_next_eval_ breaks that record's seal once.
   Output update(rc::MonoTime now) {
     if (auto_sample_) view_.sampled_at = now;
+    if (auto_eval_ && last_.tx) evaluate(*last_.tx, now);
     last_ = core_->update(view_, now);
     return last_;
   }
@@ -204,6 +208,9 @@ class CoreRig {
 
   HalView view_{.feedback_sealed = true};
   bool auto_sample_{true};
+  bool auto_eval_{true};
+  std::optional<hc::HalVerdict> next_verdict_{};
+  bool tear_next_eval_{false};
   Output last_{};
   std::vector<TraceRecord> records_;
 
@@ -212,12 +219,29 @@ class CoreRig {
     static_cast<CoreRig*>(self)->records_.push_back(r);
   }
 
+  void evaluate(const SealedTransaction& s, rc::MonoTime now) {
+    const std::uint64_t seq = s.tx.setpoint.snapshot.source_seq;
+    const hc::HalVerdict v = next_verdict_.value_or(seq == sent_seq_ ? hc::HalVerdict::kDuplicate
+                                                                     : hc::HalVerdict::kSend);
+    next_verdict_.reset();
+    if (v == hc::HalVerdict::kSend) sent_seq_ = seq;
+    const auto code = static_cast<std::uint8_t>(v);
+    const auto ns = static_cast<std::uint64_t>(now.ns);
+    ++eval_ordinal_;
+    view_.eval = EvalRecord{eval_ordinal_, seq, ns, code,
+                            hc::evaluation_digest(eval_ordinal_, seq, ns, code)};
+    if (tear_next_eval_) view_.eval.digest ^= 1U;
+    tear_next_eval_ = false;
+  }
+
   std::unique_ptr<ControllerCore> core_;
   std::unique_ptr<mi::ManagerMessage> msg_;
   std::uint64_t manager_;
   std::uint64_t epoch_{1};
   std::uint64_t link_session_{7};
   std::uint64_t next_msg_seq_{0};
+  std::uint64_t sent_seq_{0};
+  std::uint64_t eval_ordinal_{0};
 };
 
 inline const SealedTransaction& tx_of(const Output& o) {

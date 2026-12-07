@@ -48,13 +48,17 @@
 //        The first transaction of an adoption is never suppressed, so a setpoint never carries
 //        an identity other than the adopted one, nor positions from before the adoption.
 //        holding and final_hold write a fresh seq every update with identical positions.
-//        executing advances one point per written update; end_limit reached before the last
-//        point is written gives end_limit_exceeded, which repeats the last transaction exactly
-//        (R6).
-//        "The last transaction" is always the last one counted as written: after a torn write the
-//        core is back where it was before that update (write_failed()), so Status.progress_seq and
-//        point_index never name a torn transaction, and no torn point is written at or after
-//        end_limit.
+//        executing writes one point per confirmed point: a point counts as applied only when an
+//        accepted evaluation record names its seq with kSend or kDuplicate.
+//        Until then every update writes the same transaction again (same seq and positions, the
+//        current arm and permit fields, resealed); a confirmed point is never written again, and a
+//        refused one is never skipped and never gets a new seq.
+//        The terminal point confirmed, the same update enters final_hold.
+//        end_limit reached first gives end_limit_exceeded, which repeats the last confirmed
+//        transaction (R6), or the hold written before point 0 when no point was confirmed.
+//        Status.point_index is the last confirmed point.
+//        Status.progress_seq is the last transaction counted as written: a torn write
+//        (write_failed()) is not counted.
 //        goal_reached only in final_hold, once hal applied_seq reaches the terminal seq, after
 //        goal_samples fresh samples (strictly rising sampled_at) all within goal_tol.
 //        An update whose feedback sample is not sealed counts no sample and resets no count.
@@ -142,13 +146,14 @@ class ControllerCore {
   Output update(const HalView& view, runtime_core::MonoTime now);
   // A command interface write of the transaction the last update() returned failed (v5 D16).
   // The HAL may have refused that torn transaction (its digest mismatched) or applied it (the
-  // failed write targeted an interface that already held the intended value); the core treats it as
-  // not written.
-  // So the last transaction, the output, the time of the last fresh write and the adoption's
-  // first-write mark go back to what that update found, and the next update writes a trajectory
-  // point the torn transaction carried again, under a fresh seq (seqs are never reused).
-  // If the HAL did apply it, the worst case is a one-period slip of that point, or after end_limit
-  // a refused repeat (kRegression instead of kDuplicate), never backward motion.
+  // failed write targeted an interface that already held the intended value).
+  // Status does not count it: the last transaction and the output go back to what that update
+  // found.
+  // A hold or a following transaction is treated as not written: the time of the last fresh write
+  // and the adoption's first-write mark go back too, and the next update writes a fresh seq.
+  // A trajectory point stays unconfirmed until an evaluation record names its seq (D12): the next
+  // update writes it again under the same seq if the HAL refused it, and the next point if the HAL
+  // applied it.
   void write_failed();
 
   // The core-owned fields; the transport counters (torn_writes, status_overwrites,
@@ -188,6 +193,8 @@ class ControllerCore {
   void evaluate_goal(const HalView& view);
   void fill_cycle(const HalView& view, runtime_core::MonoTime now, const Output& out,
                   bool suppressed, bool eval_ok);
+  // D12: takes the confirmation of the pending point from this update's accepted evaluation record.
+  void confirm(bool eval_ok);
 
   // What counted as written when an update began; write_failed() puts it back.
   struct Written {
@@ -232,15 +239,17 @@ class ControllerCore {
   Joints hold_{};                        // the frozen hold target (D9)
   CoreConfig config_;
   HalView last_view_{};
-  SealedTransaction last_{};  // the last transaction written, fresh or repeated
-  Written before_{};          // the written state the current update started from
+  SealedTransaction last_{};       // the last transaction written, fresh or repeated
+  SealedTransaction pending_{};    // the point written and not yet confirmed (D12)
+  SealedTransaction confirmed_{};  // the last confirmed point, or the hold before point 0 (R6)
+  Written before_{};               // the written state the current update started from
   CycleRecord cycle_{};
   // The admitted trajectory, stored in place (512 x 6 doubles).
   std::array<manager_ipc::Point, manager_ipc::kMaxPoints> points_{};
 
   // Smaller values.
   std::uint32_t count_{0};
-  std::uint32_t next_index_{0};  // the point the next fresh transaction carries
+  std::uint32_t next_index_{0};  // the point to write next, or the pending one
   int goal_count_{0};
   std::uint16_t origin_{0};
   RejectReason last_reject_{};
@@ -249,11 +258,11 @@ class ControllerCore {
   bool adoption_unwritten_{false};  // adopted, no fresh transaction of the adoption written yet
   State state_{State::kIdle};
   bool written_since_activation_{false};
-  bool terminal_written_{false};
+  bool has_pending_{false};  // pending_ holds next_index_'s transaction, not yet confirmed
   bool goal_reached_{false};
   bool eval_baseline_{false};
-  bool eval_ok_{false};   // the last update accepted its evaluation record
-  bool advanced_{false};  // the last update wrote a fresh point of the trajectory
+  bool eval_ok_{false};     // the last update accepted its evaluation record
+  bool sent_point_{false};  // the last update wrote the pending point, fresh or again
 };
 
 }  // namespace trajectory_core
