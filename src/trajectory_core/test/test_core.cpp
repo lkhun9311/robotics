@@ -1166,6 +1166,45 @@ TEST(Core, EvalGapRebaselines) {
   EXPECT_EQ(rig.core().cycle_record().hal_eval_gaps, 1U);
 }
 
+// The HAL restarts its ordinals when the hardware is activated again, which ros2_control allows
+// while this controller stays active.
+// Within one activation ordinal and evaluation time rise together, so a record whose ordinal is at
+// or below the last but whose time is later starts a new activation: it is the new baseline.
+// A record at or below the last ordinal and not later in time stays refused.
+TEST(Core, NewHalActivationRebaselines) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t ns, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, 40 + ordinal, ns, v,
+                      hc::evaluation_digest(ordinal, 40 + ordinal, ns, v)};
+  };
+  const auto kSend = hc::HalVerdict::kSend;
+  const auto kInhibited = hc::HalVerdict::kInhibited;
+  std::int64_t t = 0;
+  const auto step = [&](const EvalRecord& e) {
+    rig.view_.eval = e;
+    rig.update(at_ms(t += 10));
+    return rig.core().cycle_record().hal_eval_ok;
+  };
+  ASSERT_TRUE(step(record(8, 1000, kSend))) << "INCONCLUSIVE";
+  ASSERT_TRUE(step(record(9, 1010, kSend))) << "INCONCLUSIVE";
+  // Stale records of the same activation: an older ordinal, or the same one again.
+  EXPECT_FALSE(step(record(5, 1005, kInhibited)));
+  EXPECT_FALSE(step(record(9, 1010, kInhibited)));
+  // The activation record (ordinal 0, time 0) is not later: refused, and nothing changes.
+  EXPECT_FALSE(step(record(0, 0, hc::HalVerdict::kNoPermit)));
+  EXPECT_EQ(rig.core().status().hal_verdict, static_cast<std::uint8_t>(kSend));
+  // The new activation's first evaluation.
+  EXPECT_TRUE(step(record(1, 2000, kInhibited))) << "the new activation's record was refused";
+  EXPECT_EQ(rig.core().status().hal_verdict, static_cast<std::uint8_t>(kInhibited));
+  EXPECT_EQ(rig.core().cycle_record().hal_eval_ordinal, 1U);
+  EXPECT_TRUE(step(record(2, 2010, kSend)));
+  EXPECT_FALSE(step(record(2, 2010, kInhibited))) << "a repeated record of the new activation";
+  EXPECT_FALSE(step(record(9, 1010, kInhibited))) << "a record of the old activation";
+  EXPECT_EQ(rig.core().status().hal_eval_gaps, 0U) << "a new activation is not a gap";
+}
+
 // Status pairs trajectory_id with a point of that trajectory.
 // After a new admission, and while its first point is still suppressed, no point of the previous
 // trajectory is reported under the new id.

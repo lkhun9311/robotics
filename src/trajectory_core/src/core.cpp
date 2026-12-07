@@ -392,11 +392,19 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   // v5 D14: the evaluation record must be sealed and newer than the last one accepted.
   // The hardware never writes a missed ordinal again, so a sealed record past a gap (a torn or
   // unread record before it) is the new baseline, and the gap is counted.
+  // The hardware restarts its ordinals when it is activated again, which ros2_control allows while
+  // this controller stays active.
+  // Within one activation ordinal and evaluation time rise together, so a record at or below the
+  // last ordinal but evaluated later is the first one taken from a new activation: the new
+  // baseline.
+  // A record that is not later than the last one accepted is never taken.
   const EvalRecord& e = view.eval;
   const bool sealed = e.digest == hc::evaluation_digest(e.ordinal, e.seq, e.ns, e.verdict);
-  const bool eval_ok = sealed && (!eval_baseline_ || e.ordinal > last_eval_.ordinal);
+  const bool newer = e.ordinal > last_eval_.ordinal;
+  const bool restarted = !newer && e.ns > last_eval_.ns;
+  const bool eval_ok = sealed && (!eval_baseline_ || (newer && e.ns >= last_eval_.ns) || restarted);
   if (eval_ok) {
-    if (eval_baseline_ && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
+    if (eval_baseline_ && newer && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
     eval_baseline_ = true;
     last_eval_ = e;
   }

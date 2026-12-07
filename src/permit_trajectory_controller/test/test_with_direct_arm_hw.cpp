@@ -166,6 +166,7 @@ class CmRig : public LoopRig {
     auto rm = std::make_unique<hi::ResourceManager>(
         urdf(dir_.file("hal.jsonl")), std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME),
         rclcpp::get_logger("resource_manager"), true, 100);
+    rm_ = rm.get();
     cm_ = std::make_shared<controller_manager::ControllerManager>(
         std::move(rm), executor_, "cm" + std::to_string(counter_++));
     // From here one fake clock drives both plugins.
@@ -245,6 +246,23 @@ class CmRig : public LoopRig {
 
   std::string hal_note;
 
+  // Moves the hardware component "arm" to the lifecycle state `id`, as the controller manager's
+  // set_hardware_component_state service does (ResourceManager::set_component_state), with no
+  // controller switch.
+  // The hardware awaits its lifecycle op on the fake clock, so this thread keeps cycling meanwhile.
+  bool set_hardware(std::uint8_t id, const char* label) {
+    auto done = std::async(std::launch::async, [&] {
+      rclcpp_lifecycle::State target(id, label);
+      return rm_->set_component_state("arm", target);
+    });
+    while (done.wait_for(Ms(1)) != std::future_status::ready) cycle();
+    return done.get() == hi::return_type::OK;
+  }
+  bool controller_active() const {
+    return controller_->get_lifecycle_state().id() ==
+           lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
+  }
+
  protected:
   void run(const rclcpp::Time& t, const rclcpp::Duration& period) override {
     cm_->read(t, period);
@@ -257,6 +275,7 @@ class CmRig : public LoopRig {
   TempDir dir_;
   std::shared_ptr<rclcpp::Executor> executor_;
   std::shared_ptr<controller_manager::ControllerManager> cm_;
+  hi::ResourceManager* rm_{nullptr};  // owned by cm_
   bool finished_{false};
 };
 
@@ -643,4 +662,63 @@ TEST(ControllerWithDirectArmHw, AppliedTornWriteKeepsTrajectory) {
   EXPECT_GT(after, 10) << "INCONCLUSIVE";
   expect_only_send_or_suppressed_duplicate(first(rig.cycles, until), until);
   expect_one_eval_per_cycle(first(rig.cycles, until), evals);
+}
+
+// ros2_control 4.48.1 lets a hardware component be deactivated and activated again while a
+// controller that claims its interfaces stays active: set_hardware_component_state calls
+// ResourceManager::set_component_state and switches no controller.
+// The HAL restarts its evaluation ordinals at the new activation, so the controller must take that
+// activation's records at once; otherwise no point is confirmed until the old ordinal is passed.
+TEST(ControllerWithDirectArmHw, HardwareReactivationKeepsEvaluationsFlowing) {
+  using lifecycle_msgs::msg::State;
+  CmRig rig;
+  Manager m(rig.ipc(), 500, 3);
+  ASSERT_TRUE(m.connected());
+  rig.arm_and_hold(m);
+  for (int k = 0; k < 100; ++k) rig.renewed_cycle(m, kG1);
+  const std::uint64_t before = rig.cycles.back().hal_eval_ordinal;
+  ASSERT_GT(before, 100U) << "INCONCLUSIVE";
+  ASSERT_TRUE(rig.set_hardware(State::PRIMARY_STATE_INACTIVE, "inactive"));
+  for (int k = 0; k < 3; ++k) rig.renewed_cycle(m, kG1);
+  ASSERT_TRUE(rig.set_hardware(State::PRIMARY_STATE_ACTIVE, "active"));
+  ASSERT_TRUE(rig.controller_active()) << "INCONCLUSIVE: the controller was deactivated";
+  const std::size_t reactivated = rig.cycles.size();
+  // The first update reads the activation's own record (ordinal 0, evaluated at time 0), which
+  // evaluates no write; from the next one every update takes the evaluation of the write before.
+  rig.renewed_cycle(m, kG1);
+  for (int k = 1; k < 4; ++k) {
+    rig.renewed_cycle(m, kG1);
+    const tc::CycleRecord& c = rig.cycles.back();
+    EXPECT_TRUE(c.hal_eval_ok) << "cycle " << k << " after the reactivation: last ordinal "
+                               << c.hal_eval_ordinal << ", before " << before;
+  }
+  EXPECT_LT(rig.cycles.back().hal_eval_ordinal, before)
+      << "the records of the new activation were not taken";
+  // The new activation starts disarmed (kNotArmed): the manager arms again, and the new hold is
+  // sent within a few updates.
+  m.arm(kG1, 2, (fake_now() + rc::milliseconds(1000)).ns);
+  rig.count_sent(1);
+  bool held = false;
+  for (int k = 0; k < 20 && !held; ++k) {
+    rig.renewed_cycle(m, kG1);
+    const tc::CycleRecord& c = rig.cycles.back();
+    held = c.output_state == mi::OutputState::kHolding && c.hal_eval_ok && c.hal_verdict == kSend;
+  }
+  ASSERT_TRUE(held) << "the hold of the new Arm was not sent";
+  rig.send_move(m, 0.05, 1);
+  bool reached = false;
+  for (int k = 0; k < 200 && !reached; ++k) {
+    rig.renewed_cycle(m, kG1);
+    reached = rig.cycles.back().output_state == mi::OutputState::kFinalHold &&
+              std::abs(rig.joint0() - rig.target[0]) <= 0.01;
+  }
+  std::string verdicts;
+  for (std::size_t k = reactivated; k < rig.cycles.size() && k < reactivated + 40; ++k) {
+    const tc::CycleRecord& c = rig.cycles[k];
+    verdicts += std::to_string(static_cast<int>(c.output_state)) + ":" +
+                (c.hal_eval_ok ? hc::to_string(static_cast<Verdict>(c.hal_verdict)) : "-") + " ";
+  }
+  EXPECT_TRUE(reached) << "state " << static_cast<int>(rig.cycles.back().output_state)
+                       << ", joint 0 at " << rig.joint0() << ", target " << rig.target[0]
+                       << "; state:verdict after the reactivation: " << verdicts;
 }

@@ -70,6 +70,10 @@
 //        first sealed one after activation is the baseline).
 //        One past a gap in the ordinals is the new baseline, and the gap is counted
 //        (Status.hal_eval_gaps); an older or repeated ordinal is not accepted.
+//        A newer ordinal must not be evaluated earlier than the last record accepted.
+//        The hardware restarts its ordinals at each of its activations, which ros2_control allows
+//        while this controller stays active: a record at or below the last ordinal but evaluated
+//        later than the last record accepted is the new activation's baseline (not a gap).
 namespace trajectory_core {
 
 using hal_contract::Joints;
