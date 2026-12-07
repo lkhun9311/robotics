@@ -28,7 +28,8 @@ std::atomic<testing::TransportFactory> g_factory{nullptr};
 CanopenArmHw::~CanopenArmHw() {
   // A worker still running now may outlive this object (Worker::~Worker detaches it after 1 s);
   // its code is in this library, which must then stay mapped.
-  if (worker_ != nullptr && worker_->running()) pin_library();
+  // The worker stops first, so drop_cycle traces everything it dispatched.
+  if (!stop_backend(rc::milliseconds(1000))) pin_library();
   drop_cycle();
 }
 

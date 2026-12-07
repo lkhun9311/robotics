@@ -48,6 +48,8 @@ struct Event;
 //   on_activate  resets the GPIO command metadata to 0 and the evaluation ordinal to 0, then the
 //                capability gate and the activate op; FAILURE with the missing list (logged)
 //                when the gate refuses.
+//                A successful activation writes activate {t_ns} to the HAL trace before its first
+//                eval.
 //   on_deactivate resets the command metadata to 0, then the deactivate op (stop confirmed);
 //                ERROR if the stop is not confirmed, after latching the inhibit.
 //   on_cleanup / on_shutdown  end the backend's thread (group stop if armed, then exit), joining
@@ -148,7 +150,8 @@ class ArmSystem : public hardware_interface::SystemInterface {
 
   static runtime_core::MonoTime now();
   CallbackReturn fail(const std::string& reason, CallbackReturn result = CallbackReturn::FAILURE);
-  // Drops the Hal (the backend with it) after forget_backend().
+  // Traces the backend's queued dispatches, then drops the Hal (the backend with it) after
+  // forget_backend().
   void drop_cycle();
 
   std::unique_ptr<hal_contract::Hal> hal_;

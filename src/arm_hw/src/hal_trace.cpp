@@ -25,7 +25,7 @@ constexpr rc::Duration kDestructorJoin{1'000'000'000};
 void testing::set_trace_line_hook(testing::TraceLineHook hook) { g_line_hook.store(hook); }
 
 struct HalTrace::State {
-  enum class Kind : std::uint8_t { kEval, kDispatch };
+  enum class Kind : std::uint8_t { kEval, kDispatch, kActivate };
   struct Record {
     Kind kind{Kind::kEval};
     std::uint64_t ordinal{0};     // eval
@@ -46,6 +46,7 @@ struct HalTrace::State {
   bool closing{false};  // finish() was called: later records are not produced at all
   std::atomic<std::uint64_t> evals{0};
   std::atomic<std::uint64_t> dispatches{0};
+  std::atomic<std::uint64_t> activations{0};
   std::atomic<std::uint64_t> dropped{0};
 
   // ---- writer thread ----
@@ -95,6 +96,9 @@ struct HalTrace::State {
                       static_cast<unsigned long long>(r.ordinal),
                       static_cast<unsigned long long>(r.seq), static_cast<long long>(r.ns),
                       static_cast<unsigned>(r.verdict), static_cast<long long>(r.valid_until));
+      } else if (r.kind == Kind::kActivate) {
+        std::snprintf(buf.data(), buf.size(), "{\"kind\":\"activate\",\"t_ns\":%lld}\n",
+                      static_cast<long long>(r.ns));
       } else {
         std::snprintf(
             buf.data(), buf.size(),
@@ -131,11 +135,12 @@ struct HalTrace::State {
     std::array<char, 256> exit_line{};
     std::snprintf(exit_line.data(), exit_line.size(),
                   "{\"kind\":\"exit\",\"t_ns\":%lld,\"trace_overflow\":%llu,\"evals\":%llu,"
-                  "\"dispatches\":%llu}\n",
+                  "\"dispatches\":%llu,\"activations\":%llu}\n",
                   static_cast<long long>(end_ns),
                   static_cast<unsigned long long>(dropped.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(evals.load(std::memory_order_relaxed)),
-                  static_cast<unsigned long long>(dispatches.load(std::memory_order_relaxed)));
+                  static_cast<unsigned long long>(dispatches.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(activations.load(std::memory_order_relaxed)));
     line(exit_line.data());
     std::fclose(file);
     file = nullptr;
@@ -204,6 +209,15 @@ void HalTrace::dispatch(std::uint64_t wire_seq, bool approved, std::uint64_t sou
   r.approved = approved;
   r.seq = source_seq;
   r.ns = at_ns;
+  state_->push(r);
+}
+
+void HalTrace::activate(std::int64_t t_ns) {
+  if (state_->closing) return;
+  state_->activations.fetch_add(1, std::memory_order_relaxed);
+  State::Record r{};
+  r.kind = State::Kind::kActivate;
+  r.ns = t_ns;
   state_->push(r);
 }
 

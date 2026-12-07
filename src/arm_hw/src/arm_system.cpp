@@ -291,6 +291,8 @@ ArmSystem::CallbackReturn ArmSystem::fail(const std::string& reason, CallbackRet
 }
 
 void ArmSystem::drop_cycle() {
+  // Whatever the backend queued since the last read() is traced before the backend goes.
+  collect_dispatches();
   forget_backend();
   hal_.reset();
 }
@@ -580,6 +582,8 @@ ArmSystem::CallbackReturn ArmSystem::on_activate(const rclcpp_lifecycle::State& 
   }
   active_ = true;
   publish_record(0, 0, 0, hc::HalVerdict::kNoPermit);
+  // The evaluation ordinals restart here: the trace marks where.
+  if (trace_) trace_->activate(now().ns);
   last_error_.clear();
   RCLCPP_INFO(get_logger(), "%s: active", info_.name.c_str());
   return CallbackReturn::SUCCESS;
@@ -607,8 +611,7 @@ ArmSystem::CallbackReturn ArmSystem::on_cleanup(const rclcpp_lifecycle::State& /
     if (!stop_backend(kJoinTimeout)) {
       return fail("the worker did not exit within 1 s; cleanup again");
     }
-    // The worker has stopped: what it dispatched is all there is to trace.
-    collect_dispatches();
+    // The worker has stopped: drop_cycle traces all it dispatched.
     drop_cycle();
   }
   if (!end_trace()) {

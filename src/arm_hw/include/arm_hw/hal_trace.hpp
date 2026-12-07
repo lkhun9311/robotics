@@ -13,12 +13,14 @@
 // tools/oracle/oracle/bpath_schema.py).
 //
 //   start    {t_ns}                                          first, written by the writer thread
+//   activate {t_ns}                                          each activation, before its evals
 //   eval     {ordinal, seq, ns, verdict, valid_until_ns}     one per ArmSystem::write
 //   dispatch {wire_seq, approved, source_seq, at_ns}         one per dispatch the backend reports
-//   exit     {t_ns, trace_overflow, evals, dispatches}       last, after the ring is drained
+//   exit     {t_ns, trace_overflow, evals, dispatches, activations}   last, after the drain
 //
-// evals and dispatches count the records produced, written or dropped; trace_overflow counts
-// those the full ring dropped.
+// eval ordinals restart at 1 after each activate record.
+// evals, dispatches and activations count the records produced, written or dropped;
+// trace_overflow counts those the full ring dropped.
 // dispatch.at_ns is the worker's wake time, which can precede the approval it carries: consumers
 // join records by ordinal, seq, source_seq and wire_seq, never by timestamp order (R5-3).
 //
@@ -52,6 +54,7 @@ class HalTrace {
             std::int64_t valid_until_ns);
   void dispatch(std::uint64_t wire_seq, bool approved, std::uint64_t source_seq,
                 std::int64_t at_ns);
+  void activate(std::int64_t t_ns);
 
   // Drains the ring, writes exit {t_ns = t, ...}, closes the file and joins within `timeout`.
   // True once the thread has ended; records produced after the first call are dropped.

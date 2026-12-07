@@ -766,9 +766,10 @@ at::UrdfOptions traced(const std::string& path) {
 // The keys of each record kind, as bpath_schema.py's stream `hal` declares them.
 const std::map<std::string, std::set<std::string>> kKeys{
     {"start", {"kind", "t_ns"}},
+    {"activate", {"kind", "t_ns"}},
     {"eval", {"kind", "ordinal", "seq", "ns", "verdict", "valid_until_ns"}},
     {"dispatch", {"kind", "wire_seq", "approved", "source_seq", "at_ns"}},
-    {"exit", {"kind", "t_ns", "trace_overflow", "evals", "dispatches"}},
+    {"exit", {"kind", "t_ns", "trace_overflow", "evals", "dispatches", "activations"}},
 };
 
 void expect_shape(const std::vector<Line>& lines) {
@@ -808,6 +809,30 @@ int traced_run(Component& c, int sends, rc::Duration permit_open) {
 std::atomic<bool> g_stall{false};
 void stall_writer() {
   while (g_stall.load()) std::this_thread::sleep_for(Ms(1));
+}
+
+// Holds the trace writer before each line while alive.
+// The destructor releases it, so a failing test cannot leave later tests a stalled writer.
+class StalledWriter {
+ public:
+  StalledWriter() {
+    g_stall.store(true);
+    ah::testing::set_trace_line_hook(&stall_writer);
+  }
+  ~StalledWriter() { release(); }
+  StalledWriter(const StalledWriter&) = delete;
+  StalledWriter& operator=(const StalledWriter&) = delete;
+  void release() {
+    g_stall.store(false);
+    ah::testing::set_trace_line_hook(nullptr);
+  }
+};
+
+// The number of lines of `kind`.
+std::size_t count(const std::vector<Line>& lines, const char* kind) {
+  std::size_t n = 0;
+  for (const Line& l : lines) n += l.at("kind") == kind ? 1U : 0U;
+  return n;
 }
 
 }  // namespace
@@ -866,8 +891,7 @@ TEST(HalTrace, StalledWriterDoesNotBlockWrite) {
   Component c(direct(), traced(path));
   ASSERT_EQ(c.configure(), CallbackReturn::SUCCESS) << c->last_error();
   ASSERT_EQ(c.activate(), CallbackReturn::SUCCESS) << c->last_error();
-  g_stall.store(true);
-  ah::testing::set_trace_line_hook(&stall_writer);
+  StalledWriter stall;
   constexpr int kWrites = 2000;
   must_return("2000 write() calls with a stalled trace writer", [&] {
     for (int k = 1; k <= kWrites; ++k) {
@@ -879,8 +903,7 @@ TEST(HalTrace, StalledWriterDoesNotBlockWrite) {
   ASSERT_EQ(c.deactivate(), CallbackReturn::SUCCESS) << c->last_error();
   EXPECT_EQ(c.cleanup(), CallbackReturn::FAILURE);
   EXPECT_NE(c->last_error().find("hal trace writer"), std::string::npos) << c->last_error();
-  g_stall.store(false);
-  ah::testing::set_trace_line_hook(nullptr);
+  stall.release();
   ASSERT_EQ(c.cleanup(), CallbackReturn::SUCCESS) << c->last_error();
   const std::vector<Line> lines = read_trace(path);
   expect_shape(lines);
@@ -889,7 +912,8 @@ TEST(HalTrace, StalledWriterDoesNotBlockWrite) {
   EXPECT_EQ(u(exit, "evals"), static_cast<std::uint64_t>(kWrites));
   // The writer holds at most one record outside the ring when it stalls.
   EXPECT_GE(dropped, static_cast<std::uint64_t>(kWrites) - ah::HalTrace::kCapacity - 1U);
-  EXPECT_EQ(u(exit, "evals") + u(exit, "dispatches") - dropped, lines.size() - 2U)
+  EXPECT_EQ(u(exit, "evals") + u(exit, "dispatches") + u(exit, "activations") - dropped,
+            lines.size() - 2U)
       << "every record is either written or counted as dropped";
   std::remove(path.c_str());
 }
@@ -948,6 +972,32 @@ TEST(HalTrace, ValidUntilOnSendOnly) {
   }
   EXPECT_EQ(sends, 2);
   EXPECT_GE(refusals, 3);  // the arm's write, the position refusal, the missing permit
+  std::remove(path.c_str());
+}
+
+// Ordinals restart at every activation; the trace marks each one before its first eval.
+TEST(HalTrace, ActivateMarksEachActivation) {
+  const std::string path = trace_path("activations");
+  {
+    Component c(direct(), traced(path));
+    ASSERT_EQ(c.configure(), CallbackReturn::SUCCESS) << c->last_error();
+    for (const int writes : {3, 2}) {
+      ASSERT_EQ(c.activate(), CallbackReturn::SUCCESS) << c->last_error();
+      for (int k = 0; k < writes; ++k) ASSERT_EQ(c.write(), hi::return_type::OK);
+      ASSERT_EQ(c.deactivate(), CallbackReturn::SUCCESS) << c->last_error();
+    }
+    ASSERT_EQ(c.cleanup(), CallbackReturn::SUCCESS) << c->last_error();
+  }
+  const std::vector<Line> lines = read_trace(path);
+  expect_shape(lines);
+  std::vector<std::string> shape;
+  for (const Line& l : lines) {
+    shape.push_back(l.at("kind") == "eval" ? "eval" + l.at("ordinal") : l.at("kind"));
+  }
+  const std::vector<std::string> expected{"start",    "activate", "eval1", "eval2", "eval3",
+                                          "activate", "eval1",    "eval2", "exit"};
+  EXPECT_EQ(shape, expected);
+  EXPECT_EQ(u(lines.back(), "activations"), 2U);
   std::remove(path.c_str());
 }
 
@@ -1046,6 +1096,65 @@ TEST(CanopenArmHw, WriteDoesNotBlockOnStalledWorker) {
   EXPECT_NE(c->hal()->arm_state(), hc::ArmState::kIdle) << "no arm op was posted";
   EXPECT_NE(c->hal()->arm_state(), hc::ArmState::kArmed);
   sim->unhold();
+}
+
+// What the worker dispatched after the last read() before on_error is still traced: the next
+// configure drops that cycle only after taking its queued dispatch records.
+// A worker that forwards no dispatch records leaves none to find (tracing must turn them on).
+TEST(CanopenArmHw, TraceKeepsDispatchesAcrossOnError) {
+  SimBus sim;
+  const std::string path = trace_path("canopen_error");
+  at::UrdfOptions o = canopen_urdf();
+  o.params["hal_trace_path"] = path;
+  {
+    Component c(canopen(), o);
+    c.arm();
+    c.read();
+    const hc::Joints at = c.joints();
+    std::uint64_t last_sent = 0;
+    for (std::uint64_t k = 1; k <= 10; ++k) {
+      c.read();
+      c.grant_permit();
+      c.setpoint(k, at);
+      ASSERT_EQ(c.write(), hi::return_type::OK);
+      if (c.verdict() == hc::HalVerdict::kSend) last_sent = k;
+      std::this_thread::sleep_for(Ms(10));
+    }
+    ASSERT_GT(last_sent, 0U) << "INCONCLUSIVE: nothing was sent";
+    // No read() from here: what the worker dispatches now stays in its queue.
+    std::this_thread::sleep_for(Ms(30));
+    ASSERT_EQ(c.error(), CallbackReturn::SUCCESS);
+    // The next configure waits for the previous worker to exit, then drops that cycle before it
+    // builds a new one.
+    // Whether the new cycle configures does not matter here (the drives may still carry this
+    // master's state).
+    bool dropped = false;
+    const auto end = std::chrono::steady_clock::now() + Ms(3000);
+    while (!dropped && std::chrono::steady_clock::now() < end) {
+      std::ignore = c.configure();
+      dropped = c->last_error().find("still running") == std::string::npos;
+      if (!dropped) std::this_thread::sleep_for(Ms(20));
+    }
+    ASSERT_TRUE(dropped) << "INCONCLUSIVE: the previous worker never exited";
+    ASSERT_EQ(c.cleanup(), CallbackReturn::SUCCESS) << c->last_error();
+    const std::vector<Line> lines = read_trace(path);
+    expect_shape(lines);
+    // One trace across on_error: one start, one activation.
+    EXPECT_EQ(count(lines, "start"), 1U);
+    EXPECT_EQ(count(lines, "activate"), 1U);
+    std::set<std::uint64_t> approved;
+    for (const Line& l : lines) {
+      if (l.at("kind") == "dispatch" && l.at("approved") == "true") {
+        approved.insert(u(l, "source_seq"));
+      }
+    }
+    EXPECT_FALSE(approved.empty()) << "tracing did not turn on the worker's dispatch records";
+    EXPECT_TRUE(approved.contains(last_sent))
+        << "seq " << last_sent << ", sent before on_error, was never traced as dispatched";
+    EXPECT_EQ(u(lines.back(), "dispatches"), count(lines, "dispatch"));
+    EXPECT_EQ(u(lines.back(), "trace_overflow"), 0U);
+  }
+  std::remove(path.c_str());
 }
 
 // ---- through hardware_interface::ResourceManager ----

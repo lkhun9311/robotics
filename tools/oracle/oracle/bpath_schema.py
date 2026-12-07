@@ -6,8 +6,8 @@ Streams are registered in STREAMS by name. This module defines `hal` (the arm_hw
 `controller` and `manager` are added beside it by the tasks that produce them.
 
 load_stream(path, name) checks the shape only: the first and last record kinds, the exact field
-set and type of every record, and the stream's own consistency check. Rules over the values
-belong to the judge.
+set and type of every record, the kinds a record needs before it, and the stream's own
+consistency check. Rules over the values belong to the judge.
 
 Statuses: ok; missing, empty, invalid (with the line number in `error`); incomplete (the stream
 did not reach its last record kind, the mark of a process that did not end cleanly). A last line
@@ -50,6 +50,8 @@ class Stream:
     first: str
     last: str
     kinds: dict  # record kind -> {field: type}
+    # record kind -> the kind that must appear somewhere before it
+    after: dict = field(default_factory=dict)
     # Over the records of a complete stream: "" when consistent, else the reason.
     check: Callable[[list], str] | None = None
 
@@ -65,28 +67,32 @@ class StreamResult:
 def _hal_check(records: list) -> str:
     # Every produced record is either in the file or counted as dropped.
     end = records[-1]
-    written = sum(1 for r in records if r["kind"] in ("eval", "dispatch"))
-    produced = end["evals"] + end["dispatches"]
+    written = sum(1 for r in records if r["kind"] in ("eval", "dispatch", "activate"))
+    produced = end["evals"] + end["dispatches"] + end["activations"]
     if produced - end["trace_overflow"] != written:
-        return (f"exit counts {end['evals']} evals + {end['dispatches']} dispatches - "
-                f"{end['trace_overflow']} dropped, but {written} records are in the file")
+        return (f"exit counts {end['evals']} evals + {end['dispatches']} dispatches + "
+                f"{end['activations']} activations - {end['trace_overflow']} dropped, but "
+                f"{written} records are in the file")
     return ""
 
 
 STREAMS: dict[str, Stream] = {
     # arm_hw/hal_trace.hpp: what the hardware evaluated and what the device side dispatched.
+    # Eval ordinals restart at 1 after each activate.
     "hal": Stream(
         first="start",
         last="exit",
         kinds={
             "start": {"t_ns": INT64},
+            "activate": {"t_ns": INT64},
             "eval": {"ordinal": UINT64, "seq": UINT64, "ns": INT64, "verdict": UINT8,
                      "valid_until_ns": INT64},
             "dispatch": {"wire_seq": UINT64, "approved": BOOL, "source_seq": UINT64,
                          "at_ns": INT64},
             "exit": {"t_ns": INT64, "trace_overflow": UINT64, "evals": UINT64,
-                     "dispatches": UINT64},
+                     "dispatches": UINT64, "activations": UINT64},
         },
+        after={"eval": "activate"},
         check=_hal_check,
     ),
 }
@@ -127,6 +133,7 @@ def load_stream(path, name: str) -> StreamResult:
     if not any(line.strip() for line in lines):
         return StreamResult("empty", error=f"{p} has no records")
     records: list[dict] = []
+    seen: set[str] = set()
     dropped = False
     for number, line in enumerate(lines, start=1):
         try:
@@ -148,6 +155,11 @@ def load_stream(path, name: str) -> StreamResult:
         if records and records[-1]["kind"] == stream.last:
             return StreamResult("invalid", records,
                                 f"line {number}: a record after {stream.last}")
+        needed = stream.after.get(kind)
+        if needed is not None and needed not in seen:
+            return StreamResult("invalid", records,
+                                f"line {number}: {kind} before any {needed}")
+        seen.add(kind)
         records.append(record)
     if not records:
         return StreamResult("empty", error=f"{p} has no complete record",

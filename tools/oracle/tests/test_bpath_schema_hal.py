@@ -2,7 +2,7 @@
 """Stream `hal` of oracle.bpath_schema against a HAL trace that arm_hw wrote.
 
 data/hal_trace_direct.jsonl is the trace of arm_hw's HalTrace.RecordsEveryEvalAndDispatch
-(DirectArmHw: arm, then 20 sealed sends), saved by running that test with
+(DirectArmHw: one activation, arm, then 20 sealed sends), saved by running that test with
 HAL_TRACE_SAMPLE_OUT=<path>.
 """
 import json
@@ -27,6 +27,8 @@ def test_recorded_trace_loads():
     assert result.status == "ok", result.error
     kinds = [r["kind"] for r in result.records]
     assert kinds[0] == "start" and kinds[-1] == "exit"
+    assert kinds.count("activate") == 1
+    assert kinds.index("activate") < kinds.index("eval")
     ordinals = [r["ordinal"] for r in result.records if r["kind"] == "eval"]
     assert ordinals == list(range(1, len(ordinals) + 1))
     assert len(ordinals) == 21
@@ -119,5 +121,25 @@ def test_missing_and_empty(tmp_path):
     assert load_stream(tmp_path / "e.jsonl", "hal").status == "empty"
 
 
+def test_eval_before_any_activate_is_invalid(tmp_path):
+    records = [r for r in _records() if r["kind"] != "activate"]
+    records[-1]["activations"] = 0
+    result = load_stream(_write(tmp_path / "t.jsonl", records), "hal")
+    assert result.status == "invalid"
+    assert "eval before any activate" in result.error
+
+
+def test_second_activation_restarts_ordinals(tmp_path):
+    records = _records()
+    evals = [r for r in records if r["kind"] == "eval"]
+    again = [{"kind": "activate", "t_ns": records[-1]["t_ns"]}]
+    again += [dict(r, ordinal=k + 1) for k, r in enumerate(evals[:3])]
+    end = dict(records[-1], evals=records[-1]["evals"] + 3,
+               activations=records[-1]["activations"] + 1)
+    result = load_stream(_write(tmp_path / "t.jsonl", records[:-1] + again + [end]), "hal")
+    assert result.status == "ok", result.error
+    assert [r["kind"] for r in result.records].count("activate") == 2
+
+
 def test_streams_are_registered_by_name():
-    assert set(STREAMS["hal"].kinds) == {"start", "eval", "dispatch", "exit"}
+    assert set(STREAMS["hal"].kinds) == {"start", "activate", "eval", "dispatch", "exit"}
