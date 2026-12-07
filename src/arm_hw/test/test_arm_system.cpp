@@ -1070,12 +1070,15 @@ TEST(HalTrace, ReaderCloseIsCountedNotFatal) {
   const std::string path = trace_path("fifo");
   std::remove(path.c_str());
   ASSERT_EQ(::mkfifo(path.c_str(), 0600), 0) << std::strerror(errno);
-  // Open before the trace, so its open of the FIFO for writing does not wait.
+  // Open before the trace, so its open of the FIFO for writing finds a reader.
   const int reader = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
   ASSERT_GE(reader, 0) << std::strerror(errno);
   std::string error;
   std::unique_ptr<ah::HalTrace> trace = ah::HalTrace::open(path, mono_now(), &error);
   ASSERT_NE(trace, nullptr) << error;
+  // The open did not wait, but the writer's writes do: a slow reader loses no line.
+  EXPECT_EQ(at::write_ends_block(path), std::optional<bool>(true))
+      << "the hal trace FIFO is not open for blocking writes";
   std::array<char, 256> buf{};
   bool started = false;
   const auto end = std::chrono::steady_clock::now() + kWatchdog;
@@ -1090,6 +1093,30 @@ TEST(HalTrace, ReaderCloseIsCountedNotFatal) {
       << "finish reported success with no reader left";
   EXPECT_FALSE(trace->running()) << "the writer thread did not end";
   EXPECT_GT(trace->write_failures(), 0U);
+  std::remove(path.c_str());
+}
+
+// A trace FIFO that nobody reads fails configure at once; configure never waits for a reader.
+TEST(HalTrace, FifoWithoutReaderFailsConfigure) {
+  const std::string path = trace_path("no_reader");
+  std::remove(path.c_str());
+  ASSERT_EQ(::mkfifo(path.c_str(), 0600), 0) << std::strerror(errno);
+  Component c(direct(), traced(path));
+  ASSERT_EQ(c.init_result(), CallbackReturn::SUCCESS);
+  auto result = std::make_shared<std::atomic<int>>(-1);
+  const bool returned = at::returns_within(kWatchdog, [&c, result] {
+    result->store(static_cast<int>(c.configure() == CallbackReturn::SUCCESS));
+  });
+  if (!returned) {
+    // A reader lets the blocked open return, so the test ends instead of hanging.
+    const int reader = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+    while (result->load() < 0) std::this_thread::sleep_for(Ms(1));
+    if (reader >= 0) ::close(reader);
+    std::ignore = c.cleanup();
+    std::remove(path.c_str());
+    FAIL() << "configure waited for a reader of the hal trace FIFO";
+  }
+  EXPECT_EQ(result->load(), 0) << "configure succeeded with nobody reading the hal trace";
   std::remove(path.c_str());
 }
 

@@ -43,6 +43,7 @@ class HalTrace {
   static constexpr std::size_t kCapacity = 1024;
 
   // Opens (truncates) `path` and starts the writer thread, whose first line is start {t_ns}.
+  // The open never waits: a FIFO that nobody reads fails at once.
   // nullptr with `error` set when the file cannot be opened or the thread cannot start.
   static std::unique_ptr<HalTrace> open(const std::string& path, runtime_core::MonoTime t,
                                         std::string* error);

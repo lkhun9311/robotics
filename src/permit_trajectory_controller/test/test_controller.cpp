@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -594,7 +595,7 @@ TEST(PermitTrajectoryController, StalledTraceDoesNotDelayRevocation) {
   TempDir fifo_dir;
   const std::string fifo = fifo_dir.file("trace.fifo");
   ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
-  // Open before the controller, so its open of the FIFO for writing does not wait.
+  // Open before the controller, so its open of the FIFO for writing finds a reader.
   FifoReader reader(fifo);
   ASSERT_GE(reader.fd(), 0) << std::strerror(errno);
   Rig rig([&](std::vector<rclcpp::Parameter>& p) {
@@ -692,6 +693,9 @@ TEST(PermitTrajectoryController, TraceReaderCloseIsCountedNotFatal) {
     }
   });
   rig.start();
+  // The open did not wait, but the writer's writes do: a slow reader loses no line.
+  EXPECT_EQ(write_ends_block(fifo), std::optional<bool>(true))
+      << "the trace FIFO is not open for blocking writes";
   Manager m(rig.ipc());
   rig.adopt(m);
   std::array<char, 4096> buf{};
@@ -705,6 +709,29 @@ TEST(PermitTrajectoryController, TraceReaderCloseIsCountedNotFatal) {
   const mi::Status s = update_and_status(rig, m);
   EXPECT_GT(s.trace_drops, 0U) << "Status does not count the lost lines";
   rig.finish();
+}
+
+// A trace FIFO that nobody reads fails configure at once; configure never waits for a reader.
+TEST(PermitTrajectoryController, TraceFifoWithoutReaderFailsConfigure) {
+  ClockScope clock;
+  TempDir fifo_dir;
+  const std::string fifo = fifo_dir.file("trace.fifo");
+  ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
+  Rig rig([&](std::vector<rclcpp::Parameter>& p) {
+    for (rclcpp::Parameter& x : p) {
+      if (x.get_name() == "trace_path") x = rclcpp::Parameter("trace_path", fifo);
+    }
+  });
+  std::future<bool> configured = std::async(std::launch::async, [&] { return rig.configure(); });
+  if (configured.wait_for(Ms(3000)) != std::future_status::ready) {
+    // A reader lets the blocked open return, so the test ends instead of hanging.
+    const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+    configured.wait();
+    if (reader >= 0) ::close(reader);
+    FAIL() << "configure waited 3 s for a reader of the trace FIFO";
+  }
+  EXPECT_FALSE(configured.get()) << "configure succeeded with nobody reading the trace";
+  EXPECT_NE(rig.c().last_error().find("trace_path"), std::string::npos) << rig.c().last_error();
 }
 
 // Lines the file refused are trace drops in Status, not only in the controller's own counter.

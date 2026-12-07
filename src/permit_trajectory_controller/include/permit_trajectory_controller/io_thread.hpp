@@ -68,6 +68,7 @@ class IoThread {
  public:
   // Binds the listener (a live listener at the path fails), opens (truncates) the trace file and
   // starts the thread.
+  // The open never waits: a trace FIFO that nobody reads fails at once.
   // nullptr with `error` set on any failure; nothing is left behind then.
   static std::unique_ptr<IoThread> start(const IoConfig& config, std::string* error);
 

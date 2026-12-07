@@ -3,6 +3,7 @@
 // link, and readers for the URDF and the JSON-lines traces.
 #pragma once
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -50,6 +52,27 @@ inline hc::AuthorityId authority(std::uint64_t manager, std::uint64_t session,
                                  std::uint64_t generation) {
   return hc::AuthorityId{rc::ManagerInstance{manager}, rc::SessionId{session},
                          rc::Generation{generation}};
+}
+
+// Whether this process holds `path` open for writing and, if so, whether every such descriptor
+// blocks (no O_NONBLOCK), from /proc/self/fd and /proc/self/fdinfo.
+inline std::optional<bool> write_ends_block(const std::string& path) {
+  const std::filesystem::path want = std::filesystem::weakly_canonical(path);
+  std::optional<bool> blocking;
+  for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::read_symlink(e.path(), ec);
+    if (ec || target != want) continue;
+    std::ifstream info("/proc/self/fdinfo/" + e.path().filename().string());
+    for (std::string line; std::getline(info, line);) {
+      if (line.rfind("flags:", 0) != 0) continue;
+      const long flags = std::stol(line.substr(6), nullptr, 8);
+      if ((flags & O_ACCMODE) == O_WRONLY) {
+        blocking = blocking.value_or(true) && (flags & O_NONBLOCK) == 0;
+      }
+    }
+  }
+  return blocking;
 }
 
 // ---- one fake clock (the controller's, and the hardware's when a test passes it there) ----

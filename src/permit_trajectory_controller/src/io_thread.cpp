@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "permit_trajectory_controller/io_thread.hpp"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -17,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -65,6 +68,31 @@ void consume_sigpipe() {
   while (sigtimedwait(&set, nullptr, &now) == SIGPIPE) {
   }
 }
+// Opens `path` for writing (created or truncated, as fopen "w") without waiting for a reader.
+// A FIFO that nobody reads fails at once with ENXIO, where fopen would block the lifecycle thread
+// until a reader came.
+// The descriptor is made blocking again, so a slow reader slows only the writer thread, as before.
+std::FILE* open_for_writing(const std::string& path) {
+  const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK | O_CLOEXEC, 0666);
+  if (fd < 0) return nullptr;
+  const int flags = ::fcntl(fd, F_GETFL);
+  std::FILE* file = nullptr;
+  if (flags >= 0 && ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0) file = ::fdopen(fd, "w");
+  if (file == nullptr) {
+    const int error = errno;
+    ::close(fd);
+    errno = error;
+  }
+  return file;
+}
+
+// Why the trace could not be opened, from errno.
+std::string open_error() {
+  std::string why = std::strerror(errno);
+  if (errno == ENXIO) why += ", a FIFO that nobody reads";
+  return why;
+}
+
 }  // namespace
 
 void testing::set_io_hook(testing::IoHook hook) { g_io_hook.store(hook); }
@@ -331,9 +359,9 @@ std::unique_ptr<IoThread> IoThread::start(const IoConfig& config, std::string* e
   auto state = std::make_shared<State>(std::move(*listened.listener));
   state->owner = &state->owner_storage.emplace(config.allowed_uid);
   state->clock = config.clock;
-  state->file = std::fopen(config.trace_path.c_str(), "w");
+  state->file = open_for_writing(config.trace_path);
   if (state->file == nullptr) {
-    *error = "cannot open trace_path '" + config.trace_path + "': " + std::strerror(errno);
+    *error = "cannot open trace_path '" + config.trace_path + "': " + open_error();
     return nullptr;
   }
   std::unique_ptr<IoThread> io(new IoThread());

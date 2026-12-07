@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "arm_hw/hal_trace.hpp"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -14,6 +16,7 @@
 #include <ctime>
 #include <exception>
 #include <mutex>
+#include <string>
 #include <utility>
 
 namespace arm_hw {
@@ -43,6 +46,31 @@ void consume_sigpipe() {
   while (sigtimedwait(&set, nullptr, &now) == SIGPIPE) {
   }
 }
+// Opens `path` for writing (created or truncated, as fopen "w") without waiting for a reader.
+// A FIFO that nobody reads fails at once with ENXIO, where fopen would block the lifecycle thread
+// until a reader came.
+// The descriptor is made blocking again, so a slow reader slows only the writer thread, as before.
+std::FILE* open_for_writing(const std::string& path) {
+  const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK | O_CLOEXEC, 0666);
+  if (fd < 0) return nullptr;
+  const int flags = ::fcntl(fd, F_GETFL);
+  std::FILE* file = nullptr;
+  if (flags >= 0 && ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0) file = ::fdopen(fd, "w");
+  if (file == nullptr) {
+    const int error = errno;
+    ::close(fd);
+    errno = error;
+  }
+  return file;
+}
+
+// Why the trace could not be opened, from errno.
+std::string open_error() {
+  std::string why = std::strerror(errno);
+  if (errno == ENXIO) why += ", a FIFO that nobody reads";
+  return why;
+}
+
 }  // namespace
 
 void testing::set_trace_line_hook(testing::TraceLineHook hook) { g_line_hook.store(hook); }
@@ -191,9 +219,9 @@ struct HalTrace::State {
 std::unique_ptr<HalTrace> HalTrace::open(const std::string& path, rc::MonoTime t,
                                          std::string* error) {
   auto state = std::make_shared<State>();
-  state->file = std::fopen(path.c_str(), "w");
+  state->file = open_for_writing(path);
   if (state->file == nullptr) {
-    *error = "cannot open hal_trace_path '" + path + "': " + std::strerror(errno);
+    *error = "cannot open hal_trace_path '" + path + "': " + open_error();
     return nullptr;
   }
   state->start_ns = t.ns;

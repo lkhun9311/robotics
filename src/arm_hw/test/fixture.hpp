@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <fcntl.h>
+
 #include <array>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -161,6 +167,27 @@ inline hal_contract::CommandTransaction transaction(const Commands& c) {
 inline void seal(const Commands& c) {
   std::ignore =
       c.at("seal/digest")->set_value(hal_contract::transaction_digest(transaction(c)), true);
+}
+
+// Whether this process holds `path` open for writing and, if so, whether every such descriptor
+// blocks (no O_NONBLOCK), from /proc/self/fd and /proc/self/fdinfo.
+inline std::optional<bool> write_ends_block(const std::string& path) {
+  const std::filesystem::path want = std::filesystem::weakly_canonical(path);
+  std::optional<bool> blocking;
+  for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::read_symlink(e.path(), ec);
+    if (ec || target != want) continue;
+    std::ifstream info("/proc/self/fdinfo/" + e.path().filename().string());
+    for (std::string line; std::getline(info, line);) {
+      if (line.rfind("flags:", 0) != 0) continue;
+      const long flags = std::stol(line.substr(6), nullptr, 8);
+      if ((flags & O_ACCMODE) == O_WRONLY) {
+        blocking = blocking.value_or(true) && (flags & O_NONBLOCK) == 0;
+      }
+    }
+  }
+  return blocking;
 }
 
 // Runs `f` on its own thread; true when it returned within `limit`.
