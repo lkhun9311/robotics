@@ -375,8 +375,11 @@ void PermitTrajectoryController::read_view() {
     return join(u32(i, lo_of(old)), u32(i + 1, hi_of(old)));
   };
   tc::HalView& v = view_;
+  bool positions_read = true;
   for (std::size_t j = 0; j < kJoints; ++j) {
-    v.measured[j] = state_interfaces_[j].get_optional<double>().value_or(v.measured[j]);
+    const std::optional<double> q = state_interfaces_[j].get_optional<double>();
+    positions_read = positions_read && q.has_value();
+    v.measured[j] = q.value_or(v.measured[j]);
     v.velocity[j] =
         state_interfaces_[kStVelocity + j].get_optional<double>().value_or(v.velocity[j]);
     v.stop[j] = u8(kStStop + j, v.stop[j]);
@@ -386,8 +389,12 @@ void PermitTrajectoryController::read_view() {
   v.armed_request_id = wide(kStArmedRequestId, v.armed_request_id);
   v.applied_seq = wide(kStAppliedSeq, v.applied_seq);
   v.faults = u32(kStFaults, v.faults);
-  v.sampled_at = rc::MonoTime{std::bit_cast<std::int64_t>(
-      wide(kStSampledAt, std::bit_cast<std::uint64_t>(v.sampled_at.ns)))};
+  // A sample time is taken only with every position of that sample: a kept position under a newer
+  // time would count as a fresh goal sample (D12).
+  if (positions_read) {
+    v.sampled_at = rc::MonoTime{std::bit_cast<std::int64_t>(
+        wide(kStSampledAt, std::bit_cast<std::uint64_t>(v.sampled_at.ns)))};
+  }
   v.eval.ordinal = wide(kStEvalOrdinal, v.eval.ordinal);
   v.eval.seq = wide(kStEvaluatedSeq, v.eval.seq);
   v.eval.ns = wide(kStEvaluatedNs, v.eval.ns);
@@ -491,7 +498,9 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
   s.status_overwrites = io_->status().overwrites();
   s.refused_connections = io_->refused_connections();
   s.link_drops = io_->link_drops();
-  s.trace_drops = io_->trace().dropped() + trace_refused_;
+  // Records the full ring dropped, refused while the I/O thread ended, or lost after it (exit's
+  // trace_overflow counts the first and the last).
+  s.trace_drops = io_->trace().dropped() + trace_refused_ + io_->write_failures();
   io_->status().write(s);
   return ci::return_type::OK;
 }

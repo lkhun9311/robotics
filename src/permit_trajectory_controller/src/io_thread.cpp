@@ -2,6 +2,8 @@
 #include "permit_trajectory_controller/io_thread.hpp"
 
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 
 #include <array>
 #include <atomic>
@@ -10,6 +12,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <mutex>
 #include <optional>
@@ -43,6 +46,25 @@ struct Line {
   std::array<char, kLineBytes> text{};
   std::size_t size{0};
 };
+
+// Blocks SIGPIPE in the calling thread (the trace writer): a write to a FIFO whose reader has gone
+// then fails with EPIPE, counted like any failed write, instead of ending the process.
+void block_sigpipe() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+// Takes the SIGPIPE a failed write left pending on the calling thread, so it is never delivered.
+void consume_sigpipe() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  const timespec now{0, 0};
+  while (sigtimedwait(&set, nullptr, &now) == SIGPIPE) {
+  }
+}
 }  // namespace
 
 void testing::set_io_hook(testing::IoHook hook) { g_io_hook.store(hook); }
@@ -106,6 +128,11 @@ struct IoThread::State {
   rc::MonoTime now() const { return clock(); }
 
   void fail() { write_failures.fetch_add(1, std::memory_order_relaxed); }
+  // A failed write, flush or close of the writer thread.
+  void file_failed() {
+    fail();
+    consume_sigpipe();
+  }
 
   // Hands the line formatted into `line` (n bytes, 0 if it did not fit) to the writer thread.
   void write_line(std::size_t n) {
@@ -123,6 +150,7 @@ struct IoThread::State {
   // The writer thread: writes the queued lines in order, flushes after each batch, and after
   // writer_stop the last of them and exit.
   void write_file() {
+    block_sigpipe();
     for (;;) {
       // Read before the drain: every line queued before the stop is written by this turn.
       const bool stop = writer_stop.load(std::memory_order_acquire);
@@ -131,19 +159,19 @@ struct IoThread::State {
         if (std::fwrite(l->text.data(), 1, l->size, file) == l->size) {
           wrote = true;
         } else {
-          fail();
+          file_failed();
         }
         lines.pop();
       }
-      if (wrote && std::fflush(file) != 0) fail();
+      if (wrote && std::fflush(file) != 0) file_failed();
       if (stop) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
     }
     std::array<char, kLineBytes> exit_line{};
     const std::uint64_t lost = trace.dropped() + write_failures.load(std::memory_order_relaxed);
     const std::size_t n = format_exit(now().ns, lost, exit_line.data(), exit_line.size());
-    if (n == 0 || std::fwrite(exit_line.data(), 1, n, file) != n) fail();
-    if (std::fclose(file) != 0) fail();
+    if (n == 0 || std::fwrite(exit_line.data(), 1, n, file) != n) file_failed();
+    if (std::fclose(file) != 0) file_failed();
     file = nullptr;
   }
 

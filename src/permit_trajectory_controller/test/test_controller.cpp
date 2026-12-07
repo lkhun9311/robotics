@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <typeinfo>
@@ -629,6 +630,142 @@ TEST(PermitTrajectoryController, StalledTraceDoesNotDelayRevocation) {
   });
   EXPECT_TRUE(revoked) << "the permit outlived its link while the trace was stalled";
   EXPECT_EQ(rig.c().link_epoch(), epoch + 1);
+}
+
+namespace {
+
+// One update, then the Status it wrote, as the manager receives it.
+// The statuses waiting from earlier updates are read first: a full socket queue drops new ones.
+mi::Status update_and_status(Rig& rig, Manager& m) {
+  std::ignore = m.statuses();
+  rig.update();
+  const std::int64_t at = fake_now().ns;
+  std::optional<mi::Status> got;
+  const bool received = eventually([&] {
+    for (const Manager::Received& r : m.statuses()) {
+      if (r.status.controller_ns == at) got = r.status;
+    }
+    return got.has_value();
+  });
+  EXPECT_TRUE(received) << "no Status of the update at " << at;
+  return got.value_or(mi::Status{});
+}
+
+// Holds a handle's lock from another thread while alive, so the controller cannot read it.
+class BusyHandle {
+ public:
+  explicit BusyHandle(const hi::StateInterface::SharedPtr& handle)
+      : thread_([this, handle] {
+          std::unique_lock<std::shared_mutex> lock(handle->get_mutex());
+          locked_.store(true);
+          while (!release_.load()) std::this_thread::sleep_for(Ms(1));
+        }) {
+    while (!locked_.load()) std::this_thread::sleep_for(Ms(1));
+  }
+  ~BusyHandle() {
+    release_.store(true);
+    thread_.join();
+  }
+  BusyHandle(const BusyHandle&) = delete;
+  BusyHandle& operator=(const BusyHandle&) = delete;
+
+ private:
+  std::atomic<bool> locked_{false};
+  std::atomic<bool> release_{false};
+  std::thread thread_;
+};
+
+}  // namespace
+
+// The trace FIFO's reader goes away mid-run: the lost lines are counted, and the process lives.
+TEST(PermitTrajectoryController, TraceReaderCloseIsCountedNotFatal) {
+  ClockScope clock;
+  TempDir fifo_dir;
+  const std::string fifo = fifo_dir.file("trace.fifo");
+  ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
+  // Open before the controller, so its open of the FIFO for writing does not wait.
+  int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+  ASSERT_GE(reader, 0) << std::strerror(errno);
+  Rig rig([&](std::vector<rclcpp::Parameter>& p) {
+    for (rclcpp::Parameter& x : p) {
+      if (x.get_name() == "trace_path") x = rclcpp::Parameter("trace_path", fifo);
+    }
+  });
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  std::array<char, 4096> buf{};
+  ASSERT_TRUE(eventually([&] { return ::read(reader, buf.data(), buf.size()) > 0; }))
+      << "INCONCLUSIVE: no trace line reached the reader";
+  ::close(reader);
+  ASSERT_TRUE(eventually([&] {
+    rig.update();
+    return rig.c().trace_write_failures() > 0;
+  })) << "writes to a FIFO without a reader were not counted";
+  const mi::Status s = update_and_status(rig, m);
+  EXPECT_GT(s.trace_drops, 0U) << "Status does not count the lost lines";
+  rig.finish();
+}
+
+// Lines the file refused are trace drops in Status, not only in the controller's own counter.
+TEST(PermitTrajectoryController, TraceWriteFailuresReachStatus) {
+  ClockScope clock;
+  Rig rig([](std::vector<rclcpp::Parameter>& p) {
+    for (rclcpp::Parameter& x : p) {
+      if (x.get_name() == "trace_path") x = rclcpp::Parameter("trace_path", "/dev/full");
+    }
+  });
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  ASSERT_TRUE(eventually([&] {
+    rig.update();
+    return rig.c().trace_write_failures() > 0;
+  })) << "INCONCLUSIVE: no write to the full device failed";
+  const std::uint64_t failures = rig.c().trace_write_failures();
+  const mi::Status s = update_and_status(rig, m);
+  EXPECT_GE(s.trace_drops, failures) << "Status leaves out the lines the file refused";
+}
+
+// A position that cannot be read keeps its old value, which is no fresh goal sample, however new
+// hal/sampled_at is.
+TEST(PermitTrajectoryController, StalePositionIsNoGoalSample) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  rig.h.set_state("hal/arm_state", kArmed);
+  rig.h.set_state64("hal/armed_request_id", rig.h.cmd64("arm", "request_id"));
+  rig.update();
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kHolding) << "INCONCLUSIVE";
+  auto t = std::make_unique<mi::Trajectory>();
+  const std::vector<mi::Point> points = plan_move(kStart, 0, 0.02, 0.4, 2.0);
+  t->id = kG1;
+  t->trajectory_id = 1;
+  t->request_seq = 1;
+  t->count = static_cast<std::uint32_t>(points.size());
+  t->accept_by_ns = (fake_now() + rc::milliseconds(100)).ns;
+  t->end_limit_ns = (fake_now() + rc::milliseconds(5000)).ns;
+  t->period_ns = kT.ns;
+  std::copy(points.begin(), points.end(), t->points.begin());
+  m.trajectory(*t);
+  rig.wait_received(4);
+  for (std::size_t k = 0; k < points.size() + 2; ++k) rig.update();
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  // The terminal transaction applied, the arm at the goal, one fresh sample.
+  rig.h.set_state64("hal/applied_seq", rig.h.cmd64("setpoint", "seq"));
+  rig.h.set_measured(points.back());
+  std::uint64_t sampled = 1'000;
+  rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+  ASSERT_FALSE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE";
+  // wrist_1's position cannot be read from here on; the feedback keeps arriving.
+  BusyHandle busy(rig.h.state.at("wrist_1_joint/position"));
+  for (int k = 0; k < 8; ++k) {
+    rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+    EXPECT_FALSE(update_and_status(rig, m).goal_reached)
+        << "goal reached on a position not read for " << k + 1 << " samples";
+  }
 }
 
 TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {

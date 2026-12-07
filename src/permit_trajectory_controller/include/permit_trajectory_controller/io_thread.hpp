@@ -30,6 +30,8 @@
 //     A trace write that blocks holds up only the writer: the link, and so a revocation, never
 //     waits for the file.
 //     Lines that find the writer's queue full are dropped and counted in exit's trace_overflow.
+//     The writer blocks SIGPIPE: a FIFO whose reader has gone fails the writes, which are counted
+//     there too, and never ends the process.
 //
 // The control thread (update()) is the only consumer of the RX ring, the only producer of the
 // trace ring and the only writer of the status slot; none of them blocks, locks or allocates.
