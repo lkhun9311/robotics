@@ -43,6 +43,9 @@ if(BUILD_TESTING)
   find_package(Threads REQUIRED)
   find_package(direct_backend REQUIRED)
   find_package(class_loader REQUIRED)
+  find_package(controller_manager REQUIRED)
+  find_package(canopen_backend REQUIRED)
+  find_package(arm_hw REQUIRED)
   include(GoogleTest)
   set(PTC_TEST_URDF ${CMAKE_CURRENT_SOURCE_DIR}/test/arm_direct.urdf)
 
@@ -69,6 +72,23 @@ if(BUILD_TESTING)
   gtest_discover_tests(permit_trajectory_controller_unload_tests DISCOVERY_TIMEOUT 30
     PROPERTIES ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/test/lsan.supp")
 
+  # The controller in an in-process ControllerManager with arm_hw/DirectArmHw.
+  # The test links the installed arm_hw plugin library, the very file pluginlib loads, so its
+  # clock seam (arm_hw::testing::set_clock) is the one the loaded hardware reads.
+  get_filename_component(ARM_HW_PREFIX "${arm_hw_DIR}/../../.." ABSOLUTE)
+  find_library(ARM_HW_PLUGIN_LIBRARY arm_hw PATHS "${ARM_HW_PREFIX}/lib" NO_DEFAULT_PATH REQUIRED)
+  add_executable(permit_trajectory_controller_cm_tests test/test_with_direct_arm_hw.cpp
+    test/main.cpp)
+  robotics_apply_flags(permit_trajectory_controller_cm_tests)
+  target_include_directories(permit_trajectory_controller_cm_tests PRIVATE
+    "${ARM_HW_PREFIX}/include")
+  target_link_libraries(permit_trajectory_controller_cm_tests PRIVATE
+    permit_trajectory_controller ${ARM_HW_PLUGIN_LIBRARY} controller_manager::controller_manager
+    canopen_backend::canopen_backend direct_backend::direct_backend GTest::gtest
+    Threads::Threads)
+  target_compile_definitions(permit_trajectory_controller_cm_tests PRIVATE
+    PTC_TEST_URDF="${PTC_TEST_URDF}")
+  gtest_discover_tests(permit_trajectory_controller_cm_tests DISCOVERY_TIMEOUT 30)
 endif()
 
 ament_package()

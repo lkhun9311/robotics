@@ -104,8 +104,10 @@ inline std::vector<std::string> read_lines(const std::string& path) {
 inline std::string urdf(const std::string& hal_trace_path) {
   std::string text = read_text(PTC_TEST_URDF);
   const std::string mark = "@HAL_TRACE_PATH@";
-  const std::size_t at = text.find(mark);
-  if (at != std::string::npos) text.replace(at, mark.size(), hal_trace_path);
+  for (std::size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at)) {
+    text.replace(at, mark.size(), hal_trace_path);
+    at += hal_trace_path.size();
+  }
   return text;
 }
 

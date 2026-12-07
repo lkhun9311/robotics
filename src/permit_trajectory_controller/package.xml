@@ -19,6 +19,9 @@
   <test_depend>gtest</test_depend>
   <test_depend>class_loader</test_depend>
   <test_depend>direct_backend</test_depend>
+  <test_depend>canopen_backend</test_depend>
+  <test_depend>controller_manager</test_depend>
+  <test_depend>arm_hw</test_depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>
