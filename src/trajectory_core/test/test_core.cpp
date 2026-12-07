@@ -366,6 +366,37 @@ TEST(Core, LostEvalResendsTheSameSeq) {
   EXPECT_EQ(rig.core().status().point_index, 1U);
 }
 
+// A sealed, newer evaluation record that names another seq (kDuplicate for the point before) does
+// not confirm the pending point: it is written again under its own seq.
+// Only a record naming the pending seq confirms it.
+TEST(Core, EvalOfAnotherSeqConfirmsNothing) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t seq, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, seq, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, seq, 1000 + ordinal, v)};
+  };
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  const Output p0 = rig.update(at_ms(10));
+  ASSERT_EQ(tx_of(p0).point_index, 0U) << "INCONCLUSIVE";
+  rig.view_.eval = record(1, seq_of(p0), hc::HalVerdict::kSend);
+  const Output p1 = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(p1).point_index, 1U) << "INCONCLUSIVE";
+  rig.view_.eval = record(2, seq_of(p0), hc::HalVerdict::kDuplicate);
+  const Output again = rig.update(at_ms(30));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(tx_of(again).point_index, 1U) << "a record of point 0 confirmed point 1";
+  EXPECT_EQ(seq_of(again), seq_of(p1));
+  EXPECT_EQ(rig.core().status().point_index, 0U);
+  rig.view_.eval = record(3, seq_of(p1), hc::HalVerdict::kSend);
+  const Output p2 = rig.update(at_ms(40));
+  EXPECT_EQ(tx_of(p2).point_index, 2U);
+  EXPECT_EQ(rig.core().status().point_index, 1U);
+}
+
 // Status names only transactions written without a failed interface write: torn writes, however
 // many, are no progress, so a manager never renews the permit on them.
 // Status.point_index is the last point the HAL confirmed.
