@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "manager_ipc/link.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -46,6 +48,70 @@ ListenResult failure(ListenError error, int sys_errno = 0) {
   r.error = error;
   r.sys_errno = sys_errno;
   return r;
+}
+
+// The exclusive lock on "<path>.lock" that a listener holds for its lifetime.
+// Only its holder probes, unlinks or binds the socket path, so no listener between its bind() and
+// listen() (whose socket refuses connections as a stale one does) loses its path to another.
+struct PathLock {
+  int fd{-1};
+  dev_t dev{0};
+  ino_t ino{0};
+  int sys_errno{0};
+  bool busy{false};
+};
+
+// Takes the lock without waiting: busy when another listener holds it.
+// A lock file unlinked or replaced by its previous holder between our open() and flock() is not the
+// path's lock any more, so the open is tried again.
+PathLock lock_path(const std::string& path) {
+  PathLock l;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+      l.sys_errno = errno;
+      return l;
+    }
+    int rc = 0;
+    do {
+      rc = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0) {
+      const int saved = errno;
+      ::close(fd);
+      l.busy = saved == EWOULDBLOCK;
+      l.sys_errno = saved;
+      return l;
+    }
+    struct stat held {};
+    struct stat named {};
+    if (::fstat(fd, &held) != 0) {
+      l.sys_errno = errno;
+      ::close(fd);
+      return l;
+    }
+    if (::lstat(path.c_str(), &named) == 0 && named.st_dev == held.st_dev &&
+        named.st_ino == held.st_ino) {
+      l.fd = fd;
+      l.dev = held.st_dev;
+      l.ino = held.st_ino;
+      return l;
+    }
+    ::close(fd);
+  }
+  l.sys_errno = EAGAIN;
+  return l;
+}
+
+// Unlinks the lock file while still holding it, then lets it go.
+// A waiting opener then finds its file gone and opens the path again.
+void unlock_path(const std::string& path, int fd, dev_t dev, ino_t ino) {
+  if (fd < 0) return;
+  struct stat named {};
+  if (::lstat(path.c_str(), &named) == 0 && named.st_dev == dev && named.st_ino == ino) {
+    ::unlink(path.c_str());
+  }
+  ::close(fd);
 }
 
 }  // namespace
@@ -215,6 +281,22 @@ ListenResult Listener::open(std::string_view path) {
   if (path.find('\0') != std::string_view::npos) return failure(ListenError::kSystem, EINVAL);
   if (!make_address(path, addr)) return failure(ListenError::kPathTooLong);
 
+  const std::string lock_name = std::string(path) + ".lock";
+  const PathLock lock = lock_path(lock_name);
+  if (lock.busy) return failure(ListenError::kInUse, lock.sys_errno);
+  if (lock.fd < 0) return failure(ListenError::kSystem, lock.sys_errno);
+  ListenResult r = open_locked(addr, path);
+  if (r.listener) {
+    r.listener->lock_fd_ = lock.fd;
+    r.listener->lock_dev_ = lock.dev;
+    r.listener->lock_ino_ = lock.ino;
+  } else {
+    unlock_path(lock_name, lock.fd, lock.dev, lock.ino);
+  }
+  return r;
+}
+
+ListenResult Listener::open_locked(const sockaddr_un& addr, std::string_view path) {
   struct stat st {};
   if (::lstat(addr.sun_path, &st) == 0) {
     if (!S_ISSOCK(st.st_mode)) return failure(ListenError::kNotSocket);
@@ -224,7 +306,8 @@ ListenResult Listener::open(std::string_view path) {
       return failure(ListenError::kInUse);
     }
     if (errno == ECONNREFUSED) {
-      // Nobody listens: a stale path left by a process that ended without unlinking it.
+      // Nobody listens, and no listener holds the lock: a stale path left by a process that ended
+      // without unlinking it.
       if (::unlink(addr.sun_path) != 0 && errno != ENOENT) {
         return failure(ListenError::kSystem, errno);
       }
@@ -259,18 +342,29 @@ ListenResult Listener::open(std::string_view path) {
 }
 
 Listener::Listener(Listener&& other) noexcept
-    : fd_(other.fd_), path_(std::move(other.path_)), dev_(other.dev_), ino_(other.ino_) {
+    : fd_(other.fd_),
+      lock_fd_(other.lock_fd_),
+      path_(std::move(other.path_)),
+      dev_(other.dev_),
+      ino_(other.ino_),
+      lock_dev_(other.lock_dev_),
+      lock_ino_(other.lock_ino_) {
   other.fd_ = -1;
+  other.lock_fd_ = -1;
 }
 
 Listener& Listener::operator=(Listener&& other) noexcept {
   if (this != &other) {
     close_and_unlink();
     fd_ = other.fd_;
+    lock_fd_ = other.lock_fd_;
     path_ = std::move(other.path_);
     dev_ = other.dev_;
     ino_ = other.ino_;
+    lock_dev_ = other.lock_dev_;
+    lock_ino_ = other.lock_ino_;
     other.fd_ = -1;
+    other.lock_fd_ = -1;
   }
   return *this;
 }
@@ -286,6 +380,9 @@ void Listener::close_and_unlink() {
   }
   ::close(fd_);
   fd_ = -1;
+  // The lock goes last, so no other listener touches the path before this one has left it.
+  unlock_path(path_ + ".lock", lock_fd_, lock_dev_, lock_ino_);
+  lock_fd_ = -1;
 }
 
 std::optional<Connection> Listener::accept() {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include <sys/un.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -105,10 +106,14 @@ const char* to_string(ListenError error);
 struct ListenResult;
 
 // The controller's listening socket at `path`.
-// The destructor unlinks the path if it still names the socket this listener bound.
+// It holds an exclusive flock on "<path>.lock" for its lifetime.
+// The destructor unlinks the path if it still names the socket this listener bound, then the lock
+// file if it is still the one it holds, and lets the lock go.
 class Listener {
  public:
-  // An existing socket at `path` is unlinked only if connecting to it is refused (a stale path).
+  // A lock held by another listener is kInUse, and nothing at the path is touched.
+  // Holding the lock, an existing socket at `path` is unlinked only if connecting to it is refused
+  // (a stale path).
   // A live listener there is kInUse and is not touched.
   static ListenResult open(std::string_view path);
 
@@ -127,12 +132,17 @@ class Listener {
  private:
   Listener(int fd, std::string path, dev_t dev, ino_t ino)
       : fd_(fd), path_(std::move(path)), dev_(dev), ino_(ino) {}
+  // open() past the lock, which the caller holds.
+  static ListenResult open_locked(const sockaddr_un& addr, std::string_view path);
   void close_and_unlink();
 
   int fd_{-1};
+  int lock_fd_{-1};
   std::string path_;
   dev_t dev_{0};
   ino_t ino_{0};
+  dev_t lock_dev_{0};
+  ino_t lock_ino_{0};
 };
 
 struct ListenResult {

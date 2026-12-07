@@ -1029,7 +1029,8 @@ TEST(PermitTrajectoryController, SecondConnectionRefusedOwnerKept) {
   Manager owner(rig.ipc());
   rig.adopt(owner);
   const std::uint64_t epoch = rig.c().link_epoch();
-  // A second client, then a second listener's stale-path probe on the live path.
+  // A second client, then a second listener's open on the live path, which finds the path's lock
+  // held and never connects.
   Manager second(rig.ipc(), 200, 9);
   ASSERT_TRUE(second.connected());
   ASSERT_TRUE(eventually([&] { return second.closed(); })) << "the second client was kept";
@@ -1040,7 +1041,7 @@ TEST(PermitTrajectoryController, SecondConnectionRefusedOwnerKept) {
   ASSERT_TRUE(eventually([&] {
     rig.update();
     for (const Manager::Received& r : owner.statuses()) last = r.status;
-    return last && last->refused_connections == 2;
+    return last && last->refused_connections == 1;
   })) << "refused_connections "
       << (last ? last->refused_connections : 0);
   EXPECT_EQ(rig.c().link_epoch(), epoch) << "a refusal moved the owner's epoch";

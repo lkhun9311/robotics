@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Real AF_UNIX SOCK_SEQPACKET sockets in a fresh temporary directory per test.
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -119,6 +121,63 @@ TEST_F(Link, StalePathReplaced) {
   EXPECT_EQ(pair->client.send(one), mi::IoStatus::kOk);
 }
 
+// Listener A between its bind() and listen(): connecting to its socket is refused, as to a stale
+// one, but A holds the path's lock.
+// A second open must neither unlink A's socket nor bind its own.
+TEST_F(Link, BoundNotListeningPathRefused) {
+  const std::string lock_path = path_ + ".lock";
+  const int lock = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  ASSERT_GE(lock, 0);
+  ASSERT_EQ(::flock(lock, LOCK_EX | LOCK_NB), 0);
+  const int bound = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+  ASSERT_GE(bound, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::strncpy(addr.sun_path, path_.c_str(), sizeof(addr.sun_path) - 1);
+  ASSERT_EQ(::bind(bound, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  struct stat before {};
+  ASSERT_EQ(::lstat(path_.c_str(), &before), 0);
+  ASSERT_FALSE(mi::connect_client(path_).has_value()) << "INCONCLUSIVE: connect was not refused";
+
+  auto second = mi::Listener::open(path_);
+  EXPECT_FALSE(second.listener);
+  EXPECT_EQ(second.error, mi::ListenError::kInUse);
+  struct stat after {};
+  ASSERT_EQ(::lstat(path_.c_str(), &after), 0) << "the bound socket was unlinked";
+  EXPECT_EQ(after.st_ino, before.st_ino) << "the bound socket was replaced";
+  EXPECT_TRUE(std::filesystem::exists(lock_path)) << "a held lock file was unlinked";
+  // A goes on to listen and serves its clients.
+  ASSERT_EQ(::listen(bound, 4), 0);
+  EXPECT_TRUE(mi::connect_client(path_).has_value());
+
+  // A closes its socket without unlinking it but still holds the lock: the path is not stale yet.
+  ::close(bound);
+  auto third = mi::Listener::open(path_);
+  EXPECT_FALSE(third.listener);
+  EXPECT_EQ(third.error, mi::ListenError::kInUse);
+  ASSERT_EQ(::lstat(path_.c_str(), &after), 0) << "a path under a held lock was unlinked";
+  EXPECT_EQ(after.st_ino, before.st_ino);
+  // Once the lock is let go, the stale path is taken over.
+  ::close(lock);
+  auto fourth = mi::Listener::open(path_);
+  EXPECT_TRUE(fourth.listener) << mi::to_string(fourth.error);
+}
+
+// A listener's lock file goes with its socket, and a path whose lock nobody holds is taken over.
+TEST_F(Link, LockFileRemovedWithTheListener) {
+  const std::string lock_path = path_ + ".lock";
+  {
+    auto opened = mi::Listener::open(path_);
+    ASSERT_TRUE(opened.listener) << mi::to_string(opened.error);
+    EXPECT_TRUE(std::filesystem::exists(lock_path));
+  }
+  EXPECT_FALSE(std::filesystem::exists(lock_path));
+  // A lock file left by a process that died: nobody holds it.
+  std::ofstream(lock_path) << "";
+  auto again = mi::Listener::open(path_);
+  ASSERT_TRUE(again.listener) << mi::to_string(again.error);
+}
+
 TEST_F(Link, LivePathRefused) {
   auto first = mi::Listener::open(path_);
   ASSERT_TRUE(first.listener) << mi::to_string(first.error);
@@ -126,13 +185,14 @@ TEST_F(Link, LivePathRefused) {
   EXPECT_FALSE(second.listener);
   EXPECT_EQ(second.error, mi::ListenError::kInUse);
   // The live listener is untouched: a new client still reaches it.
-  // The probe connection of the refused open is pending too, so drain both.
+  // The refused open found the path's lock held and never connected, so that client is the only one
+  // pending.
   auto client = mi::connect_client(path_);
   ASSERT_TRUE(client);
   ASSERT_TRUE(readable(first.listener->fd()));
   int accepted = 0;
   while (first.listener->accept()) ++accepted;
-  EXPECT_EQ(accepted, 2);
+  EXPECT_EQ(accepted, 1);
 
   // A path that is not a socket is never removed.
   const std::string file = dir_ + "/plain";
