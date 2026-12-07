@@ -30,12 +30,14 @@ namespace tc = trajectory_core;
 
 namespace {
 std::atomic<testing::IoHook> g_io_hook{nullptr};
+std::atomic<testing::IoHook> g_drop_hook{nullptr};
 std::atomic<int> g_states_alive{0};
 constexpr int kPollMs = 1;
 constexpr rc::Duration kDestructorJoin{1'000'000'000};
 }  // namespace
 
 void testing::set_io_hook(testing::IoHook hook) { g_io_hook.store(hook); }
+void testing::set_drop_hook(testing::IoHook hook) { g_drop_hook.store(hook); }
 int testing::io_states_alive() { return g_states_alive.load(); }
 
 struct IoThread::State {
@@ -58,6 +60,8 @@ struct IoThread::State {
   std::atomic<std::uint64_t> received{0};
   std::atomic<std::uint64_t> sent{0};
   std::atomic<std::uint64_t> send_drops{0};
+  // Lines that could not be formatted or written, and failed flushes (counted in trace_overflow).
+  std::atomic<std::uint64_t> write_failures{0};
 
   // ---- the I/O thread's own ----
   std::optional<mi::LinkOwner> owner_storage;
@@ -84,9 +88,16 @@ struct IoThread::State {
   rc::MonoTime now() const { return clock(); }
 
   void write_line(std::size_t n) {
-    if (n == 0 || file == nullptr) return;
-    std::fwrite(line.data(), 1, n, file);
+    if (file == nullptr) return;
+    if (n == 0 || std::fwrite(line.data(), 1, n, file) != n) {
+      write_failures.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     wrote = true;
+  }
+
+  void flush() {
+    if (std::fflush(file) != 0) write_failures.fetch_add(1, std::memory_order_relaxed);
   }
 
   void drain_trace() {
@@ -106,10 +117,13 @@ struct IoThread::State {
 
   // D6: the epoch advances before the socket closes, so nothing received under this owner can be
   // taken for the next one.
+  // The link line is written first, so it precedes every cycle of the new epoch (the revocation
+  // cycle among them); LinkOwner::on_close advances an owned link's epoch by exactly one.
   void drop(tc::LinkEvent event, const char* reason) {
     const std::uint64_t old_epoch = owner->epoch();
+    link_record(event, reason, old_epoch, old_epoch + 1);
+    if (const testing::IoHook hook = g_drop_hook.load()) hook();
     owner->on_close();
-    link_record(event, reason, old_epoch, owner->epoch());
     conn.reset();
     sequencer = mi::LinkSequencer{};
     pending_status.reset();
@@ -206,13 +220,18 @@ struct IoThread::State {
       send_status();
       drain_trace();
       if (wrote) {
-        std::fflush(file);
+        flush();
         wrote = false;
       }
     }
-    // After `stopping` the control thread adds nothing: this drain is the last.
+    // An owned link ends like any other drop: the epoch advances and the line is traced.
+    if (conn) drop(tc::LinkEvent::kDown, "shutdown");
+    // After `stopping` the control thread pushes nothing (it refuses and counts): this drain is
+    // the last.
     drain_trace();
-    write_line(format_exit(now().ns, trace.dropped(), line.data(), line.size()));
+    flush();
+    const std::uint64_t lost = trace.dropped() + write_failures.load(std::memory_order_relaxed);
+    write_line(format_exit(now().ns, lost, line.data(), line.size()));
     std::fclose(file);
     file = nullptr;
     conn.reset();
@@ -301,6 +320,14 @@ bool IoThread::finish(rc::Duration timeout) {
   }
   thread_.join();
   return true;
+}
+
+bool IoThread::stopping() const { return state_->stopping.load(std::memory_order_acquire); }
+
+bool IoThread::serving() const { return running() && !stopping(); }
+
+std::uint64_t IoThread::write_failures() const {
+  return state_->write_failures.load(std::memory_order_relaxed);
 }
 
 bool IoThread::running() const {

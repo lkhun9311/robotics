@@ -3,7 +3,8 @@
 
 data/controller_trace_unit.jsonl is the trace of permit_trajectory_controller's
 PermitTrajectoryController.TraceRecordsEveryUpdate (one link, arm, hold freeze, one admitted and
-one rejected trajectory, 30 updates, deactivate), saved by running that test with
+one rejected trajectory, 30 updates, deactivate, the link dropped at cleanup), saved by running
+that test with
 PTC_TRACE_SAMPLE_OUT=<path>.
 """
 import json
@@ -34,8 +35,11 @@ def test_recorded_trace_loads():
     assert kinds[-1] == "exit"
     assert kinds.count("cycle") == 30
     assert kinds.count("lifecycle") == 2
-    for kind in ("link", "hold_freeze", "admit", "reject"):
+    for kind in ("hold_freeze", "admit", "reject"):
         assert kinds.count(kind) == 1, kind
+    links = [r for r in result.records if r["kind"] == "link"]
+    assert [(r["event"], r["reason"]) for r in links] == [("up", "none"), ("down", "shutdown")]
+    assert kinds[-2] == "link"
     cycles = [r for r in result.records if r["kind"] == "cycle"]
     assert [c["ordinal"] for c in cycles] == list(range(1, 31))
     assert all(type(p) is float for c in cycles for p in c["positions"])

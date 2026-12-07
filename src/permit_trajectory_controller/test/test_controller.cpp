@@ -784,6 +784,186 @@ TEST(PermitTrajectoryController, TraceRecordsEveryUpdate) {
   EXPECT_EQ(kinds["\"hold_freeze\""], 1);
   EXPECT_EQ(kinds["\"admit\""], 1);
   EXPECT_EQ(kinds["\"reject\""], 1);
-  EXPECT_EQ(kinds["\"link\""], 1);
+  EXPECT_EQ(kinds["\"link\""], 2) << "up, and down (shutdown) before exit";
   EXPECT_EQ(kinds["\"exit\""], 1);
+}
+
+namespace {
+
+// I1: a new owner accepted, and its Hello queued, between update()'s epoch read and its drain.
+ptc::PermitTrajectoryController* g_racing = nullptr;
+std::string g_racing_path;
+std::unique_ptr<Manager> g_late_owner;
+void connect_during_update() {
+  if (g_racing == nullptr) return;
+  ptc::PermitTrajectoryController* c = g_racing;
+  g_racing = nullptr;
+  g_late_owner = std::make_unique<Manager>(g_racing_path, 400, 5);
+  g_late_owner->hello();
+  // The Hello is in the ring, tagged with the new epoch, before this update drains it.
+  ASSERT_TRUE(eventually([&] { return c->received() == 1; }))
+      << "INCONCLUSIVE: the Hello was not queued in time";
+}
+
+// M1: the I/O thread held between a dropped link's line and its epoch change.
+std::atomic<bool> g_drop_hold{false};
+std::atomic<bool> g_drop_held{false};
+void hold_drop() {
+  g_drop_held.store(true);
+  while (g_drop_hold.load()) std::this_thread::sleep_for(Ms(1));
+}
+
+}  // namespace
+
+TEST(PermitTrajectoryController, HelloQueuedBetweenEpochReadAndDrainIsKept) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  rig.update();
+  ASSERT_EQ(rig.c().link_epoch(), 0U);
+  g_racing_path = rig.ipc();
+  g_racing = &rig.c();
+  ptc::testing::set_update_hook(&connect_during_update);
+  rig.update();
+  ptc::testing::set_update_hook(nullptr);
+  ASSERT_NE(g_late_owner, nullptr) << "INCONCLUSIVE: the hook did not run";
+  EXPECT_EQ(rig.c().last_cycle().epoch, 1U) << "the update did not move to the new owner's epoch";
+  // The Hello was taken: the owner's Arm and Permit are adopted and relayed.
+  g_late_owner->arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
+  g_late_owner->permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  rig.wait_received(3);
+  rig.update();
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 1)
+      << "the new owner's Hello was discarded and the link wedged";
+  EXPECT_NE(rig.h.cmd64("arm", "request_id"), 0U);
+  g_late_owner.reset();
+}
+
+TEST(PermitTrajectoryController, ActivateRefusedAfterFailedCleanup) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  rig.deactivate();
+  HookScope hook;
+  ASSERT_TRUE(eventually([] { return g_held.load() == 1; })) << "INCONCLUSIVE: never stalled";
+  ASSERT_EQ(rig.c().get_node()->cleanup().id(), LState::PRIMARY_STATE_INACTIVE)
+      << "INCONCLUSIVE: cleanup succeeded with a stalled thread";
+  rig.claim();
+  EXPECT_FALSE(rig.activate()) << "activated over an I/O thread that is ending";
+  EXPECT_NE(rig.c().last_error().find("ending"), std::string::npos) << rig.c().last_error();
+  rig.c().release_interfaces();
+  hook.release();
+  EXPECT_EQ(rig.c().get_node()->cleanup().id(), LState::PRIMARY_STATE_UNCONFIGURED);
+}
+
+TEST(PermitTrajectoryController, CleanupDropsTheLinkBeforeExit) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  const std::vector<std::string> lines = rig.finish();
+  EXPECT_TRUE(eventually([&] { return m.closed(); })) << "the owner's socket stayed open";
+  ASSERT_GE(lines.size(), 2U);
+  const std::string& down = lines[lines.size() - 2];
+  EXPECT_EQ(kind(down), "\"link\"") << down;
+  EXPECT_EQ(field(down, "event"), "\"down\"") << down;
+  EXPECT_EQ(field(down, "reason"), "\"shutdown\"") << down;
+  EXPECT_EQ(unum(down, "old_epoch"), 1U);
+  EXPECT_EQ(unum(down, "new_epoch"), 2U);
+  EXPECT_EQ(kind(lines.back()), "\"exit\"");
+  // Nothing produced after finish() is pushed where nobody writes it: it is refused and counted.
+  EXPECT_EQ(rig.c().trace_refused(), 0U);
+}
+
+TEST(PermitTrajectoryController, LinkDownPrecedesRevocationCycle) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  g_drop_held.store(false);
+  g_drop_hold.store(true);
+  ptc::testing::set_drop_hook(&hold_drop);
+  m.close();
+  ASSERT_TRUE(eventually([] { return g_drop_held.load(); })) << "INCONCLUSIVE: no drop";
+  // While the I/O thread is held between the line and the epoch change, an update runs.
+  rig.update();
+  g_drop_hold.store(false);
+  ptc::testing::set_drop_hook(nullptr);
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 2; }));
+  rig.update();
+  const std::vector<std::string> lines = rig.finish();
+  std::optional<std::size_t> down;
+  std::optional<std::size_t> revocation;
+  for (std::size_t k = 0; k < lines.size(); ++k) {
+    if (!down && kind(lines[k]) == "\"link\"" && field(lines[k], "event") == "\"down\"") down = k;
+    if (!revocation && kind(lines[k]) == "\"cycle\"" && unum(lines[k], "epoch") == 2) {
+      revocation = k;
+    }
+  }
+  ASSERT_TRUE(down && revocation) << "INCONCLUSIVE";
+  EXPECT_LT(*down, *revocation) << "the revocation cycle was written before its link down line";
+}
+
+TEST(PermitTrajectoryController, ShutdownFromActiveClearsPresent) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  rig.update();
+  const hc::CommandTransaction before = rig.h.transaction();
+  ASSERT_EQ(before.permit.present, 1);
+  ASSERT_EQ(rig.c().get_node()->shutdown().id(), LState::PRIMARY_STATE_FINALIZED);
+  const hc::CommandTransaction after = rig.h.transaction();
+  EXPECT_EQ(after.permit.present, 0) << "shutdown from Active left the permit present";
+  EXPECT_EQ(after.arm.request_id, 0U);
+  EXPECT_EQ(after.setpoint.snapshot.position, before.setpoint.snapshot.position);
+  EXPECT_EQ(rig.h.digest(), hc::transaction_digest(after)) << "the shutdown write is not sealed";
+}
+
+TEST(PermitTrajectoryController, TraceWriteFailuresCounted) {
+  ClockScope clock;
+  Rig rig([](std::vector<rclcpp::Parameter>& p) {
+    for (rclcpp::Parameter& x : p) {
+      if (x.get_name() == "trace_path") x = rclcpp::Parameter("trace_path", "/dev/full");
+    }
+  });
+  rig.start();
+  EXPECT_TRUE(eventually([&] {
+    rig.update();
+    return rig.c().trace_write_failures() > 0;
+  })) << "lines written to a full device were not counted";
+}
+
+TEST(PermitTrajectoryController, ManagerInstanceRemembersAcrossReconfigure) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  {
+    Manager first(rig.ipc(), 300, 1);
+    rig.adopt(first);
+  }
+  rig.deactivate();
+  ASSERT_EQ(rig.c().get_node()->cleanup().id(), LState::PRIMARY_STATE_UNCONFIGURED);
+  rig.start();
+  // The same instance on a new configure is a replay (D7): the link is refused.
+  Manager replay(rig.ipc(), 300, 2);
+  replay.hello();
+  replay.arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
+  replay.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  rig.wait_received(3);
+  rig.update();
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 0) << "a replayed instance was adopted";
+  EXPECT_TRUE(eventually([&] {
+    rig.update();
+    return replay.closed();
+  })) << "the replayed instance's link was not dropped";
+  // A higher instance is accepted.
+  Manager next(rig.ipc(), 301, 3);
+  rig.adopt(next, 3);
+  EXPECT_NE(rig.h.cmd64("arm", "request_id"), 0U);
 }

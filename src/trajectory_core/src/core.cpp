@@ -186,6 +186,17 @@ void ControllerCore::accept(std::uint64_t epoch, const mi::Header& header,
   }
 }
 
+std::optional<std::uint64_t> ControllerCore::highest_instance() const {
+  if (!seen_instance_) return std::nullopt;
+  return highest_instance_;
+}
+
+void ControllerCore::raise_instance_floor(std::uint64_t instance) {
+  if (seen_instance_ && instance <= highest_instance_) return;
+  seen_instance_ = true;
+  highest_instance_ = instance;
+}
+
 void ControllerCore::on_hello(const mi::Header& header) {
   if (seen_instance_ && header.manager <= highest_instance_) {
     link_manager_.reset();

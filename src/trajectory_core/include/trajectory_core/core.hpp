@@ -133,6 +133,13 @@ class ControllerCore {
   // shell drops the link.
   bool link_refused() const { return link_refused_; }
 
+  // The highest manager instance a Hello was accepted from (D7), if any.
+  std::optional<std::uint64_t> highest_instance() const;
+  // A later Hello must carry an instance above `instance` (D7: above every instance this
+  // controller has seen, also across a new configure that rebuilds the core).
+  // Lowers nothing.
+  void raise_instance_floor(std::uint64_t instance);
+
  private:
   using State = manager_ipc::OutputState;
 

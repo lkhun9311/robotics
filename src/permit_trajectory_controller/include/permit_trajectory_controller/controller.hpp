@@ -39,15 +39,20 @@
 //   on_configure  FAILURE unless update_rate is 100, there are six joints, the bounds and limits
 //                 are valid, the listener is bound and the trace file is open; also FAILURE while
 //                 a previous I/O thread still runs.
-//   on_activate   ControllerCore::on_activate at the measured position, then the inert
+//   on_activate   FAILURE unless the I/O thread is serving; then
+//                 ControllerCore::on_activate at the measured position, then the inert
 //                 transaction (every integer interface 0, seal/digest 0) and a lifecycle record.
-//   update()      observe the link epoch, drain at most 16 RX records into the core, read the
+//   update()      observe the link epoch (and each newer epoch a record carries), drain at most 16
+//                 RX records into the core, read the
 //                 joints and hal/*, ControllerCore::update, write every command interface with
 //                 seal/digest last (the digest of the intended values, never read back), push the
 //                 cycle record, publish the Status with the transport counters (R5).
 //                 No allocation, lock, log or I/O; always OK (a policy event is never an ERROR).
 //   on_deactivate the last transaction with present 0 and no arm request, sealed.
-//   on_cleanup / on_shutdown  finish the I/O thread within 1 s; FAILURE (retryable) while it runs.
+//   on_cleanup / on_shutdown  finish the I/O thread within 1 s; FAILURE (retryable) while it runs;
+//                 on_shutdown from Active first writes the on_deactivate transaction.
+//                 After a failed cleanup the thread is ending: on_activate then fails.
+//                 The highest manager instance seen is kept for the next configure (D7).
 //   destructor    finishes the I/O thread within 1 s, otherwise detaches it and pins this plugin
 //                 library (RTLD_NODELETE), as arm_hw::CanopenArmHw does with its worker.
 namespace permit_trajectory_controller {
@@ -80,6 +85,10 @@ class PermitTrajectoryController : public controller_interface::ControllerInterf
   // The link epoch, and datagrams the I/O thread queued; 0 without an I/O thread.
   std::uint64_t link_epoch() const;
   std::uint64_t received() const;
+  // Trace lines the I/O thread could not write; 0 without an I/O thread.
+  std::uint64_t trace_write_failures() const;
+  // Trace records refused because the I/O thread was ending.
+  std::uint64_t trace_refused() const { return trace_refused_; }
   // True once a destructor had to keep this library loaded for an I/O thread that still ran.
   static bool library_pinned();
 
@@ -96,6 +105,9 @@ class PermitTrajectoryController : public controller_interface::ControllerInterf
   bool put_double(std::size_t index, double value);
   bool fail_requested(std::size_t index) const;
   static void sink(void* context, const trajectory_core::TraceRecord& record);
+  void trace(const trajectory_core::TraceRecord& record);
+  // The last transaction with no permit and no arm request, sealed (deactivate, shutdown).
+  void release();
   static runtime_core::MonoTime now();
 
   std::vector<std::string> joints_;
@@ -108,6 +120,9 @@ class PermitTrajectoryController : public controller_interface::ControllerInterf
   trajectory_core::CycleRecord last_cycle_{};
   std::optional<trajectory_core::SealedTransaction> last_tx_{};
   std::uint64_t torn_writes_{0};
+  std::uint64_t trace_refused_{0};
+  // The highest manager instance any earlier configure cycle accepted (D7).
+  std::optional<std::uint64_t> instance_floor_{};
 };
 
 }  // namespace permit_trajectory_controller
@@ -123,6 +138,9 @@ void set_clock(Clock clock);
 // fails as a busy handle would: the value is not written.
 // One shot; an empty name clears it.
 void fail_next_set(std::string_view name);
+// Called in update() after the link epoch is read and before the RX ring is drained.
+using UpdateHook = void (*)();
+void set_update_hook(UpdateHook hook);
 }  // namespace permit_trajectory_controller::testing
 
 // The seams with C linkage, for a test that loads the plugin library with dlopen.

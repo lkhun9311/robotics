@@ -23,7 +23,8 @@
 //     a decode error, a sequencing fault, a peer close or a full RX ring drops the link: the epoch
 //     advances (LinkOwner::on_close) before the socket closes;
 //   - sends the newest Status from the latest-value slot, at most every kStatusPeriod;
-//   - writes the trace ring as JSON lines (trace_writer.hpp), its own link records, and exit last.
+//   - writes the trace ring as JSON lines (trace_writer.hpp), its own link records, and exit last;
+//     an owned link is dropped (link down, reason shutdown) before exit.
 //
 // The control thread (update()) is the only consumer of the RX ring, the only producer of the
 // trace ring and the only writer of the status slot; none of them blocks, locks or allocates.
@@ -88,6 +89,13 @@ class IoThread {
   // True once the thread has ended.
   bool finish(runtime_core::Duration timeout);
   bool running() const;
+  // finish() was called: the thread is ending or has ended, and takes no more records.
+  bool stopping() const;
+  // Running and not asked to finish.
+  bool serving() const;
+  // Trace lines that could not be formatted or written, and failed flushes; exit's trace_overflow
+  // counts them with the ring's drops.
+  std::uint64_t write_failures() const;
 
   struct State;
 
@@ -105,6 +113,8 @@ namespace permit_trajectory_controller::testing {
 // nullptr (the default) removes it.
 using IoHook = void (*)();
 void set_io_hook(IoHook hook);
+// Called by the I/O thread when it drops a link, after the link line and before the epoch advances.
+void set_drop_hook(IoHook hook);
 // I/O thread states alive in this process (a detached thread keeps its own until it ends).
 int io_states_alive();
 }  // namespace permit_trajectory_controller::testing

@@ -10,12 +10,14 @@
 #include <bit>
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
 
 #include "hal_contract/transaction.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "rclcpp/logging.hpp"
 
@@ -65,6 +67,7 @@ constexpr std::size_t kStEvalDigest = kStEvaluatedNs + 2;
 constexpr std::size_t kStateCount = kStEvalDigest + 1;
 
 std::atomic<testing::Clock> g_clock{nullptr};
+std::atomic<testing::UpdateHook> g_update_hook{nullptr};
 std::atomic<bool> g_pinned{false};
 // The name fail_next_set armed: its length is published last, 0 for none.
 std::array<char, 128> g_fail_name{};
@@ -91,6 +94,7 @@ std::uint32_t hi_of(std::uint64_t v) { return static_cast<std::uint32_t>(v >> 32
 }  // namespace
 
 void testing::set_clock(testing::Clock clock) { g_clock.store(clock); }
+void testing::set_update_hook(testing::UpdateHook hook) { g_update_hook.store(hook); }
 
 void testing::fail_next_set(std::string_view name) {
   g_fail_length.store(0, std::memory_order_release);
@@ -117,6 +121,9 @@ rc::MonoTime PermitTrajectoryController::now() {
 
 std::uint64_t PermitTrajectoryController::link_epoch() const { return io_ ? io_->epoch() : 0; }
 std::uint64_t PermitTrajectoryController::received() const { return io_ ? io_->received() : 0; }
+std::uint64_t PermitTrajectoryController::trace_write_failures() const {
+  return io_ ? io_->write_failures() : 0;
+}
 
 PermitTrajectoryController::CallbackReturn PermitTrajectoryController::fail(
     const std::string& reason) {
@@ -262,20 +269,34 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_config
   if (!io) return fail(error);
   core_ = std::move(core);
   io_ = std::move(io);
-  core_->set_trace_sink(&PermitTrajectoryController::sink, &io_->trace());
+  core_->set_trace_sink(&PermitTrajectoryController::sink, this);
+  // D7: a Hello must carry an instance above every one this controller has seen, also in an
+  // earlier configure cycle.
+  if (instance_floor_) core_->raise_instance_floor(*instance_floor_);
   last_tx_.reset();
   last_error_.clear();
   return CallbackReturn::SUCCESS;
 }
 
 void PermitTrajectoryController::sink(void* context, const tc::TraceRecord& record) {
-  // A full ring drops the record and counts it (Status.trace_drops).
-  std::ignore = static_cast<TraceRing*>(context)->push(record);
+  static_cast<PermitTrajectoryController*>(context)->trace(record);
+}
+
+void PermitTrajectoryController::trace(const tc::TraceRecord& record) {
+  // A full ring drops the record and counts it; after finish() nothing would write it, so it is
+  // refused and counted here (both in Status.trace_drops).
+  if (io_ && !io_->stopping()) {
+    io_->trace().push(record);
+  } else {
+    ++trace_refused_;
+  }
 }
 
 PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_activate(
     const rclcpp_lifecycle::State& /*previous*/) {
   if (!core_ || !io_) return fail("not configured");
+  // After a failed cleanup the thread is ending: nothing would carry the link's drop or the trace.
+  if (!io_->serving()) return fail("the I/O thread is ending; clean up again before activating");
   if (command_interfaces_.size() != kCommandCount || state_interfaces_.size() != kStateCount) {
     return fail("the claimed interfaces do not match the configuration");
   }
@@ -286,13 +307,18 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_activa
   hc::CommandTransaction inert{};
   inert.setpoint.snapshot.position = view_.measured;
   torn_writes_ += static_cast<std::uint64_t>(write_transaction(inert, 0));
-  io_->trace().push(tc::LifecycleRecord{tc::LifecycleEvent::kActivate});
+  trace(tc::LifecycleRecord{tc::LifecycleEvent::kActivate});
   last_error_.clear();
   return CallbackReturn::SUCCESS;
 }
 
 PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_deactivate(
     const rclcpp_lifecycle::State& /*previous*/) {
+  release();
+  return CallbackReturn::SUCCESS;
+}
+
+void PermitTrajectoryController::release() {
   if (command_interfaces_.size() == kCommandCount) {
     hc::CommandTransaction tx{};
     if (last_tx_) {
@@ -306,8 +332,7 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_deacti
     const std::uint32_t digest = hc::is_inert(tx) ? 0U : hc::transaction_digest(tx);
     torn_writes_ += static_cast<std::uint64_t>(write_transaction(tx, digest));
   }
-  if (io_) io_->trace().push(tc::LifecycleRecord{tc::LifecycleEvent::kDeactivate});
-  return CallbackReturn::SUCCESS;
+  trace(tc::LifecycleRecord{tc::LifecycleEvent::kDeactivate});
 }
 
 PermitTrajectoryController::CallbackReturn PermitTrajectoryController::finish_io() {
@@ -315,6 +340,11 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::finish_io
     return fail("the I/O thread did not end within 1 s; retry");
   }
   io_.reset();
+  if (core_) {
+    if (const std::optional<std::uint64_t> seen = core_->highest_instance()) {
+      instance_floor_ = std::max(instance_floor_.value_or(0), *seen);
+    }
+  }
   core_.reset();
   last_error_.clear();
   return CallbackReturn::SUCCESS;
@@ -326,7 +356,9 @@ PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_cleanu
 }
 
 PermitTrajectoryController::CallbackReturn PermitTrajectoryController::on_shutdown(
-    const rclcpp_lifecycle::State& /*previous*/) {
+    const rclcpp_lifecycle::State& previous) {
+  // rclcpp_lifecycle goes from Active to shutdown without on_deactivate: release here.
+  if (previous.id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) release();
   return finish_io();
 }
 
@@ -420,17 +452,25 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
                                                    const rclcpp::Duration& /*period*/) {
   // Time is the controller's monotonic clock, never the controller manager's (spec §5).
   const rc::MonoTime t = now();
-  const std::uint64_t epoch = io_->epoch();
-  core_->observe_epoch(epoch);
+  std::uint64_t observed = io_->epoch();
+  core_->observe_epoch(observed);
+  if (const testing::UpdateHook hook = g_update_hook.load(std::memory_order_relaxed)) hook();
   RxRing& rx = io_->rx();
   for (std::size_t k = 0; k < tc::kRxSlots; ++k) {
     // Read in place: a record can hold a whole trajectory.
     const tc::RxRecord* r = rx.front();
     if (r == nullptr) break;
+    // Epochs only rise and records arrive in order: a record of a newer epoch than the one read
+    // above (a new owner accepted since) moves the observed epoch before it is taken, so the new
+    // owner's Hello is never discarded as stale.
+    if (r->epoch > observed) {
+      observed = r->epoch;
+      core_->observe_epoch(observed);
+    }
     core_->accept(r->epoch, r->header, r->message, t);
     rx.pop();
   }
-  if (core_->link_refused()) io_->refuse_link(epoch);
+  if (core_->link_refused()) io_->refuse_link(observed);
 
   read_view();
   const tc::Output out = core_->update(view_, t);
@@ -442,7 +482,7 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
   torn_writes_ += static_cast<std::uint64_t>(failed);
   last_cycle_ = core_->cycle_record();
   last_cycle_.torn = failed > 0;
-  io_->trace().push(last_cycle_);
+  trace(last_cycle_);
 
   // R5: the transport counters are the shell's.
   mi::Status s = core_->status();
@@ -450,7 +490,7 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
   s.status_overwrites = io_->status().overwrites();
   s.refused_connections = io_->refused_connections();
   s.link_drops = io_->link_drops();
-  s.trace_drops = io_->trace().dropped();
+  s.trace_drops = io_->trace().dropped() + trace_refused_;
   io_->status().write(s);
   return ci::return_type::OK;
 }
