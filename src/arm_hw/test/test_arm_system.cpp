@@ -5,16 +5,21 @@
 // where ros2_control's own sequencing matters (on_error from read()).
 // CanopenArmHw runs its real worker thread over the wall-clock in-memory drive bus
 // (drive_bus_transport.hpp).
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -1024,6 +1029,67 @@ TEST(HalTrace, ActivateMarksEachActivation) {
                                           "activate", "eval1",    "eval2", "exit"};
   EXPECT_EQ(shape, expected);
   EXPECT_EQ(u(lines.back(), "activations"), 2U);
+  std::remove(path.c_str());
+}
+
+// ros2_control calls write() on an inactive component too (configured, or deactivated).
+// Those evaluations belong to no activation, so the trace leaves them out and every eval follows
+// its activation's activate record (stream `hal` of bpath_schema.py).
+TEST(HalTrace, InactiveWritesAreNotTraced) {
+  const std::string path = trace_path("inactive");
+  {
+    Component c(direct(), traced(path));
+    ASSERT_EQ(c.configure(), CallbackReturn::SUCCESS) << c->last_error();
+    for (int k = 0; k < 2; ++k) ASSERT_EQ(c.write(), hi::return_type::OK);
+    ASSERT_EQ(c.activate(), CallbackReturn::SUCCESS) << c->last_error();
+    for (int k = 0; k < 2; ++k) ASSERT_EQ(c.write(), hi::return_type::OK);
+    ASSERT_EQ(c.deactivate(), CallbackReturn::SUCCESS) << c->last_error();
+    ASSERT_EQ(c.write(), hi::return_type::OK);
+    ASSERT_EQ(c.cleanup(), CallbackReturn::SUCCESS) << c->last_error();
+  }
+  const std::vector<Line> lines = read_trace(path);
+  expect_shape(lines);
+  std::vector<std::string> shape;
+  for (const Line& l : lines) {
+    shape.push_back(l.at("kind") == "eval" ? "eval" + l.at("ordinal") : l.at("kind"));
+  }
+  const std::vector<std::string> expected{"start", "activate", "eval1", "eval2", "exit"};
+  EXPECT_EQ(shape, expected);
+  EXPECT_EQ(u(lines.back(), "evals"), 2U);
+  // test_bpath_schema_hal.py loads the recorded sample of this run.
+  if (const char* out = std::getenv("HAL_TRACE_INACTIVE_SAMPLE_OUT")) {
+    std::ifstream from(path);
+    std::ofstream to(out);
+    to << from.rdbuf();
+  }
+  std::remove(path.c_str());
+}
+
+// The trace FIFO's reader goes away: the writer counts the lost lines, and the process lives.
+TEST(HalTrace, ReaderCloseIsCountedNotFatal) {
+  const std::string path = trace_path("fifo");
+  std::remove(path.c_str());
+  ASSERT_EQ(::mkfifo(path.c_str(), 0600), 0) << std::strerror(errno);
+  // Open before the trace, so its open of the FIFO for writing does not wait.
+  const int reader = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+  ASSERT_GE(reader, 0) << std::strerror(errno);
+  std::string error;
+  std::unique_ptr<ah::HalTrace> trace = ah::HalTrace::open(path, mono_now(), &error);
+  ASSERT_NE(trace, nullptr) << error;
+  std::array<char, 256> buf{};
+  bool started = false;
+  const auto end = std::chrono::steady_clock::now() + kWatchdog;
+  while (!started && std::chrono::steady_clock::now() < end) {
+    started = ::read(reader, buf.data(), buf.size()) > 0;
+    if (!started) std::this_thread::sleep_for(Ms(1));
+  }
+  ASSERT_TRUE(started) << "INCONCLUSIVE: the start line never reached the reader";
+  ::close(reader);
+  for (std::uint64_t k = 1; k <= 10; ++k) trace->eval(k, k, 0, 0, 0);
+  EXPECT_FALSE(trace->finish(mono_now(), rc::milliseconds(1000)))
+      << "finish reported success with no reader left";
+  EXPECT_FALSE(trace->running()) << "the writer thread did not end";
+  EXPECT_GT(trace->write_failures(), 0U);
   std::remove(path.c_str());
 }
 

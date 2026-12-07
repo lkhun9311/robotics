@@ -14,7 +14,7 @@
 //
 //   start    {t_ns}                                          first, written by the writer thread
 //   activate {t_ns}                                          each activation, before its evals
-//   eval     {ordinal, seq, ns, verdict, valid_until_ns}     one per ArmSystem::write
+//   eval     {ordinal, seq, ns, verdict, valid_until_ns}     one per ArmSystem::write while active
 //   dispatch {wire_seq, approved, source_seq, at_ns}         one per dispatch the backend reports
 //   exit     {t_ns, trace_overflow, evals, dispatches, activations}   last, after the drain
 //
@@ -28,6 +28,8 @@
 // every hardware call) only pushes into a fixed SPSC ring of kCapacity records and counts; it
 // never blocks, allocates or touches the file.
 // The writer thread owns the file.
+// It blocks SIGPIPE: a FIFO whose reader has gone fails the writes (write_failures()), and never
+// ends the process.
 // Its state lives in one shared_ptr the thread also holds (as canopen_backend::Worker, C13):
 // finish() requests the drain and the exit record and joins within a timeout, false (retryable)
 // while the thread still runs; the destructor does the same with 1 s and otherwise detaches the

@@ -44,8 +44,8 @@ ASAN=(--build-base build/asan --install-base install/asan)
 # A run that finds fewer tests than this is red: tests went missing (discovery, a filter, a skipped
 # file), and green would only mean "nothing failed".
 # Raise these when adding tests.
-GTEST_FLOOR=663
-PYTEST_FLOOR=300
+GTEST_FLOOR=665
+PYTEST_FLOOR=301
 INTEGRATION_FLOOR=11
 SIM_FLOOR=32
 VCAN_FLOOR=569

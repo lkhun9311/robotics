@@ -4,6 +4,8 @@
 data/hal_trace_direct.jsonl is the trace of arm_hw's HalTrace.RecordsEveryEvalAndDispatch
 (DirectArmHw: one activation, arm, then 20 sealed sends), saved by running that test with
 HAL_TRACE_SAMPLE_OUT=<path>.
+data/hal_trace_inactive_writes.jsonl is the trace of HalTrace.InactiveWritesAreNotTraced (writes
+before the activation and after the deactivation), saved with HAL_TRACE_INACTIVE_SAMPLE_OUT=<path>.
 """
 import json
 from pathlib import Path
@@ -13,6 +15,7 @@ import pytest
 from oracle.bpath_schema import STREAMS, load_stream
 
 SAMPLE = Path(__file__).parent / "data" / "hal_trace_direct.jsonl"
+INACTIVE = Path(__file__).parent / "data" / "hal_trace_inactive_writes.jsonl"
 
 
 def _records():
@@ -39,6 +42,12 @@ def test_recorded_trace_loads():
                   if r["kind"] == "dispatch" and r["approved"]}
     assert sent and sent <= dispatched
     assert result.records[-1]["trace_overflow"] == 0
+
+
+def test_recorded_trace_with_inactive_writes_loads():
+    result = load_stream(INACTIVE, "hal")
+    assert result.status == "ok", result.error
+    assert [r["kind"] for r in result.records] == ["start", "activate", "eval", "eval", "exit"]
 
 
 def test_trace_without_exit_is_incomplete(tmp_path):

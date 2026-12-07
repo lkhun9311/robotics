@@ -1,0 +1,5 @@
+{"kind":"start","t_ns":7193020310564409}
+{"kind":"activate","t_ns":7193020310673359}
+{"kind":"eval","ordinal":1,"seq":0,"ns":7193020310678129,"verdict":2,"valid_until_ns":0}
+{"kind":"eval","ordinal":2,"seq":0,"ns":7193020310681249,"verdict":2,"valid_until_ns":0}
+{"kind":"exit","t_ns":7193020312743460,"trace_overflow":0,"evals":2,"dispatches":0,"activations":1}

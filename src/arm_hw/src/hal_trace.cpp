@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "arm_hw/hal_trace.hpp"
 
+#include <pthread.h>
+#include <signal.h>
+
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -8,6 +11,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <mutex>
 #include <utility>
@@ -20,6 +24,25 @@ namespace {
 std::atomic<testing::TraceLineHook> g_line_hook{nullptr};
 constexpr std::chrono::milliseconds kWriterPeriod{2};
 constexpr rc::Duration kDestructorJoin{1'000'000'000};
+
+// Blocks SIGPIPE in the calling thread (the trace writer): a write to a FIFO whose reader has gone
+// then fails with EPIPE, counted like any failed write, instead of ending the process.
+void block_sigpipe() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+// Takes the SIGPIPE a failed write left pending on the calling thread, so it is never delivered.
+void consume_sigpipe() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  const timespec now{0, 0};
+  while (sigtimedwait(&set, nullptr, &now) == SIGPIPE) {
+  }
+}
 }  // namespace
 
 void testing::set_trace_line_hook(testing::TraceLineHook hook) { g_line_hook.store(hook); }
@@ -82,7 +105,10 @@ struct HalTrace::State {
     if (std::fputs(text, file) == EOF) fail();
   }
 
-  void fail() { write_failures.fetch_add(1, std::memory_order_relaxed); }
+  void fail() {
+    write_failures.fetch_add(1, std::memory_order_relaxed);
+    consume_sigpipe();
+  }
 
   void flush() {
     if (std::fflush(file) != 0) fail();
@@ -122,6 +148,7 @@ struct HalTrace::State {
   }
 
   void run() {
+    block_sigpipe();
     std::array<char, 128> buf{};
     std::snprintf(buf.data(), buf.size(), "{\"kind\":\"start\",\"t_ns\":%lld}\n",
                   static_cast<long long>(start_ns));

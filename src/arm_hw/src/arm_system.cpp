@@ -742,7 +742,9 @@ hi::return_type ArmSystem::write(const rclcpp::Time& /*time*/, const rclcpp::Dur
   const std::uint64_t ordinal = eval_ordinal_ + 1;
   const std::uint64_t seq = tx.setpoint.snapshot.source_seq;
   publish_record(ordinal, seq, static_cast<std::uint64_t>(t.ns), v);
-  if (trace_) {
+  // ros2_control calls write() on an inactive component too; such an evaluation belongs to no
+  // activation, so the trace, whose evals follow their activate record, leaves it out.
+  if (trace_ && active_) {
     const std::optional<rc::MonoTime> until = hal_->last_valid_until();
     const std::int64_t valid_until_ns =
         v == hc::HalVerdict::kSend && until.has_value() ? until->ns : 0;
