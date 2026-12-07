@@ -67,7 +67,8 @@ bool within(const Joints& start, const std::vector<Joints>& points, double v_pea
 }  // namespace
 
 std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target, double v_peak,
-                                      double a, runtime_core::Duration period) {
+                                      double a, runtime_core::Duration period,
+                                      std::size_t max_points) {
   if (!(std::isfinite(v_peak) && v_peak > 0) || !(std::isfinite(a) && a > 0) || period.ns <= 0) {
     throw std::invalid_argument("plan_rest_to_rest: v_peak, a and period must be positive");
   }
@@ -85,11 +86,18 @@ std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target,
                                                        : 2 * std::sqrt(distance / a);
   // Rounding may put the exact minimum a hair above a whole period, which the tolerance absorbs;
   // the check below then decides.
-  auto n = static_cast<std::size_t>(std::max(1.0, std::ceil(t_min / period_s - 1e-9)));
+  double periods = std::max(1.0, std::ceil(t_min / period_s - 1e-9));
   // The profile accelerates at a hair below `a`, so rounding in the samples cannot push a second
   // difference over it; a longer duration lowers the speed, so a few more periods satisfy both.
   const double a_fit = a * (1 - 1e-9);
-  for (std::size_t tries = 0; tries < 1000; ++tries, ++n) {
+  for (std::size_t tries = 0; tries < 1000; ++tries, periods += 1) {
+    // A plan of n periods has n + 1 points.
+    // The count is checked in floating point, before any point is allocated and before the cast,
+    // which a huge or infinite count would overflow.
+    if (!(periods + 1 <= static_cast<double>(max_points))) {
+      throw std::length_error("plan_rest_to_rest: the move needs more points than the limit");
+    }
+    const auto n = static_cast<std::size_t>(periods);
     auto points = sample(start, target, distance, a_fit, period_s, n);
     if (!points.empty() && within(start, points, v_peak, a, period_s)) return points;
   }

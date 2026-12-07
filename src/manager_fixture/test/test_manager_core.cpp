@@ -326,6 +326,19 @@ TEST(ManagerCore, TrajectoryStartsAtTheOutputUnderTheArmedIdentity) {
   EXPECT_TRUE(has(rec[0], "\"msg_seq\":" + std::to_string(rig.sent.size())));
 }
 
+// R5-L5: a target too far for one trajectory fails the scenario as plan_too_long, and nothing is
+// allocated for it or sent.
+TEST(ManagerCore, TargetTooFarFailsBeforeAllocating) {
+  Rig rig;
+  rig.to_enabled();
+  rig.step();
+  EXPECT_TRUE(rig.core.send_trajectory({1e12, 0.2, 0.3, 0.4, 0.5, 0.6}, rig.now).empty());
+  EXPECT_TRUE(rig.core.failed());
+  const auto failed = rig.sink.of_kind("scenario_failed");
+  ASSERT_EQ(failed.size(), 1U);
+  EXPECT_TRUE(has(failed[0], "\"reason\":\"plan_too_long\"")) << failed[0];
+}
+
 TEST(ManagerCore, ForeignPermitUsesUnarmedGeneration) {
   Rig rig;
   rig.to_enabled();

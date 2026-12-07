@@ -330,13 +330,13 @@ Out ManagerCore::send_trajectory(const Joints& target, rc::MonoTime now) {
   }
   std::vector<Joints> points;
   try {
-    points = plan_rest_to_rest(last_status_->output, target, kPlanVPeak, kPlanAccel, kPeriod);
+    points = plan_rest_to_rest(last_status_->output, target, kPlanVPeak, kPlanAccel, kPeriod,
+                               mi::kMaxPoints);
+  } catch (const std::length_error&) {
+    fail("plan_too_long", now);
+    return {};
   } catch (const std::invalid_argument&) {
     fail("plan_invalid", now);
-    return {};
-  }
-  if (points.size() > mi::kMaxPoints) {
-    fail("plan_too_long", now);
     return {};
   }
   const mi::Trajectory t = make_trajectory(authority(), ++trajectory_counter_,

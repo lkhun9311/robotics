@@ -92,3 +92,32 @@ TEST(Plan, RefusesBadLimits) {
   nan[3] = std::nan("");
   EXPECT_THROW(mf::plan_rest_to_rest(a, nan, 0.4, 2, rc::milliseconds(10)), std::invalid_argument);
 }
+
+// R5-L5: a move longer than the trajectory limit is refused before its points are allocated.
+// 1e12 rad at 0.4 rad/s is 2.5e14 periods, about 12 PB of points.
+TEST(Plan, RefusesAMoveLongerThanTheLimitBeforeAllocating) {
+  const mf::Joints start{};
+  for (const double far : {1e12, 1e300}) {
+    mf::Joints target{};
+    target[0] = far;
+    EXPECT_THROW(
+        mf::plan_rest_to_rest(start, target, mf::kPlanVPeak, mf::kPlanAccel, rc::milliseconds(10)),
+        std::length_error)
+        << far;
+  }
+}
+
+// The limit is on points, the target included: the 1.2 rad move of 321 or 322 points is refused
+// under a limit of 320 and planned under 322.
+TEST(Plan, PointLimitCountsEveryPoint) {
+  const mf::Joints start{};
+  const mf::Joints target{1.2, 0, 0, 0, 0, 0};
+  const auto plan = [&](std::size_t limit) {
+    return mf::plan_rest_to_rest(start, target, mf::kPlanVPeak, mf::kPlanAccel,
+                                 rc::milliseconds(10), limit);
+  };
+  EXPECT_THROW(plan(320), std::length_error);
+  const std::size_t points = plan(322).size();
+  EXPECT_EQ(plan(points).size(), points);
+  EXPECT_THROW(plan(points - 1), std::length_error);
+}

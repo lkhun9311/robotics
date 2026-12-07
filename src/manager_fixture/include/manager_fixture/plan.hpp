@@ -2,8 +2,10 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <vector>
 
+#include "manager_ipc/messages.hpp"
 #include "runtime_core/time.hpp"
 
 namespace manager_fixture {
@@ -25,7 +27,10 @@ inline constexpr double kPlanAccel = 2.0;
 // A move of zero distance is the single point `start`.
 // Throws std::invalid_argument for a non-positive or non-finite v_peak, a or period, or a
 // non-finite joint value.
+// Throws std::length_error, before allocating any point, when the plan needs more than `max_points`
+// points (one trajectory's limit by default).
 std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target, double v_peak,
-                                      double a, runtime_core::Duration period);
+                                      double a, runtime_core::Duration period,
+                                      std::size_t max_points = manager_ipc::kMaxPoints);
 
 }  // namespace manager_fixture
