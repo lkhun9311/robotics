@@ -9,6 +9,8 @@ that test with PTC_TRACE_SAMPLE_OUT=<path>.
 import json
 from pathlib import Path
 
+import pytest
+
 from oracle.bpath_schema import STREAMS, load_stream
 
 SAMPLE = Path(__file__).parent / "data" / "controller_trace_unit.jsonl"
@@ -91,6 +93,23 @@ def test_non_finite_position_is_null(tmp_path):
     records = _records()
     records[_first(records, "cycle")]["positions"][3] = None
     assert load_stream(_write(tmp_path / "t.jsonl", records), "controller").status == "ok"
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_non_finite_float_token_invalid(tmp_path, token):
+    # JSON has no non-finite number; the trace writes null for one.
+    # Python's json module still parses these tokens (1e400 overflows to infinity).
+    records = _records()
+    at = _first(records, "cycle")
+    records[at]["positions"][3] = 0.125
+    lines = [json.dumps(r) for r in records]
+    assert lines[at].count("0.125") == 1
+    lines[at] = lines[at].replace("0.125", token)
+    p = tmp_path / "t.jsonl"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    result = load_stream(p, "controller")
+    assert result.status == "invalid", token
+    assert result.error.startswith(f"line {at + 1}:"), result.error
 
 
 def test_enumerations_are_closed(tmp_path):

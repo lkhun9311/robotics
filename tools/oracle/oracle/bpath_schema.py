@@ -20,6 +20,7 @@ After the stream's last record kind such a line is invalid, as any record there 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -29,7 +30,7 @@ UINT64 = "uint64"
 UINT8 = "uint8"
 BOOL = "bool"
 STR = "str"
-# A JSON float; null stands for a non-finite value (JSON has no NaN or infinity).
+# A finite JSON float; null stands for a non-finite value (JSON has no NaN or infinity).
 FLOAT64 = "float64"
 FLOAT64_6 = ("array", FLOAT64, 6)
 INT64_6 = ("array", INT64, 6)
@@ -56,7 +57,8 @@ def _type_ok(value, kind) -> bool:
         return (isinstance(value, list) and len(value) == length
                 and all(_type_ok(v, element) for v in value))
     if kind == FLOAT64:
-        return value is None or type(value) is float
+        # A number too large for a double (1e400) parses as infinity.
+        return value is None or (type(value) is float and math.isfinite(value))
     if kind == BOOL:
         return type(value) is bool
     if kind == STR:
@@ -65,6 +67,15 @@ def _type_ok(value, kind) -> bool:
         return False
     low, high = _RANGES[kind]
     return low <= value <= high
+
+
+class _NonFiniteToken(ValueError):
+    pass
+
+
+def _refuse_constant(token: str):
+    # json.loads accepts NaN, Infinity and -Infinity, which are not JSON.
+    raise _NonFiniteToken(f"{token} is not a JSON number")
 
 
 @dataclass(frozen=True)
@@ -299,7 +310,9 @@ def load_stream(path, name: str) -> StreamResult:
     dropped = False
     for number, line in enumerate(lines, start=1):
         try:
-            record = json.loads(line)
+            record = json.loads(line, parse_constant=_refuse_constant)
+        except _NonFiniteToken as exc:
+            return StreamResult("invalid", records, f"line {number}: {exc}")
         except json.JSONDecodeError as exc:
             if cut_short and number == len(lines):
                 if records and records[-1]["kind"] == stream.last:
