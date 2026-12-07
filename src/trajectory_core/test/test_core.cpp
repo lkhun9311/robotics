@@ -694,7 +694,7 @@ TEST(Core, OriginEchoedNotTrusted) {
   EXPECT_EQ(written[0], written[1]);
 }
 
-TEST(Core, EvalRecordNeedsDigestAndNextOrdinal) {
+TEST(Core, EvalRecordNeedsDigestAndNewerOrdinal) {
   Holding h;
   CoreRig& rig = h.rig;
   const auto record = [](std::uint64_t ordinal) {
@@ -708,9 +708,11 @@ TEST(Core, EvalRecordNeedsDigestAndNextOrdinal) {
   };
   EvalRecord torn = record(9);
   torn.digest ^= 1U;
+  // The first sealed record after activation is the baseline; 10 after 8 is one past a gap, and
+  // then 9 is older.
   const std::vector<Case> cases{
-      {record(7), true},  // the first valid record after activation is the baseline
-      {record(8), true}, {record(8), false}, {torn, false}, {record(10), false}, {record(9), true},
+      {record(7), true},  {record(8), true},  {record(8), false}, {torn, false},
+      {record(10), true}, {record(9), false}, {record(11), true},
   };
   std::int64_t t = 10;
   for (const Case& c : cases) {
@@ -724,7 +726,9 @@ TEST(Core, EvalRecordNeedsDigestAndNextOrdinal) {
       EXPECT_EQ(r.hal_eval_seq, c.eval.seq);
       EXPECT_EQ(r.hal_eval_ns, c.eval.ns);
     }
+    EXPECT_EQ(rig.core().status().hal_eval_ok, c.ok) << c.eval.ordinal;
   }
+  EXPECT_EQ(rig.core().status().hal_eval_gaps, 1U);
   // After a reactivation any valid ordinal is the baseline again.
   rig.core().on_activate(kStart);
   rig.view_.eval = record(3);
@@ -750,6 +754,43 @@ TEST(Core, StatusVerdictIsTheAcceptedRecord) {
   ASSERT_FALSE(rig.core().cycle_record().hal_eval_ok);
   EXPECT_EQ(rig.core().cycle_record().hal_verdict, good.verdict);
   EXPECT_EQ(rig.core().status().hal_verdict, good.verdict);
+}
+
+// One torn evaluation record does not freeze the verdict.
+// The hardware never writes the missed ordinal again, so the next sealed record with a higher
+// ordinal is the new baseline.
+TEST(Core, EvalGapRebaselines) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, 40 + ordinal, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, 40 + ordinal, 1000 + ordinal, v)};
+  };
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto inhibited = static_cast<std::uint8_t>(hc::HalVerdict::kInhibited);
+  rig.view_.eval = record(8, hc::HalVerdict::kSend);
+  rig.update(at_ms(10));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok);
+  ASSERT_EQ(rig.core().status().hal_verdict, send);
+  EvalRecord torn = record(9, hc::HalVerdict::kInhibited);
+  torn.digest ^= 1U;
+  rig.view_.eval = torn;
+  rig.update(at_ms(20));
+  EXPECT_FALSE(rig.core().cycle_record().hal_eval_ok);
+  EXPECT_FALSE(rig.core().status().hal_eval_ok);
+  EXPECT_EQ(rig.core().status().hal_verdict, send) << "a torn record's verdict was taken";
+  for (const std::uint64_t ordinal : {10U, 11U}) {
+    rig.view_.eval = record(ordinal, hc::HalVerdict::kInhibited);
+    rig.update(at_ms(20 + 10 * static_cast<std::int64_t>(ordinal - 9)));
+    EXPECT_TRUE(rig.core().cycle_record().hal_eval_ok) << ordinal;
+    EXPECT_EQ(rig.core().cycle_record().hal_eval_ordinal, ordinal);
+    EXPECT_EQ(rig.core().status().hal_verdict, inhibited)
+        << "ordinal " << ordinal << ": the verdict stayed at the record before the gap";
+    EXPECT_TRUE(rig.core().status().hal_eval_ok) << ordinal;
+  }
+  EXPECT_EQ(rig.core().status().hal_eval_gaps, 1U) << "one gap, 8 to 10";
+  EXPECT_EQ(rig.core().cycle_record().hal_eval_gaps, 1U);
 }
 
 // Status pairs trajectory_id with a point of that trajectory.

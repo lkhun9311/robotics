@@ -59,6 +59,7 @@ mi::Status status() {
   s.refused_connections = 13;
   s.link_drops = 14;
   s.trace_drops = 15;
+  s.hal_eval_gaps = 20;
   s.point_index = 16;
   s.hal_faults = 0x80000001;
   s.origin = 17;
@@ -68,6 +69,7 @@ mi::Status status() {
   s.hal_arm_state = 2;
   s.goal_reached = true;
   s.hal_stop = {0, 1, 2, 3, 4, 0};
+  s.hal_eval_ok = true;
   return s;
 }
 
@@ -223,7 +225,7 @@ TEST(Codec, WrongMagicVersionKindReservedRefused) {
   EXPECT_EQ(mi::decode(s).error, mi::DecodeError::kKind);
   EXPECT_EQ(mi::decode_status(good).error, mi::DecodeError::kKind);
 
-  // The reserved field inside a Trajectory payload, and the two trailing Status bytes.
+  // The reserved field inside a Trajectory payload, and the trailing Status byte.
   auto t = mi::encode(header(1), trajectory());
   put_u16(t, mi::kHeaderSize + 42, 1);
   EXPECT_EQ(mi::decode(t).error, mi::DecodeError::kReserved);
@@ -252,12 +254,16 @@ TEST(Codec, CountAbove512Refused) {
 TEST(Codec, StatusEnumOutOfRangeRefused) {
   const auto good = mi::encode(header(1), status());
   ASSERT_TRUE(mi::decode_status(good).ok());
-  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 252..255.
+  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 260..263;
+  // hal_eval_ok at 270, after the six stop bytes.
   auto b = good;
-  b[mi::kHeaderSize + 252] = 6;
+  b[mi::kHeaderSize + 260] = 6;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
   b = good;
-  b[mi::kHeaderSize + 255] = 2;
+  b[mi::kHeaderSize + 263] = 2;
+  EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
+  b = good;
+  b[mi::kHeaderSize + 270] = 2;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
 }
 
@@ -267,7 +273,7 @@ TEST(Codec, PayloadSizes) {
   EXPECT_EQ(mi::payload_size(mi::Kind::kPermit), 32u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kRevoke), 0u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kTrajectory), 24648u);
-  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 264u);
+  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 272u);
   EXPECT_FALSE(mi::payload_size(static_cast<mi::Kind>(0)).has_value());
   EXPECT_EQ(mi::kMaxDatagram, 24696u);
 }

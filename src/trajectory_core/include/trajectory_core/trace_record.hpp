@@ -35,7 +35,8 @@ enum class RejectReason : std::uint16_t {
 const char* to_string(RejectReason reason);
 
 // One per update().
-// The hal_eval_* fields and hal_verdict are the last evaluation record accepted (v5 D14).
+// hal_eval_ordinal, hal_eval_seq, hal_eval_ns and hal_verdict are the last evaluation record
+// accepted (v5 D14); hal_eval_ok says whether this update accepted one.
 struct CycleRecord {
   // Fields are ordered by size so the record, copied into a 1024-slot ring, carries no padding.
   std::int64_t t_ns{0};
@@ -54,6 +55,7 @@ struct CycleRecord {
   std::uint64_t hal_eval_ordinal{0};
   std::uint64_t hal_eval_seq{0};
   std::uint64_t hal_eval_ns{0};
+  std::uint64_t hal_eval_gaps{0};  // as Status.hal_eval_gaps
   std::uint64_t hal_applied_seq{0};
   std::int64_t hal_sampled_ns{0};
   std::array<double, kJoints> positions{};

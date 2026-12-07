@@ -51,6 +51,10 @@
 //        goal_samples fresh samples (strictly rising sampled_at) all within goal_tol.
 //   D13  the newest Permit is relayed unchanged whatever its identity (R4: its int64 expiry's
 //        bits, unaltered); Revoke and a new epoch clear it.
+//   D14  an evaluation record is accepted when sealed and newer than the last one accepted (the
+//        first sealed one after activation is the baseline).
+//        One past a gap in the ordinals is the new baseline, and the gap is counted
+//        (Status.hal_eval_gaps); an older or repeated ordinal is not accepted.
 namespace trajectory_core {
 
 using hal_contract::Joints;
@@ -113,7 +117,7 @@ class ControllerCore {
   void set_trace_sink(TraceSink sink, void* context);
 
   // Clears adoption, arm, permit and trajectory, starts the output at `measured`, and makes the
-  // next valid evaluation record the baseline.
+  // next sealed evaluation record the baseline.
   // The epoch, the link's manager instance, the replay marks, the seq and the forwarded request id
   // are kept.
   void on_activate(const Joints& measured);
@@ -178,6 +182,7 @@ class ControllerCore {
   std::uint64_t ordinal_{0};             // updates since construction
   std::uint64_t rejected_{0};
   std::uint64_t last_reject_msg_seq_{0};
+  std::uint64_t eval_gaps_{0};  // records accepted over a gap in their ordinals (v5 D14)
   runtime_core::MonoTime last_fresh_at_{};  // when the last fresh transaction was written
   runtime_core::MonoTime end_limit_{};
   runtime_core::MonoTime last_goal_sample_{};
@@ -212,6 +217,7 @@ class ControllerCore {
   bool terminal_written_{false};
   bool goal_reached_{false};
   bool eval_baseline_{false};
+  bool eval_ok_{false};   // the last update accepted its evaluation record
 };
 
 }  // namespace trajectory_core

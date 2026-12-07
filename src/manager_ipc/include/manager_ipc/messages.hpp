@@ -110,6 +110,8 @@ struct Status {
   std::uint64_t refused_connections{0};
   std::uint64_t link_drops{0};
   std::uint64_t trace_drops{0};
+  // Evaluation records accepted over a gap in their ordinals (a missed or torn record before).
+  std::uint64_t hal_eval_gaps{0};
   std::uint32_t point_index{0};
   std::uint32_t hal_faults{0};
   std::uint16_t origin{0};
@@ -119,7 +121,10 @@ struct Status {
   std::uint8_t hal_arm_state{0};
   bool goal_reached{false};
   std::array<std::uint8_t, kJoints> hal_stop{};
-  // Two reserved bytes (0) follow on the wire, so the payload is a multiple of 8 bytes.
+  // The last update accepted a sealed evaluation record newer than the one before (v5 D14), so
+  // hal_verdict is that update's.
+  bool hal_eval_ok{false};
+  // One reserved byte (0) follows on the wire, so the payload is a multiple of 8 bytes.
   bool operator==(const Status&) const = default;
 };
 
@@ -129,7 +134,7 @@ inline constexpr std::size_t kArmPayload = 40;
 inline constexpr std::size_t kPermitPayload = 32;
 inline constexpr std::size_t kRevokePayload = 0;
 inline constexpr std::size_t kTrajectoryPayload = 72 + kMaxPoints * kJoints * 8;
-inline constexpr std::size_t kStatusPayload = 264;
+inline constexpr std::size_t kStatusPayload = 272;
 inline constexpr std::size_t kMaxDatagram = kHeaderSize + kTrajectoryPayload;
 
 }  // namespace manager_ipc

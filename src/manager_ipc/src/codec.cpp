@@ -198,6 +198,7 @@ std::vector<std::uint8_t> encode(const Header& header, const Status& s) {
   w.put(s.refused_connections);
   w.put(s.link_drops);
   w.put(s.trace_drops);
+  w.put(s.hal_eval_gaps);
   w.put(s.point_index);
   w.put(s.hal_faults);
   w.put(s.origin);
@@ -207,7 +208,8 @@ std::vector<std::uint8_t> encode(const Header& header, const Status& s) {
   w.put(s.hal_arm_state);
   w.put(static_cast<std::uint8_t>(s.goal_reached ? 1 : 0));
   for (const std::uint8_t stop : s.hal_stop) w.put(stop);
-  w.put(std::uint16_t{0});
+  w.put(static_cast<std::uint8_t>(s.hal_eval_ok ? 1 : 0));
+  w.put(std::uint8_t{0});
   return w.take();
 }
 
@@ -290,6 +292,7 @@ StatusDecodeResult decode_status(std::span<const std::uint8_t> datagram) {
   s.refused_connections = r.get<std::uint64_t>();
   s.link_drops = r.get<std::uint64_t>();
   s.trace_drops = r.get<std::uint64_t>();
+  s.hal_eval_gaps = r.get<std::uint64_t>();
   s.point_index = r.get<std::uint32_t>();
   s.hal_faults = r.get<std::uint32_t>();
   s.origin = r.get<std::uint16_t>();
@@ -299,14 +302,17 @@ StatusDecodeResult decode_status(std::span<const std::uint8_t> datagram) {
   s.hal_arm_state = r.get<std::uint8_t>();
   const auto goal = r.get<std::uint8_t>();
   for (std::uint8_t& stop : s.hal_stop) stop = r.get<std::uint8_t>();
-  const auto reserved = r.get<std::uint16_t>();
+  const auto eval_ok = r.get<std::uint8_t>();
+  const auto reserved = r.get<std::uint8_t>();
   if (reserved != 0) {
     out.error = DecodeError::kReserved;
-  } else if (state > static_cast<std::uint8_t>(OutputState::kEndLimitExceeded) || goal > 1) {
+  } else if (state > static_cast<std::uint8_t>(OutputState::kEndLimitExceeded) || goal > 1 ||
+             eval_ok > 1) {
     out.error = DecodeError::kValue;
   } else {
     s.output_state = static_cast<OutputState>(state);
     s.goal_reached = goal == 1;
+    s.hal_eval_ok = eval_ok == 1;
   }
   return out;
 }

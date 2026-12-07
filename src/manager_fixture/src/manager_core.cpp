@@ -71,7 +71,9 @@ JsonRecord status_record(const mi::Status& s, rc::MonoTime now) {
       .u64("status_overwrites", s.status_overwrites)
       .u64("refused_connections", s.refused_connections)
       .u64("link_drops", s.link_drops)
-      .u64("trace_drops", s.trace_drops);
+      .u64("trace_drops", s.trace_drops)
+      .boolean("hal_eval_ok", s.hal_eval_ok)
+      .u64("hal_eval_gaps", s.hal_eval_gaps);
   return r;
 }
 

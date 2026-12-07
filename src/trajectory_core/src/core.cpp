@@ -124,6 +124,7 @@ void ControllerCore::on_activate(const Joints& measured) {
   output_ = measured;
   last_fresh_at_ = {};
   eval_baseline_ = false;
+  eval_ok_ = false;
   last_eval_ = {};
   last_goal_sample_ = {};
 }
@@ -352,14 +353,18 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   last_update_ = now;
   last_view_ = view;
 
-  // v5 D14: the evaluation record must be sealed and the next one in order.
+  // v5 D14: the evaluation record must be sealed and newer than the last one accepted.
+  // The hardware never writes a missed ordinal again, so a sealed record past a gap (a torn or
+  // unread record before it) is the new baseline, and the gap is counted.
   const EvalRecord& e = view.eval;
-  const bool eval_ok = e.digest == hc::evaluation_digest(e.ordinal, e.seq, e.ns, e.verdict) &&
-                       (!eval_baseline_ || e.ordinal == last_eval_.ordinal + 1);
+  const bool sealed = e.digest == hc::evaluation_digest(e.ordinal, e.seq, e.ns, e.verdict);
+  const bool eval_ok = sealed && (!eval_baseline_ || e.ordinal > last_eval_.ordinal);
   if (eval_ok) {
+    if (eval_baseline_ && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
     eval_baseline_ = true;
     last_eval_ = e;
   }
+  eval_ok_ = eval_ok;
 
   // The positions this update wants, or none for a repeat (R6) or no output at all.
   enum class Want : std::uint8_t { kNothing, kPositions, kRepeat };
@@ -498,6 +503,7 @@ void ControllerCore::fill_cycle(const HalView& view, rc::MonoTime now, const Out
   c.hal_eval_ordinal = last_eval_.ordinal;
   c.hal_eval_seq = last_eval_.seq;
   c.hal_eval_ns = last_eval_.ns;
+  c.hal_eval_gaps = eval_gaps_;
   c.hal_verdict = last_eval_.verdict;
   c.hal_applied_seq = view.applied_seq;
   c.hal_sampled_ns = view.sampled_at.ns;
@@ -521,6 +527,8 @@ mi::Status ControllerCore::status() const {
   s.output = output_;
   // The verdict of the last evaluation record accepted, never one whose seal failed (v5 D14).
   s.hal_verdict = last_eval_.verdict;
+  s.hal_eval_ok = eval_ok_;
+  s.hal_eval_gaps = eval_gaps_;
   s.hal_arm_state = last_view_.arm_state;
   s.hal_armed_request_id = last_view_.armed_request_id;
   s.hal_applied_seq = last_view_.applied_seq;

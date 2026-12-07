@@ -29,7 +29,7 @@ MAGIC = 0x50494D52
 HELLO, ARM, PERMIT, REVOKE, TRAJECTORY, STATUS = range(1, 7)
 ARM_PAYLOAD = struct.Struct("<QQQqQ")
 PERMIT_PAYLOAD = struct.Struct("<QQQq")
-STATUS_PAYLOAD = struct.Struct("<q3Q4Q6d6dQQq7QIIHHBBBB6BH")
+STATUS_PAYLOAD = struct.Struct("<q3Q4Q6d6dQQq8QIIHHBBBB6BBB")
 HOLDING = 2
 ARMED = 2
 FORWARDED = 1000
@@ -50,8 +50,8 @@ def _status(hello, seq, arm, progress):
     zeros = [0.0] * 6
     payload = STATUS_PAYLOAD.pack(
         now, *adopted, FORWARDED if arm else 0, request, progress, 0, *zeros, *zeros,
-        FORWARDED if arm else 0, 0, now - 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        HOLDING if arm else 0, 0, ARMED if arm else 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        FORWARDED if arm else 0, 0, now - 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        HOLDING if arm else 0, 0, ARMED if arm else 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     header = HEADER.pack(MAGIC, 1, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
     return header + payload
 

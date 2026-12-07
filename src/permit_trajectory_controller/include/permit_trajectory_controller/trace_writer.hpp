@@ -13,8 +13,8 @@
 //                output_state, trajectory_id, point_index, positions[6], measured_urad[6],
 //                permit_present, permit_manager, permit_session, permit_generation,
 //                permit_expires_ns, forwarded_request_id, hal_eval_ok, hal_eval_ordinal,
-//                hal_eval_seq, hal_eval_ns, hal_verdict, hal_applied_seq, hal_sampled_ns,
-//                hal_arm_state, torn}                                  one per update
+//                hal_eval_seq, hal_eval_ns, hal_eval_gaps, hal_verdict, hal_applied_seq,
+//                hal_sampled_ns, hal_arm_state, torn}                  one per update
 //   lifecycle   {event: activate|deactivate}
 //   link        {t_ns, event: up|down|refused, reason, old_epoch, new_epoch}   by the I/O thread
 //   admit       {trajectory_id, manager, session, generation, link_session, msg_seq}

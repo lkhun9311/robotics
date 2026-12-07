@@ -139,6 +139,7 @@ void cycle(Line& l, const tc::CycleRecord& c) {
   l.u64("hal_eval_ordinal", c.hal_eval_ordinal);
   l.u64("hal_eval_seq", c.hal_eval_seq);
   l.i64("hal_eval_ns", std::bit_cast<std::int64_t>(c.hal_eval_ns));
+  l.u64("hal_eval_gaps", c.hal_eval_gaps);
   l.u64("hal_verdict", c.hal_verdict);
   l.u64("hal_applied_seq", c.hal_applied_seq);
   l.i64("hal_sampled_ns", c.hal_sampled_ns);

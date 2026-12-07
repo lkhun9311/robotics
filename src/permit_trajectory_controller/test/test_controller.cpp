@@ -722,6 +722,7 @@ TEST(PermitTrajectoryController, StatusReachesManager) {
   EXPECT_GT(s.controller_ns, 0);
   EXPECT_EQ(s.torn_writes, 0U);
   EXPECT_EQ(s.link_drops, 0U);
+  EXPECT_EQ(s.hal_eval_gaps, 0U);
   // Never more often than every 5 ms of the controller's clock.
   for (std::size_t k = 1; k < got.size(); ++k) {
     EXPECT_GE(got[k].header.sent_ns - got[k - 1].header.sent_ns, 5'000'000U);
