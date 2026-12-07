@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+// The RT hand-off channels: SpscRing and LatestSlot, alone and under two threads.
+#include <gtest/gtest.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <thread>
+
+#include "trajectory_core/channels.hpp"
+
+namespace trajectory_core {
+namespace {
+
+TEST(SpscRing, FullRefusesPush) {
+  SpscRing<int, 4> ring;
+  for (int i = 0; i < 4; ++i) EXPECT_TRUE(ring.push(i));
+  EXPECT_FALSE(ring.push(99));
+  EXPECT_FALSE(ring.push(100));
+  EXPECT_EQ(ring.dropped(), 2U);
+  // The refused pushes overwrote nothing.
+  int v = -1;
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(ring.pop(v));
+    EXPECT_EQ(v, i);
+  }
+  EXPECT_FALSE(ring.pop(v));
+  EXPECT_EQ(ring.front(), nullptr);
+  EXPECT_TRUE(ring.push(5));
+  EXPECT_EQ(ring.dropped(), 2U);
+}
+
+TEST(SpscRing, OrderKept) {
+  SpscRing<int, 3> ring;
+  int next = 0;
+  int expect = 0;
+  // Interleave pushes and pops so the indices wrap many times.
+  for (int round = 0; round < 100; ++round) {
+    while (ring.push(next)) ++next;
+    for (int k = 0; k < 2; ++k) {
+      const int* front = ring.front();
+      ASSERT_NE(front, nullptr);
+      ASSERT_EQ(*front, expect++);
+      ring.pop();
+    }
+  }
+  int v = 0;
+  while (ring.pop(v)) ASSERT_EQ(v, expect++);
+  EXPECT_EQ(expect, next);
+  ring.pop();  // popping an empty ring does nothing
+  EXPECT_EQ(ring.front(), nullptr);
+}
+
+TEST(SpscRing, RxRecordsReadInPlace) {
+  auto ring = std::make_unique<SpscRing<RxRecord, kRxSlots>>();
+  RxRecord r{};
+  r.epoch = 3;
+  r.header.msg_seq = 9;
+  r.message = manager_ipc::Revoke{};
+  EXPECT_TRUE(ring->push(r));
+  const RxRecord* f = ring->front();
+  ASSERT_NE(f, nullptr);
+  EXPECT_EQ(f->epoch, 3U);
+  EXPECT_EQ(f->header.msg_seq, 9U);
+  EXPECT_TRUE(std::holds_alternative<manager_ipc::Revoke>(f->message));
+  ring->pop();
+  EXPECT_EQ(ring->front(), nullptr);
+}
+
+TEST(SpscRing, TwoThreadStress) {
+  constexpr std::uint64_t kCount = 500'000;
+  auto ring = std::make_unique<SpscRing<std::uint64_t, 16>>();
+  std::uint64_t refused = 0;
+  std::thread producer([&] {
+    for (std::uint64_t i = 1; i <= kCount; ++i) {
+      while (!ring->push(i)) ++refused;
+    }
+  });
+  std::uint64_t expect = 1;
+  bool in_order = true;
+  while (expect <= kCount) {
+    std::uint64_t v = 0;
+    if (!ring->pop(v)) continue;
+    if (v != expect) in_order = false;
+    ++expect;
+  }
+  producer.join();
+  EXPECT_TRUE(in_order);
+  EXPECT_EQ(ring->dropped(), refused);
+}
+
+struct Wide {
+  std::array<std::uint64_t, 40> words{};
+};
+
+TEST(LatestSlot, OverwritesCounted) {
+  LatestSlot<Wide> slot;
+  Wide out{};
+  EXPECT_FALSE(slot.read(out));
+  Wide w{};
+  w.words.fill(1);
+  slot.write(w);
+  EXPECT_EQ(slot.overwrites(), 0U);
+  w.words.fill(2);
+  slot.write(w);
+  w.words.fill(3);
+  slot.write(w);
+  EXPECT_EQ(slot.overwrites(), 2U);
+  ASSERT_TRUE(slot.read(out));
+  EXPECT_EQ(out.words[0], 3U);
+  EXPECT_EQ(out.words[39], 3U);
+  EXPECT_FALSE(slot.read(out));  // nothing new since
+  w.words.fill(4);
+  slot.write(w);
+  EXPECT_EQ(slot.overwrites(), 2U);  // the reader had taken the previous one
+  ASSERT_TRUE(slot.read(out));
+  EXPECT_EQ(out.words[17], 4U);
+}
+
+TEST(LatestSlot, CarriesStatus) {
+  LatestSlot<manager_ipc::Status> slot;
+  manager_ipc::Status s{};
+  s.controller_ns = -7;
+  s.output[5] = 0.25;
+  s.goal_reached = true;
+  s.hal_stop[2] = 3;
+  slot.write(s);
+  manager_ipc::Status out{};
+  ASSERT_TRUE(slot.read(out));
+  EXPECT_EQ(out, s);
+}
+
+TEST(LatestSlot, TwoThreadStress) {
+  // Every value is k in every word: a torn read would mix two values.
+  constexpr std::uint64_t kWrites = 300'000;
+  auto slot = std::make_unique<LatestSlot<Wide>>();
+  std::atomic<bool> done{false};
+  std::uint64_t reads = 0;
+  bool torn = false;
+  bool backwards = false;
+  std::thread reader([&] {
+    std::uint64_t last = 0;
+    Wide out{};
+    for (;;) {
+      const bool finished = done.load(std::memory_order_acquire);
+      if (slot->read(out)) {
+        ++reads;
+        for (const std::uint64_t x : out.words) torn = torn || x != out.words[0];
+        backwards = backwards || out.words[0] < last;
+        last = out.words[0];
+      } else if (finished) {
+        break;
+      }
+    }
+  });
+  Wide w{};
+  for (std::uint64_t k = 1; k <= kWrites; ++k) {
+    w.words.fill(k);
+    slot->write(w);
+  }
+  done.store(true, std::memory_order_release);
+  reader.join();
+  EXPECT_FALSE(torn);
+  EXPECT_FALSE(backwards);
+  // Every write was either read or overwritten; the reader drained the last one.
+  EXPECT_EQ(reads + slot->overwrites(), kWrites);
+}
+
+}  // namespace
+}  // namespace trajectory_core

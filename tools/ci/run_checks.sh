@@ -44,7 +44,7 @@ ASAN=(--build-base build/asan --install-base install/asan)
 # A run that finds fewer tests than this is red: tests went missing (discovery, a filter, a skipped
 # file), and green would only mean "nothing failed".
 # Raise these when adding tests.
-GTEST_FLOOR=547
+GTEST_FLOOR=597
 PYTEST_FLOOR=265
 INTEGRATION_FLOOR=11
 SIM_FLOOR=32
@@ -172,7 +172,7 @@ consumer=build/release/export_consumer
 rm -rf "$consumer"
 mkdir -p "$consumer"
 CONSUMED=(runtime_core canopen_codec drive_core socketcan_io vdrive_bank bus_fault_proxy hal_contract
-  direct_backend canopen_master canopen_backend manager_ipc)
+  direct_backend canopen_master canopen_backend manager_ipc trajectory_core)
 {
   echo 'cmake_minimum_required(VERSION 3.22)'
   echo 'project(export_consumer LANGUAGES CXX)'

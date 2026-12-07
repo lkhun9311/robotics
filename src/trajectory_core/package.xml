@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>trajectory_core</name>
+  <version>0.1.0</version>
+  <description>ROS-free rules of the permit trajectory controller: adoption identity, trajectory admission, spacing, permit relay, the sealed command transaction, the trace records and the real-time hand-off channels.</description>
+  <maintainer email="lkhun9311@users.noreply.github.com">lkhun9311</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>cmake</buildtool_depend>
+  <depend>runtime_core</depend>
+  <depend>hal_contract</depend>
+  <depend>manager_ipc</depend>
+  <test_depend>gtest</test_depend>
+  <test_depend>direct_backend</test_depend>
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>
