@@ -15,6 +15,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -699,4 +700,70 @@ TEST(Worker, ForwardDispatchOnly) {
   EXPECT_GE(approved, 90U) << "dispatches " << dispatches;
   EXPECT_LT(dispatches, cb::kEventQueueCapacity);
   EXPECT_EQ(s.events_forwarded - forwarded_before, dispatches);
+}
+
+// A shutdown that timed out has waited its time.
+// A later shutdown() and the destructor check whether the thread has exited and do not wait again;
+// a thread that ended in the meantime is joined.
+TEST(Worker, SecondShutdownAfterTimeoutDoesNotWaitAgain) {
+  using std::chrono::milliseconds;
+  using std::chrono::steady_clock;
+  FakeBus bus(system_now);
+  // Set when the transport is destroyed, which happens when the worker's last state owner ends.
+  struct Token {
+    explicit Token(std::promise<void>* p) : done(p) {}
+    Token(const Token&) = delete;
+    Token& operator=(const Token&) = delete;
+    ~Token() { done->set_value(); }
+    std::promise<void>* done;
+  };
+  std::promise<void> released;
+  std::future<void> transport_gone = released.get_future();
+  std::unique_ptr<cb::Worker> w;
+  {
+    socketcan_io::SysOps ops = bus.ops();
+    auto token = std::make_shared<Token>(&released);
+    ops.now = [inner = ops.now, token] { return inner(); };
+    w = std::make_unique<cb::Worker>(
+        config(), std::make_unique<cb::SocketTransport>(socketcan_io::CanSocket(-1, ops)),
+        cb::WorkerOptions{cb::kRxBudget, false});
+  }
+  std::string error;
+  ASSERT_TRUE(w->start(&error)) << error;
+  // The worker thread stalls inside a bus write and never sees the shutdown.
+  bus.close_gate(is_sdo_request);
+  w->configure(hc::OpTicket{1, system_now() + hc::kConfigureTimeout}, system_now());
+  ASSERT_TRUE(bus.wait_blocked(milliseconds(1000))) << "INCONCLUSIVE: configure sent no probe";
+  auto t0 = steady_clock::now();
+  EXPECT_FALSE(w->shutdown(rc::milliseconds(100)));
+  ASSERT_GE(steady_clock::now() - t0, milliseconds(100)) << "INCONCLUSIVE: the first one waited";
+  t0 = steady_clock::now();
+  EXPECT_FALSE(w->shutdown(rc::milliseconds(1000)));
+  EXPECT_LT(steady_clock::now() - t0, milliseconds(100)) << "the second shutdown waited again";
+  EXPECT_TRUE(w->running());
+  t0 = steady_clock::now();
+  w.reset();
+  EXPECT_LT(steady_clock::now() - t0, milliseconds(100)) << "the destructor waited again";
+  // The detached thread still owns the transport; let go, it ends and releases it.
+  EXPECT_EQ(transport_gone.wait_for(milliseconds(0)), std::future_status::timeout);
+  bus.open_gate();
+  ASSERT_EQ(transport_gone.wait_for(milliseconds(2000)), std::future_status::ready)
+      << "the detached worker did not end";
+}
+
+// After a timed-out shutdown, a thread that has since exited is joined without a wait.
+TEST(Worker, ShutdownAfterTimeoutJoinsAnExitedThread) {
+  FakeBus bus(system_now);
+  cb::Worker w(config(), bus.transport(), cb::WorkerOptions{cb::kRxBudget, false});
+  std::string error;
+  ASSERT_TRUE(w.start(&error)) << error;
+  bus.close_gate(is_sdo_request);
+  w.configure(hc::OpTicket{1, system_now() + hc::kConfigureTimeout}, system_now());
+  ASSERT_TRUE(bus.wait_blocked(std::chrono::milliseconds(1000)))
+      << "INCONCLUSIVE: configure sent no probe";
+  EXPECT_FALSE(w.shutdown(rc::milliseconds(50)));
+  bus.open_gate();
+  ASSERT_TRUE(w.await([&] { return !w.running(); }, rc::milliseconds(2000)));
+  EXPECT_TRUE(w.shutdown(rc::Duration{}));
+  EXPECT_TRUE(w.shutdown(rc::Duration{})) << "joined before";
 }

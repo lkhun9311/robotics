@@ -199,7 +199,8 @@ class Worker final : public hal_contract::Backend {
          WorkerOptions options = {});
   Worker(const Worker&) = delete;
   Worker& operator=(const Worker&) = delete;
-  // shutdown(1 s); if the thread still runs, it is detached and keeps the state alive.
+  // shutdown(1 s), which does not wait after a shutdown that timed out; if the thread still runs,
+  // it is detached and keeps the state alive.
   ~Worker() override;
 
   // ---- thread lifecycle (control thread) ----
@@ -208,6 +209,8 @@ class Worker final : public hal_contract::Backend {
   bool start(std::string* error);
   // Posts the shutdown, wakes the worker and joins within `timeout`.
   // True once the thread has ended (or none was started); false while it still runs (retryable).
+  // After one call timed out, later calls do not wait: they join a thread that has exited since,
+  // and return false at once while it still runs.
   bool shutdown(runtime_core::Duration timeout);
   bool running() const;
   // Logic-time test seam: one wake at `now` on the calling thread.
