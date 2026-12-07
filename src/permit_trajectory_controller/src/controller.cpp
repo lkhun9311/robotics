@@ -387,11 +387,13 @@ void PermitTrajectoryController::read_view() {
   v.eval.verdict = u8(kStVerdict, v.eval.verdict);
   v.arm_state = u8(kStArmState, v.arm_state);
   v.armed_request_id = wide(kStArmedRequestId, v.armed_request_id);
-  v.applied_seq = wide(kStAppliedSeq, v.applied_seq);
   v.faults = u32(kStFaults, v.faults);
-  // A sample time is taken only with every position of that sample: a kept position under a newer
-  // time would count as a fresh goal sample (D12).
+  // The positions, hal/sampled_at and hal/applied_seq are one feedback sample (D12 goal samples).
+  // Its time and applied seq are taken only with every position of it.
+  // Otherwise a kept position would count as a fresh sample, or as one taken after the terminal was
+  // applied.
   if (positions_read) {
+    v.applied_seq = wide(kStAppliedSeq, v.applied_seq);
     v.sampled_at = rc::MonoTime{std::bit_cast<std::int64_t>(
         wide(kStSampledAt, std::bit_cast<std::uint64_t>(v.sampled_at.ns)))};
   }

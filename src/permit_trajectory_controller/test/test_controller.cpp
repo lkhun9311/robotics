@@ -729,16 +729,16 @@ TEST(PermitTrajectoryController, TraceWriteFailuresReachStatus) {
 
 // A position that cannot be read keeps its old value, which is no fresh goal sample, however new
 // hal/sampled_at is.
-TEST(PermitTrajectoryController, StalePositionIsNoGoalSample) {
-  ClockScope clock;
-  Rig rig;
-  rig.start();
-  Manager m(rig.ipc());
+namespace {
+
+// Adopts, holds and runs a short move of joint 0 until final_hold; returns its points.
+// The HAL reports no applied seq yet.
+std::vector<mi::Point> run_to_final_hold(Rig& rig, Manager& m) {
   rig.adopt(m);
   rig.h.set_state("hal/arm_state", kArmed);
   rig.h.set_state64("hal/armed_request_id", rig.h.cmd64("arm", "request_id"));
   rig.update();
-  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kHolding) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kHolding) << "INCONCLUSIVE";
   auto t = std::make_unique<mi::Trajectory>();
   const std::vector<mi::Point> points = plan_move(kStart, 0, 0.02, 0.4, 2.0);
   t->id = kG1;
@@ -752,6 +752,18 @@ TEST(PermitTrajectoryController, StalePositionIsNoGoalSample) {
   m.trajectory(*t);
   rig.wait_received(4);
   for (std::size_t k = 0; k < points.size() + 2; ++k) rig.update();
+  EXPECT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  return points;
+}
+
+}  // namespace
+
+TEST(PermitTrajectoryController, StalePositionIsNoGoalSample) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  const std::vector<mi::Point> points = run_to_final_hold(rig, m);
   ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
   // The terminal transaction applied, the arm at the goal, one fresh sample.
   rig.h.set_state64("hal/applied_seq", rig.h.cmd64("setpoint", "seq"));
@@ -766,6 +778,38 @@ TEST(PermitTrajectoryController, StalePositionIsNoGoalSample) {
     EXPECT_FALSE(update_and_status(rig, m).goal_reached)
         << "goal reached on a position not read for " << k + 1 << " samples";
   }
+}
+
+// A position read fails on the very update whose feedback first reports the terminal applied.
+// The kept position is from before the terminal was applied, so that update counts no goal sample:
+// the goal needs goal_samples (5) fresh samples after it.
+TEST(PermitTrajectoryController, KeptPositionBeforeTerminalIsNoGoalSample) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  const std::vector<mi::Point> points = run_to_final_hold(rig, m);
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kFinalHold) << "INCONCLUSIVE";
+  // At the goal, sampled, but the terminal not yet applied: no sample counted.
+  rig.h.set_state64("hal/applied_seq", 0);
+  rig.h.set_measured(points.back());
+  std::uint64_t sampled = 1'000;
+  rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+  ASSERT_FALSE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE";
+  {
+    // The next feedback reports the terminal applied, and wrist_1's position cannot be read.
+    BusyHandle busy(rig.h.state.at("wrist_1_joint/position"));
+    rig.h.set_state64("hal/applied_seq", rig.h.cmd64("setpoint", "seq"));
+    rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+    ASSERT_FALSE(update_and_status(rig, m).goal_reached);
+  }
+  for (int k = 1; k <= 4; ++k) {
+    rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+    EXPECT_FALSE(update_and_status(rig, m).goal_reached)
+        << "goal reached after " << k << " samples taken after the terminal was applied";
+  }
+  rig.h.set_state64("hal/sampled_at_ns", ++sampled);
+  EXPECT_TRUE(update_and_status(rig, m).goal_reached) << "INCONCLUSIVE: the fifth sample";
 }
 
 TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {
