@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# The B path: the arm (arm_hw.urdf.xacro) under permit_trajectory_controller, one update every 10 ms.
+# ipc_path and trace_path are given by whoever starts the run (the paths are per run).
+# position_min and position_max are the URDF's position command min/max, joint by joint
+# (tools/oracle/tests/test_bpath_controller_config.py checks them).
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+permit_trajectory_controller:
+  ros__parameters:
+    type: permit_trajectory_controller/PermitTrajectoryController
+    update_rate: 100
+    joints: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
+    v_max: 1.0
+    a_max: 10.0
+    continuity_tol: 0.001
+    goal_tol: 0.01
+    position_min: [-6.28319, -6.28319, -6.28319, -6.28319, -6.28319, -6.28319]
+    position_max: [6.28319, 6.28319, 6.28319, 6.28319, 6.28319, 6.28319]

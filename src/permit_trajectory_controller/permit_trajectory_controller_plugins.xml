@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<library path="permit_trajectory_controller">
+  <class name="permit_trajectory_controller/PermitTrajectoryController"
+         type="permit_trajectory_controller::PermitTrajectoryController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Relays the manager's arm, permit and admitted trajectories from one IPC link to the arm hardware as one sealed command transaction per update.</description>
+  </class>
+</library>

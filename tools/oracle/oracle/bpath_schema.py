@@ -2,8 +2,9 @@
 """The B-path evidence schema: one JSON-lines stream per process, each record an object whose
 "kind" names its record kind and whose other members are exactly that kind's fields.
 
-Streams are registered in STREAMS by name. This module defines `hal` (the arm_hw HAL trace);
-`controller` and `manager` are added beside it by the tasks that produce them.
+Streams are registered in STREAMS by name. This module defines `hal` (the arm_hw HAL trace) and
+`controller` (the permit_trajectory_controller trace); `manager` is added beside them by the task
+that produces it.
 
 load_stream(path, name) checks the shape only: the first and last record kinds, the exact field
 set and type of every record, the kinds a record needs before it, and the stream's own
@@ -26,6 +27,10 @@ UINT64 = "uint64"
 UINT8 = "uint8"
 BOOL = "bool"
 STR = "str"
+# A JSON float; null stands for a non-finite value (JSON has no NaN or infinity).
+FLOAT64 = "float64"
+FLOAT64_6 = ("array", FLOAT64, 6)
+INT64_6 = ("array", INT64, 6)
 
 _RANGES = {
     INT64: (-(1 << 63), (1 << 63) - 1),
@@ -34,7 +39,15 @@ _RANGES = {
 }
 
 
-def _type_ok(value, kind: str) -> bool:
+def _type_ok(value, kind) -> bool:
+    if isinstance(kind, frozenset):  # one of these names
+        return isinstance(value, str) and value in kind
+    if isinstance(kind, tuple):  # ("array", element type, length)
+        _, element, length = kind
+        return (isinstance(value, list) and len(value) == length
+                and all(_type_ok(v, element) for v in value))
+    if kind == FLOAT64:
+        return value is None or type(value) is float
     if kind == BOOL:
         return type(value) is bool
     if kind == STR:
@@ -47,7 +60,7 @@ def _type_ok(value, kind: str) -> bool:
 
 @dataclass(frozen=True)
 class Stream:
-    first: str
+    first: str | None  # None: any record kind may come first
     last: str
     kinds: dict  # record kind -> {field: type}
     # record kind -> the kind that must appear somewhere before it
@@ -76,6 +89,26 @@ def _hal_check(records: list) -> str:
     return ""
 
 
+def _controller_check(records: list) -> str:
+    # One cycle per update, ordinals 1, 2, ... in order; a full trace ring may drop some (counted).
+    ordinals = [r["ordinal"] for r in records if r["kind"] == "cycle"]
+    if records[-1]["trace_overflow"] == 0:
+        if ordinals != list(range(1, len(ordinals) + 1)):
+            at = next(k for k, o in enumerate(ordinals) if o != k + 1)
+            return (f"cycle ordinals are not 1..{len(ordinals)}: cycle {at + 1} has ordinal "
+                    f"{ordinals[at]} with no record dropped")
+    elif any(b <= a for a, b in zip(ordinals, ordinals[1:])):
+        return "cycle ordinals do not increase"
+    return ""
+
+
+OUTPUT_STATES = frozenset({"idle", "following", "holding", "executing", "final_hold",
+                           "end_limit_exceeded"})
+REJECT_REASONS = frozenset({"replay", "identity_mismatch", "not_adopted",
+                            "accept_deadline_passed", "wrong_period", "empty", "non_finite",
+                            "position_limit", "discontinuity", "velocity_limit",
+                            "acceleration_limit", "end_limit_too_soon", "busy"})
+
 STREAMS: dict[str, Stream] = {
     # arm_hw/hal_trace.hpp: what the hardware evaluated and what the device side dispatched.
     # Eval ordinals restart at 1 after each activate.
@@ -94,6 +127,40 @@ STREAMS: dict[str, Stream] = {
         },
         after={"eval": "activate"},
         check=_hal_check,
+    ),
+    # permit_trajectory_controller/trace_writer.hpp: every update, the manager link, admissions
+    # and rejections, the frozen hold; written by the controller's I/O thread.
+    "controller": Stream(
+        first=None,
+        last="exit",
+        kinds={
+            "cycle": {
+                "t_ns": INT64, "ordinal": UINT64, "epoch": UINT64, "written": BOOL,
+                "suppressed": BOOL, "seq": UINT64, "manager": UINT64, "session": UINT64,
+                "generation": UINT64, "output_state": OUTPUT_STATES, "trajectory_id": UINT64,
+                "point_index": UINT64, "positions": FLOAT64_6, "measured_urad": INT64_6,
+                "permit_present": UINT8, "permit_manager": UINT64, "permit_session": UINT64,
+                "permit_generation": UINT64, "permit_expires_ns": INT64,
+                "forwarded_request_id": UINT64, "hal_eval_ok": BOOL,
+                "hal_eval_ordinal": UINT64, "hal_eval_seq": UINT64, "hal_eval_ns": INT64,
+                "hal_verdict": UINT8, "hal_applied_seq": UINT64, "hal_sampled_ns": INT64,
+                "hal_arm_state": UINT8, "torn": BOOL,
+            },
+            "lifecycle": {"event": frozenset({"activate", "deactivate"})},
+            "link": {"t_ns": INT64, "event": frozenset({"up", "down", "refused"}),
+                     "reason": STR, "old_epoch": UINT64, "new_epoch": UINT64},
+            "admit": {"trajectory_id": UINT64, "manager": UINT64, "session": UINT64,
+                      "generation": UINT64, "link_session": UINT64, "msg_seq": UINT64},
+            "reject": {"reason": REJECT_REASONS, "trajectory_id": UINT64, "manager": UINT64,
+                       "session": UINT64, "generation": UINT64, "link_session": UINT64,
+                       "msg_seq": UINT64},
+            "hold_freeze": {"generation": UINT64, "measured_urad": INT64_6,
+                            "hal_sampled_ns": INT64},
+            "exit": {"t_ns": INT64, "trace_overflow": UINT64},
+        },
+        # The first update of an activation comes after its activate record.
+        after={"cycle": "lifecycle"},
+        check=_controller_check,
     ),
 }
 
@@ -147,10 +214,10 @@ def load_stream(path, name: str) -> StreamResult:
         if reason:
             return StreamResult("invalid", records, f"line {number}: {reason}")
         kind = record["kind"]
-        if not records and kind != stream.first:
+        if not records and stream.first is not None and kind != stream.first:
             return StreamResult("invalid", records,
                                 f"line {number}: the first record must be {stream.first}")
-        if records and kind == stream.first:
+        if records and stream.first is not None and kind == stream.first:
             return StreamResult("invalid", records, f"line {number}: a second {stream.first}")
         if records and records[-1]["kind"] == stream.last:
             return StreamResult("invalid", records,

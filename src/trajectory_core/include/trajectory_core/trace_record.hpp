@@ -66,6 +66,9 @@ struct CycleRecord {
   bool hal_eval_ok{false};
   std::uint8_t hal_verdict{0};
   std::uint8_t hal_arm_state{0};
+  // A command interface write of this update failed (v5 D16).
+  // The core leaves it false; the ROS shell, which writes the interfaces, sets it.
+  bool torn{false};
 };
 
 enum class LinkEvent : std::uint8_t { kUp, kDown, kRefused };

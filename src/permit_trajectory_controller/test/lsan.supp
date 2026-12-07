@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# LeakSanitizer suppressions for permit_trajectory_controller_unload_tests only.
+# rcl_node_init caches type support libraries in rosidl_typesupport_cpp; when the node is created
+# by a controller loaded through class_loader, 4 allocations (279 bytes) of that cache are reported
+# at process exit.
+# Measured 2026-12-07: the same 279 bytes with no stall, no detach and no unload, and none in a bare
+# program that creates the same node without class_loader.
+# Only that library's allocations are suppressed; any other leak and every ASan error still fail.
+leak:librosidl_typesupport_cpp.so

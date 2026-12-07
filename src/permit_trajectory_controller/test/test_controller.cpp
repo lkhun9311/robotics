@@ -1,0 +1,789 @@
+// SPDX-License-Identifier: Apache-2.0
+// The controller over loaned handles built from the arm's URDF, with a real manager link on a
+// temporary socket, one fake clock, and (for the seal) a real hal_contract::Hal over the
+// in-process DirectBackend reading the same handles the hardware would.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <typeinfo>
+#include <utility>
+#include <vector>
+
+#include "direct_backend/direct_backend.hpp"
+#include "hal_contract/hal.hpp"
+#include "hal_contract/transaction.hpp"
+#include "hardware_interface/component_parser.hpp"
+#include "hardware_interface/handle.hpp"
+#include "hardware_interface/loaned_command_interface.hpp"
+#include "hardware_interface/loaned_state_interface.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
+#include "permit_trajectory_controller/controller.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "test_support.hpp"
+
+namespace {
+
+using namespace ptc_test;  // NOLINT(google-build-using-namespace)
+namespace ptc = permit_trajectory_controller;
+namespace hi = hardware_interface;
+namespace tc = trajectory_core;
+using CallbackReturn = controller_interface::CallbackReturn;
+using LState = lifecycle_msgs::msg::State;
+
+const hc::AuthorityId kG1 = authority(100, 1, 1);
+const hc::Joints kStart{0.1, -0.2, 0.3, -0.4, 0.5, -0.6};
+constexpr std::uint8_t kArmed = static_cast<std::uint8_t>(hc::ArmState::kArmed);
+
+std::vector<rclcpp::Parameter> default_parameters(const TempDir& dir) {
+  return {
+      rclcpp::Parameter("joints", std::vector<std::string>(kJointNames.begin(), kJointNames.end())),
+      rclcpp::Parameter("ipc_path", dir.file("ipc.sock")),
+      rclcpp::Parameter("trace_path", dir.file("controller.jsonl")),
+      rclcpp::Parameter("v_max", 1.0),
+      rclcpp::Parameter("a_max", 10.0),
+      rclcpp::Parameter("continuity_tol", 1e-3),
+      rclcpp::Parameter("goal_tol", 0.01),
+      rclcpp::Parameter("position_min", std::vector<double>(6, -kPositionLimit)),
+      rclcpp::Parameter("position_max", std::vector<double>(6, kPositionLimit))};
+}
+
+// The controller test clock, restored at scope exit.
+struct ClockScope {
+  ClockScope() {
+    g_now.store(5'000'000'000);
+    ptc::testing::set_clock(&fake_now);
+  }
+  ~ClockScope() {
+    ptc::testing::set_clock(nullptr);
+    ptc::testing::fail_next_set("");
+  }
+  ClockScope(const ClockScope&) = delete;
+  ClockScope& operator=(const ClockScope&) = delete;
+};
+
+// The arm's interfaces (test/arm_direct.urdf) as handles a test reads and writes directly.
+class Handles {
+ public:
+  Handles() {
+    const hi::HardwareInfo info = hi::parse_control_resources_from_urdf(urdf("")).at(0);
+    const auto add = [&](const std::string& prefix, const std::vector<hi::InterfaceInfo>& cmd,
+                         const std::vector<hi::InterfaceInfo>& state) {
+      for (const hi::InterfaceInfo& i : cmd) {
+        auto h = std::make_shared<hi::CommandInterface>(hi::InterfaceDescription(prefix, i));
+        command[h->get_name()] = h;
+      }
+      for (const hi::InterfaceInfo& i : state) {
+        auto h = std::make_shared<hi::StateInterface>(hi::InterfaceDescription(prefix, i));
+        this->state[h->get_name()] = h;
+      }
+    };
+    for (const hi::ComponentInfo& j : info.joints) {
+      add(j.name, j.command_interfaces, j.state_interfaces);
+    }
+    for (const hi::ComponentInfo& g : info.gpios) {
+      add(g.name, g.command_interfaces, g.state_interfaces);
+    }
+    set_measured(kStart);
+  }
+
+  template <class T>
+  T cmd(const std::string& name) const {
+    return command.at(name)->get_optional<T>().value();
+  }
+  std::uint64_t cmd64(const std::string& gpio, const std::string& field) const {
+    return (static_cast<std::uint64_t>(cmd<std::uint32_t>(gpio + "/" + field + "_hi")) << 32U) |
+           cmd<std::uint32_t>(gpio + "/" + field + "_lo");
+  }
+  hc::AuthorityId cmd_id(const std::string& gpio) const {
+    return authority(cmd64(gpio, "manager"), cmd64(gpio, "session"), cmd64(gpio, "generation"));
+  }
+  // The command transaction the handles hold, as the hardware reads it.
+  hc::CommandTransaction transaction() const {
+    hc::CommandTransaction t{};
+    t.arm.id = cmd_id("arm");
+    t.arm.hold_until_ns = cmd64("arm", "hold_until_ns");
+    t.arm.request_id = cmd64("arm", "request_id");
+    t.permit.id = cmd_id("permit");
+    t.permit.expires_ns = cmd64("permit", "expires_ns");
+    t.permit.present = cmd<std::uint8_t>("permit/present");
+    t.setpoint.id = cmd_id("setpoint");
+    t.setpoint.snapshot.generation = t.setpoint.id.generation;
+    t.setpoint.snapshot.source_seq = cmd64("setpoint", "seq");
+    for (std::size_t j = 0; j < 6; ++j) {
+      t.setpoint.snapshot.position[j] = cmd<double>(std::string(kJointNames[j]) + "/position");
+    }
+    return t;
+  }
+  std::uint32_t digest() const { return cmd<std::uint32_t>("seal/digest"); }
+
+  template <class T>
+  void set_state(const std::string& name, T value) {
+    ASSERT_TRUE(state.at(name)->set_value(value)) << name;
+  }
+  void set_state64(const std::string& name, std::uint64_t value) {
+    set_state(name + "_lo", static_cast<std::uint32_t>(value & 0xFFFF'FFFFULL));
+    set_state(name + "_hi", static_cast<std::uint32_t>(value >> 32U));
+  }
+  void set_measured(const hc::Joints& q) {
+    for (std::size_t j = 0; j < 6; ++j) {
+      set_state(std::string(kJointNames[j]) + "/position", q[j]);
+      set_state(std::string(kJointNames[j]) + "/velocity", 0.0);
+    }
+  }
+  // The HAL's evaluation record, eval_digest last.
+  void set_eval(std::uint64_t ordinal, std::uint64_t seq, std::uint64_t ns, std::uint8_t verdict) {
+    set_state64("hal/eval_ordinal", ordinal);
+    set_state64("hal/evaluated_seq", seq);
+    set_state64("hal/evaluated_ns", ns);
+    set_state("hal/verdict", verdict);
+    set_state("hal/eval_digest", hc::evaluation_digest(ordinal, seq, ns, verdict));
+  }
+
+  std::map<std::string, hi::CommandInterface::SharedPtr> command;
+  std::map<std::string, hi::StateInterface::SharedPtr> state;
+};
+
+class Rig {
+ public:
+  explicit Rig(const std::function<void(std::vector<rclcpp::Parameter>&)>& edit = {},
+               unsigned int update_rate = 100)
+      : controller_(std::make_shared<ptc::PermitTrajectoryController>()) {
+    std::vector<rclcpp::Parameter> p = default_parameters(dir_);
+    if (edit) edit(p);
+    controller_interface::ControllerInterfaceParams params;
+    params.controller_name = "ptc" + std::to_string(counter_++);
+    params.update_rate = update_rate;
+    params.controller_manager_update_rate = update_rate;
+    params.node_options = rclcpp::NodeOptions().parameter_overrides(p);
+    if (controller_->init(params) != controller_interface::return_type::OK) {
+      throw std::runtime_error("controller init failed");
+    }
+  }
+  ~Rig() {
+    if (controller_->get_lifecycle_state().id() == LState::PRIMARY_STATE_ACTIVE) deactivate();
+    if (controller_->get_lifecycle_state().id() == LState::PRIMARY_STATE_INACTIVE) {
+      std::ignore = controller_->get_node()->cleanup();
+    }
+  }
+  Rig(const Rig&) = delete;
+  Rig& operator=(const Rig&) = delete;
+
+  ptc::PermitTrajectoryController& c() { return *controller_; }
+  std::string ipc() const { return dir_.file("ipc.sock"); }
+  std::string trace_path() const { return dir_.file("controller.jsonl"); }
+
+  bool configure() { return controller_->configure().id() == LState::PRIMARY_STATE_INACTIVE; }
+  // Claims the configured interfaces from the handles, in the order the controller asks.
+  void claim() {
+    std::vector<hi::LoanedCommandInterface> cmd;
+    std::vector<hi::LoanedStateInterface> st;
+    for (const std::string& n : controller_->command_interface_configuration().names) {
+      cmd.emplace_back(h.command.at(n), nullptr);
+    }
+    for (const std::string& n : controller_->state_interface_configuration().names) {
+      st.emplace_back(h.state.at(n), nullptr);
+    }
+    controller_->assign_interfaces(std::move(cmd), std::move(st));
+  }
+  bool activate() {
+    return controller_->get_node()->activate().id() == LState::PRIMARY_STATE_ACTIVE;
+  }
+  void deactivate() {
+    std::ignore = controller_->get_node()->deactivate();
+    controller_->release_interfaces();
+  }
+  void start() {
+    ASSERT_TRUE(configure()) << controller_->last_error();
+    claim();
+    ASSERT_TRUE(activate()) << controller_->last_error();
+  }
+  // Cleans up (the I/O thread writes exit and ends) and returns the trace lines.
+  std::vector<std::string> finish() {
+    if (controller_->get_lifecycle_state().id() == LState::PRIMARY_STATE_ACTIVE) deactivate();
+    EXPECT_EQ(controller_->get_node()->cleanup().id(), LState::PRIMARY_STATE_UNCONFIGURED);
+    return read_lines(trace_path());
+  }
+
+  // One update `step` after the previous one.
+  void update(rc::Duration step = kT) {
+    advance(step);
+    ASSERT_EQ(controller_->update(rclcpp::Time(0, 0, RCL_STEADY_TIME), rclcpp::Duration(0, 0)),
+              controller_interface::return_type::OK);
+  }
+  // Waits until the I/O thread has queued `n` datagrams in all.
+  void wait_received(std::uint64_t n) {
+    ASSERT_TRUE(eventually([&] { return controller_->received() >= n; }))
+        << "the I/O thread queued " << controller_->received() << " of " << n;
+  }
+  // Hello, Arm kG1 (request 1) and a permit for 48 ms, then one update: following, present 1.
+  void adopt(Manager& m, std::uint64_t base = 0) {
+    m.hello();
+    m.arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
+    m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+    wait_received(base + 3);
+    update();
+    ASSERT_EQ(h.cmd<std::uint8_t>("permit/present"), 1) << "INCONCLUSIVE: no permit relayed";
+  }
+
+  Handles h;
+
+ private:
+  inline static int counter_ = 0;
+  TempDir dir_;
+  std::shared_ptr<ptc::PermitTrajectoryController> controller_;
+};
+
+// A test hook that holds the I/O thread at the top of its loop until released.
+std::atomic<bool> g_hold{false};
+std::atomic<int> g_held{0};
+void hold_hook() {
+  while (g_hold.load()) {
+    g_held.store(1);
+    std::this_thread::sleep_for(Ms(1));
+  }
+}
+struct HookScope {
+  HookScope() {
+    g_held.store(0);
+    g_hold.store(true);
+    ptc::testing::set_io_hook(&hold_hook);
+  }
+  ~HookScope() { release(); }
+  HookScope(const HookScope&) = delete;
+  HookScope& operator=(const HookScope&) = delete;
+  void release() {
+    g_hold.store(false);
+    ptc::testing::set_io_hook(nullptr);
+  }
+};
+
+}  // namespace
+
+TEST(PermitTrajectoryController, ClaimsExactlyTheArmInterfaces) {
+  ClockScope clock;
+  Rig rig;
+  ASSERT_TRUE(rig.configure()) << rig.c().last_error();
+  const auto cmd = rig.c().command_interface_configuration();
+  const auto st = rig.c().state_interface_configuration();
+  EXPECT_EQ(cmd.type, controller_interface::interface_configuration_type::INDIVIDUAL);
+  EXPECT_EQ(st.type, controller_interface::interface_configuration_type::INDIVIDUAL);
+  std::vector<std::string> expected;
+  for (const char* j : kJointNames) expected.push_back(std::string(j) + "/position");
+  for (const char* f : {"manager", "session", "generation", "hold_until_ns", "request_id"}) {
+    expected.push_back(std::string("arm/") + f + "_lo");
+    expected.push_back(std::string("arm/") + f + "_hi");
+  }
+  for (const char* f : {"manager", "session", "generation", "expires_ns"}) {
+    expected.push_back(std::string("permit/") + f + "_lo");
+    expected.push_back(std::string("permit/") + f + "_hi");
+  }
+  expected.emplace_back("permit/present");
+  for (const char* f : {"manager", "session", "generation", "seq"}) {
+    expected.push_back(std::string("setpoint/") + f + "_lo");
+    expected.push_back(std::string("setpoint/") + f + "_hi");
+  }
+  expected.emplace_back("seal/digest");
+  EXPECT_EQ(cmd.names, expected);
+  // Exactly the URDF's command interfaces: nothing more is claimed, and nothing is left out.
+  std::set<std::string> all;
+  for (const auto& [name, handle] : rig.h.command) all.insert(name);
+  EXPECT_EQ(std::set<std::string>(cmd.names.begin(), cmd.names.end()), all);
+  EXPECT_EQ(cmd.names.back(), "seal/digest") << "the seal must be written last";
+  // Reads: every joint position and velocity and every hal/* state, nothing else.
+  std::set<std::string> states;
+  for (const auto& [name, handle] : rig.h.state) states.insert(name);
+  EXPECT_EQ(std::set<std::string>(st.names.begin(), st.names.end()), states);
+  EXPECT_EQ(st.names.size(), states.size());
+}
+
+TEST(PermitTrajectoryController, RefusesWrongUpdateRate) {
+  ClockScope clock;
+  for (const unsigned int rate : {50U, 500U}) {
+    Rig rig({}, rate);
+    EXPECT_FALSE(rig.configure()) << rate;
+    EXPECT_NE(rig.c().last_error().find("update_rate"), std::string::npos) << rig.c().last_error();
+  }
+  Rig ok({}, 100);
+  EXPECT_TRUE(ok.configure()) << ok.c().last_error();
+}
+
+TEST(PermitTrajectoryController, RefusesMissingPositionBounds) {
+  ClockScope clock;
+  const auto without = [](const std::string& name) {
+    return [name](std::vector<rclcpp::Parameter>& p) {
+      std::erase_if(p, [&](const rclcpp::Parameter& x) { return x.get_name() == name; });
+    };
+  };
+  for (const char* name : {"position_min", "position_max"}) {
+    Rig rig(without(name));
+    EXPECT_FALSE(rig.configure()) << name;
+    EXPECT_NE(rig.c().last_error().find("position_min and position_max"), std::string::npos)
+        << rig.c().last_error();
+  }
+  const auto replace = [](const std::string& name, rclcpp::ParameterValue v) {
+    return [name, v](std::vector<rclcpp::Parameter>& p) {
+      for (rclcpp::Parameter& x : p) {
+        if (x.get_name() == name) x = rclcpp::Parameter(name, v);
+      }
+    };
+  };
+  // Five values, a minimum not below its maximum, a non-finite bound.
+  std::vector<double> crossed(6, -kPositionLimit);
+  crossed[3] = kPositionLimit;
+  std::vector<double> nan(6, kPositionLimit);
+  nan[1] = std::nan("");
+  for (const auto& edit :
+       {replace("position_min", rclcpp::ParameterValue(std::vector<double>(5, -1.0))),
+        replace("position_min", rclcpp::ParameterValue(crossed)),
+        replace("position_max", rclcpp::ParameterValue(nan))}) {
+    Rig rig(edit);
+    EXPECT_FALSE(rig.configure());
+    EXPECT_FALSE(rig.c().last_error().empty());
+  }
+  // The other required parameters too.
+  for (const char* name : {"joints", "ipc_path", "trace_path", "v_max", "goal_tol"}) {
+    Rig rig(without(name));
+    EXPECT_FALSE(rig.configure()) << name;
+  }
+}
+
+TEST(PermitTrajectoryController, OpensNoRosInput) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  std::vector<std::string> subscriptions;
+  std::vector<std::string> waitables;
+  std::size_t timers = 0;
+  std::vector<std::string> services;
+  rig.c().get_node()->get_node_base_interface()->for_each_callback_group(
+      [&](const rclcpp::CallbackGroup::SharedPtr& group) {
+        group->collect_all_ptrs(
+            [&](const rclcpp::SubscriptionBase::SharedPtr& s) {
+              subscriptions.emplace_back(s->get_topic_name());
+            },
+            [&](const rclcpp::ServiceBase::SharedPtr& s) {
+              services.emplace_back(s->get_service_name());
+            },
+            [&](const rclcpp::ClientBase::SharedPtr&) {},
+            [&](const rclcpp::TimerBase::SharedPtr&) { ++timers; },
+            [&](const rclcpp::Waitable::SharedPtr& w) {
+              // A publisher's QoS event handler is no input.
+              if (dynamic_cast<rclcpp::EventHandlerBase*>(w.get()) == nullptr) {
+                waitables.emplace_back(typeid(*w).name());
+              }
+            });
+      });
+  // rclcpp's TimeSource watches /parameter_events for use_sim_time; nothing else.
+  for (const std::string& topic : subscriptions) {
+    EXPECT_EQ(topic, "/parameter_events") << "a subscription of its own";
+  }
+  EXPECT_LE(subscriptions.size(), 1U);
+  EXPECT_TRUE(waitables.empty()) << "an action server or another waitable input: "
+                                 << (waitables.empty() ? "" : waitables.front());
+  EXPECT_EQ(timers, 0U);
+  // Only the node's own parameter and logger services, which every rclcpp node has.
+  const std::set<std::string> standard{
+      "describe_parameters",  "get_parameter_types", "get_parameters",
+      "list_parameters",      "set_parameters",      "set_parameters_atomically",
+      "get_type_description", "get_logger_levels",   "set_logger_levels"};
+  for (const std::string& s : services) {
+    const std::string leaf = s.substr(s.rfind('/') + 1);
+    EXPECT_TRUE(standard.contains(leaf)) << "a service of its own: " << s;
+  }
+}
+
+TEST(PermitTrajectoryController, FailedWriteIsRefusedDownstream) {
+  ClockScope clock;
+  // A real Hal on the in-process DirectBackend, brought up before the controller's first update.
+  direct_backend::DirectConfig dc{};
+  dc.start_position = kStart;
+  dc.max_feedback_age = rc::milliseconds(30);
+  auto backend = std::make_unique<direct_backend::DirectBackend>(dc);
+  direct_backend::DirectBackend* direct = backend.get();
+  rc::JointLimits<6> limits{};
+  for (std::size_t j = 0; j < 6; ++j) {
+    limits.pos_min[j] = -kPositionLimit;
+    limits.pos_max[j] = kPositionLimit;
+    limits.vel_max[j] = 1.0;
+    limits.acc_max[j] = 10.0;
+  }
+  hc::Hal hal(std::move(backend), rc::Requirements{}, rc::GuardConfig{kT, rc::milliseconds(30)},
+              limits);
+  rc::MonoTime next_step = fake_now();
+  const auto step_to = [&](rc::MonoTime t) {
+    while (next_step <= t) {
+      direct->step(next_step);
+      next_step = next_step + rc::milliseconds(2);
+    }
+  };
+  const auto settle = [&](hc::OpHandle op) {
+    for (int k = 0; k < 2000 && hal.op_state(op) == hc::OpState::kPending; ++k) {
+      advance(rc::milliseconds(2));
+      step_to(fake_now());
+    }
+    ASSERT_EQ(hal.op_state(op), hc::OpState::kSucceeded) << "INCONCLUSIVE: HAL bring-up failed";
+  };
+  settle(hal.configure(fake_now()));
+  settle(hal.activate(fake_now()));
+
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  ASSERT_TRUE(m.connected());
+  m.hello();
+  m.arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
+  m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  rig.wait_received(3);
+  std::uint64_t last_request_id = 0;
+  ptc::testing::fail_next_set("permit/expires_ns_lo");
+  rig.update();
+  step_to(fake_now());
+  const hc::CommandTransaction torn = rig.h.transaction();
+  ASSERT_NE(torn.arm.request_id, 0U) << "INCONCLUSIVE: no arm request in the transaction";
+  const hc::HalVerdict v =
+      hc::apply_transaction(hal, torn, rig.h.digest(), last_request_id, fake_now());
+  EXPECT_EQ(static_cast<int>(v), 19) << hc::to_string(v);
+  EXPECT_EQ(v, hc::HalVerdict::kTornSnapshot);
+  EXPECT_EQ(last_request_id, 0U) << "an arm was posted from a torn transaction";
+  EXPECT_EQ(hal.arm_state(), hc::ArmState::kIdle) << "an arm was posted from a torn transaction";
+  EXPECT_TRUE(rig.c().last_cycle().torn);
+  // The next update writes everything again; the same transaction then arms.
+  rig.update();
+  step_to(fake_now());
+  EXPECT_FALSE(rig.c().last_cycle().torn);
+  const hc::CommandTransaction whole = rig.h.transaction();
+  EXPECT_EQ(rig.h.digest(), hc::transaction_digest(whole));
+  EXPECT_NE(hc::apply_transaction(hal, whole, rig.h.digest(), last_request_id, fake_now()),
+            hc::HalVerdict::kTornSnapshot);
+  EXPECT_EQ(last_request_id, whole.arm.request_id) << "the sealed arm was not posted";
+  const std::vector<std::string> lines = rig.finish();
+  std::size_t torn_cycles = 0;
+  for (const std::string& l : lines) {
+    if (kind(l) == "\"cycle\"" && field(l, "torn") == "true") ++torn_cycles;
+  }
+  EXPECT_EQ(torn_cycles, 1U);
+}
+
+TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  // A peer that connects and closes at once (Listener::open's probe): own, then a normal drop.
+  {
+    Manager probe(rig.ipc());
+    ASSERT_TRUE(probe.connected());
+  }
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 2; })) << rig.c().link_epoch();
+  Manager m(rig.ipc());
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 3; }));
+  rig.adopt(m);
+  rig.update();
+  const hc::CommandTransaction before = rig.h.transaction();
+  ASSERT_EQ(before.permit.present, 1);
+  ASSERT_NE(before.arm.request_id, 0U);
+  m.close();
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 4; })) << rig.c().link_epoch();
+  rig.update();
+  const hc::CommandTransaction after = rig.h.transaction();
+  EXPECT_EQ(after.permit.present, 0) << "the permit outlived its link";
+  EXPECT_EQ(after.permit.expires_ns, 0U);
+  EXPECT_EQ(after.arm.request_id, 0U);
+  EXPECT_EQ(after.setpoint.snapshot.position, before.setpoint.snapshot.position);
+  EXPECT_EQ(after.setpoint.id, before.setpoint.id);
+  EXPECT_GT(after.setpoint.snapshot.source_seq, before.setpoint.snapshot.source_seq);
+  EXPECT_EQ(rig.h.digest(), hc::transaction_digest(after)) << "the revocation is not sealed";
+  EXPECT_EQ(rig.c().last_cycle().epoch, 4U) << "the revocation cycle carries the new epoch";
+  const std::vector<std::string> lines = rig.finish();
+  std::vector<std::string> link;
+  for (const std::string& l : lines) {
+    if (kind(l) == "\"link\"") link.push_back(*field(l, "event") + *field(l, "reason"));
+  }
+  const std::vector<std::string> expected{"\"up\"\"none\"", "\"down\"\"peer_closed\"",
+                                          "\"up\"\"none\"", "\"down\"\"peer_closed\""};
+  EXPECT_EQ(link, expected);
+}
+
+TEST(PermitTrajectoryController, SecondConnectionRefusedOwnerKept) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager owner(rig.ipc());
+  rig.adopt(owner);
+  const std::uint64_t epoch = rig.c().link_epoch();
+  // A second client, then a second listener's stale-path probe on the live path.
+  Manager second(rig.ipc(), 200, 9);
+  ASSERT_TRUE(second.connected());
+  ASSERT_TRUE(eventually([&] { return second.closed(); })) << "the second client was kept";
+  const mi::ListenResult probe = mi::Listener::open(rig.ipc());
+  EXPECT_EQ(probe.error, mi::ListenError::kInUse);
+  ASSERT_TRUE(std::filesystem::exists(rig.ipc())) << "the probe removed the live path";
+  std::optional<mi::Status> last;
+  ASSERT_TRUE(eventually([&] {
+    rig.update();
+    for (const Manager::Received& r : owner.statuses()) last = r.status;
+    return last && last->refused_connections == 2;
+  })) << "refused_connections "
+      << (last ? last->refused_connections : 0);
+  EXPECT_EQ(rig.c().link_epoch(), epoch) << "a refusal moved the owner's epoch";
+  EXPECT_EQ(last->link_drops, 0U);
+  EXPECT_EQ(last->adopted, kG1);
+  EXPECT_FALSE(owner.closed());
+  // The owner's link still works: a new permit is relayed.
+  const std::int64_t expires = (fake_now() + rc::milliseconds(40)).ns;
+  owner.permit(kG1, expires);
+  rig.wait_received(4);
+  rig.update();
+  EXPECT_EQ(rig.h.cmd64("permit", "expires_ns"), static_cast<std::uint64_t>(expires));
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 1);
+}
+
+TEST(PermitTrajectoryController, RingOverflowDropsLink) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  m.hello();
+  for (int k = 0; k < 20; ++k) m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  // No update drains the ring: the 17th datagram does not fit.
+  ASSERT_TRUE(eventually([&] { return m.closed(); })) << "the link survived a full RX ring";
+  EXPECT_EQ(rig.c().received(), trajectory_core::kRxSlots);
+  EXPECT_EQ(rig.c().link_epoch(), 2U);
+  rig.update();
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 0)
+      << "a permit queued under the dropped link was relayed";
+  EXPECT_EQ(rig.c().last_cycle().epoch, 2U);
+  // The next manager learns of the drop.
+  Manager next(rig.ipc(), 101);
+  next.hello();
+  std::optional<mi::Status> last;
+  ASSERT_TRUE(eventually([&] {
+    rig.update();
+    for (const Manager::Received& r : next.statuses()) last = r.status;
+    return last.has_value();
+  }));
+  EXPECT_EQ(last->link_drops, 1U);
+  bool full = false;
+  for (const std::string& l : rig.finish()) {
+    full = full || (kind(l) == "\"link\"" && field(l, "reason") == "\"rx_ring_full\"");
+  }
+  EXPECT_TRUE(full) << "no link down with reason rx_ring_full";
+}
+
+TEST(PermitTrajectoryController, UpdateDoesNotBlockOnStalledIoThread) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  HookScope hook;
+  ASSERT_TRUE(eventually([] { return g_held.load() == 1; })) << "INCONCLUSIVE: never stalled";
+  const auto begin = std::chrono::steady_clock::now();
+  for (int k = 0; k < 1000; ++k) rig.update();
+  const auto took = std::chrono::steady_clock::now() - begin;
+  EXPECT_LT(took, std::chrono::seconds(5))
+      << std::chrono::duration_cast<Ms>(took).count() << " ms for 1000 updates";
+  EXPECT_EQ(g_held.load(), 1) << "INCONCLUSIVE: the thread was released early";
+  EXPECT_EQ(rig.c().last_cycle().ordinal, 1001U);
+  hook.release();
+}
+
+TEST(PermitTrajectoryController, DeactivateClearsPresent) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  rig.update();
+  const hc::CommandTransaction before = rig.h.transaction();
+  ASSERT_EQ(before.permit.present, 1);
+  rig.deactivate();
+  const hc::CommandTransaction after = rig.h.transaction();
+  EXPECT_EQ(after.permit.present, 0);
+  EXPECT_EQ(after.arm.request_id, 0U);
+  EXPECT_EQ(after.setpoint.snapshot.position, before.setpoint.snapshot.position);
+  EXPECT_EQ(after.setpoint.snapshot.source_seq, before.setpoint.snapshot.source_seq);
+  EXPECT_NE(rig.h.digest(), 0U);
+  EXPECT_EQ(rig.h.digest(), hc::transaction_digest(after)) << "the deactivation is not sealed";
+}
+
+TEST(PermitTrajectoryController, EvaluationBaselineAfterDelayedActivation) {
+  ClockScope clock;
+  Rig rig;
+  // The hardware has written 500 times before this controller is activated.
+  rig.h.set_eval(500, 0, static_cast<std::uint64_t>(fake_now().ns), 2);
+  rig.start();
+  rig.update();
+  EXPECT_TRUE(rig.c().last_cycle().hal_eval_ok) << "the first valid record is the baseline";
+  EXPECT_EQ(rig.c().last_cycle().hal_eval_ordinal, 500U);
+  for (std::uint64_t o = 501; o < 510; ++o) {
+    rig.h.set_eval(o, 0, static_cast<std::uint64_t>(fake_now().ns), 2);
+    rig.update();
+    EXPECT_TRUE(rig.c().last_cycle().hal_eval_ok) << o;
+    EXPECT_EQ(rig.c().last_cycle().hal_eval_ordinal, o);
+  }
+}
+
+TEST(PermitTrajectoryController, FrozenCheckedRecordFlagged) {
+  ClockScope clock;
+  Rig rig;
+  rig.h.set_eval(7, 0, 1, 2);
+  rig.start();
+  rig.update();
+  rig.h.set_eval(8, 0, 2, 2);
+  rig.update();
+  ASSERT_TRUE(rig.c().last_cycle().hal_eval_ok) << "INCONCLUSIVE: no baseline";
+  // The hardware did not write: the same sealed record is read again.
+  rig.update();
+  EXPECT_FALSE(rig.c().last_cycle().hal_eval_ok) << "a frozen record was accepted";
+  EXPECT_EQ(rig.c().last_cycle().hal_eval_ordinal, 8U);
+  // A record whose seal does not match.
+  rig.h.set_eval(9, 0, 3, 2);
+  rig.h.set_state("hal/eval_digest", std::uint32_t{12345});
+  rig.update();
+  EXPECT_FALSE(rig.c().last_cycle().hal_eval_ok) << "an unsealed record was accepted";
+  // The next one in order is accepted again.
+  rig.h.set_eval(9, 0, 3, 2);
+  rig.update();
+  EXPECT_TRUE(rig.c().last_cycle().hal_eval_ok);
+  EXPECT_EQ(rig.c().last_cycle().hal_eval_ordinal, 9U);
+}
+
+TEST(PermitTrajectoryController, ForwardedRequestIdIncreasesAcrossReload) {
+  ClockScope clock;
+  std::uint64_t last = 0;
+  {
+    Rig a;
+    a.start();
+    Manager m(a.ipc());
+    a.adopt(m);
+    // Two more arms at the same instant: max(now, last + 1).
+    for (std::uint64_t r = 2; r <= 3; ++r) {
+      m.arm(kG1, r, (fake_now() + rc::milliseconds(1000)).ns);
+      a.wait_received(2 + r);
+      a.update(rc::Duration{0});
+      const std::uint64_t f = a.h.cmd64("arm", "request_id");
+      EXPECT_GT(f, last);
+      last = f;
+    }
+    EXPECT_EQ(last, static_cast<std::uint64_t>(fake_now().ns) + 2);
+  }
+  // A new controller instance (a reload) one millisecond later.
+  Rig b;
+  b.start();
+  Manager m(b.ipc());
+  b.adopt(m);
+  const std::uint64_t f = b.h.cmd64("arm", "request_id");
+  EXPECT_GT(f, last) << "a reloaded controller reused a forwarded request id";
+  // The same instance after cleanup and configure again.
+  b.deactivate();
+  ASSERT_EQ(b.c().get_node()->cleanup().id(), LState::PRIMARY_STATE_UNCONFIGURED);
+  b.start();
+  Manager m2(b.ipc(), 101);
+  b.adopt(m2);
+  EXPECT_GT(b.h.cmd64("arm", "request_id"), f);
+}
+
+TEST(PermitTrajectoryController, StatusReachesManager) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc(), 300, 11);
+  rig.adopt(m);
+  std::vector<Manager::Received> got;
+  ASSERT_TRUE(eventually([&] {
+    for (const Manager::Received& r : m.statuses()) got.push_back(r);
+    if (got.size() >= 3) return true;
+    rig.update();
+    return false;
+  }));
+  for (std::size_t k = 0; k < got.size(); ++k) {
+    EXPECT_EQ(got[k].header.kind, mi::Kind::kStatus);
+    EXPECT_EQ(got[k].header.manager, 300U);
+    EXPECT_EQ(got[k].header.link_session, 11U);
+    EXPECT_EQ(got[k].header.msg_seq, k + 1) << "Status msg_seq counts from 1";
+  }
+  const mi::Status& s = got.back().status;
+  EXPECT_EQ(s.adopted, kG1);
+  EXPECT_EQ(s.manager_request_id, 1U);
+  EXPECT_EQ(s.forwarded_request_id, rig.h.cmd64("arm", "request_id"));
+  EXPECT_EQ(s.output_state, mi::OutputState::kFollowing);
+  EXPECT_EQ(s.measured, kStart);
+  EXPECT_GT(s.controller_ns, 0);
+  EXPECT_EQ(s.torn_writes, 0U);
+  EXPECT_EQ(s.link_drops, 0U);
+  // Never more often than every 5 ms of the controller's clock.
+  for (std::size_t k = 1; k < got.size(); ++k) {
+    EXPECT_GE(got[k].header.sent_ns - got[k - 1].header.sent_ns, 5'000'000U);
+  }
+}
+
+TEST(PermitTrajectoryController, TraceRecordsEveryUpdate) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  // The HAL reports the forwarded arm complete: the hold freezes.
+  rig.h.set_state("hal/arm_state", kArmed);
+  rig.h.set_state64("hal/armed_request_id", rig.h.cmd64("arm", "request_id"));
+  rig.update();
+  rig.update();
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kHolding);
+  // One admitted trajectory and one rejected (wrong period).
+  auto t = std::make_unique<mi::Trajectory>();
+  const std::vector<mi::Point> points = plan_move(kStart, 0, 0.01, 0.4, 2.0);
+  t->id = kG1;
+  t->trajectory_id = 1;
+  t->request_seq = 1;
+  t->count = static_cast<std::uint32_t>(points.size());
+  t->accept_by_ns = (fake_now() + rc::milliseconds(100)).ns;
+  t->end_limit_ns = (fake_now() + rc::milliseconds(2000)).ns;
+  t->period_ns = kT.ns;
+  std::copy(points.begin(), points.end(), t->points.begin());
+  m.trajectory(*t);
+  t->trajectory_id = 2;
+  t->request_seq = 2;
+  t->period_ns = 2 * kT.ns;
+  m.trajectory(*t);
+  rig.wait_received(5);
+  const std::size_t updates = 30;
+  for (std::size_t k = 0; k < updates - 3; ++k) {
+    m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+    rig.wait_received(6 + k);
+    rig.update();
+  }
+  const std::vector<std::string> lines = rig.finish();
+  if (const char* out = std::getenv("PTC_TRACE_SAMPLE_OUT")) {
+    std::filesystem::copy_file(rig.trace_path(), out,
+                               std::filesystem::copy_options::overwrite_existing);
+  }
+  ASSERT_FALSE(lines.empty());
+  std::vector<std::uint64_t> ordinals;
+  std::map<std::string, int> kinds;
+  for (const std::string& l : lines) {
+    ++kinds[kind(l)];
+    if (kind(l) == "\"cycle\"") ordinals.push_back(unum(l, "ordinal"));
+  }
+  std::vector<std::uint64_t> expected(updates);
+  for (std::size_t k = 0; k < updates; ++k) expected[k] = k + 1;
+  EXPECT_EQ(ordinals, expected) << "every update traced once, in order";
+  EXPECT_EQ(kind(lines.back()), "\"exit\"") << lines.back();
+  EXPECT_EQ(unum(lines.back(), "trace_overflow"), 0U);
+  EXPECT_EQ(kinds["\"lifecycle\""], 2) << "activate and deactivate";
+  EXPECT_EQ(kinds["\"hold_freeze\""], 1);
+  EXPECT_EQ(kinds["\"admit\""], 1);
+  EXPECT_EQ(kinds["\"reject\""], 1);
+  EXPECT_EQ(kinds["\"link\""], 1);
+  EXPECT_EQ(kinds["\"exit\""], 1);
+}

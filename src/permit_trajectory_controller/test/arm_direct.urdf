@@ -1,0 +1,273 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  The arm of robot_bringup/config/arm_hw.urdf.xacro under arm_hw/DirectArmHw, for the controller tests:
+    xacro arm_hw.urdf.xacro plugin:=arm_hw/DirectArmHw hal_trace_path:=@HAL_TRACE_PATH@
+  A test replaces @HAL_TRACE_PATH@ with its own path (or an empty string for no HAL trace).
+-->
+<robot name="arm">
+  <link name="base_link"/>
+  <link name="shoulder_link"/>
+  <joint name="shoulder_pan_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <link name="upper_arm_link"/>
+  <joint name="shoulder_lift_joint" type="revolute">
+    <parent link="shoulder_link"/>
+    <child link="upper_arm_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <link name="forearm_link"/>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="forearm_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <link name="wrist_1_link"/>
+  <joint name="wrist_1_joint" type="revolute">
+    <parent link="forearm_link"/>
+    <child link="wrist_1_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <link name="wrist_2_link"/>
+  <joint name="wrist_2_joint" type="revolute">
+    <parent link="wrist_1_link"/>
+    <child link="wrist_2_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <link name="wrist_3_link"/>
+  <joint name="wrist_3_joint" type="revolute">
+    <parent link="wrist_2_link"/>
+    <child link="wrist_3_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="150" lower="-6.28319" upper="6.28319" velocity="1.0"/>
+  </joint>
+  <ros2_control name="arm" type="system">
+    <hardware>
+      <plugin>arm_hw/DirectArmHw</plugin>
+      <param name="can_interface">vcan_host</param>
+      <param name="node_ids">1,2,3,4,5,6</param>
+      <param name="required_capabilities">all</param>
+      <param name="backend_profile_limit">none</param>
+      <param name="bus_period_ms">10</param>
+      <param name="lease_ms">48</param>
+      <param name="max_feedback_age_ms">30</param>
+      <param name="hal_trace_path">@HAL_TRACE_PATH@</param>
+    </hardware>
+    <joint name="shoulder_pan_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="shoulder_lift_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="elbow_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="wrist_1_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="wrist_2_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="wrist_3_joint">
+      <command_interface name="position">
+        <param name="min">-6.28319</param>
+        <param name="max">6.28319</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <gpio name="arm">
+      <command_interface data_type="uint32" name="manager_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="manager_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="hold_until_ns_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="hold_until_ns_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="request_id_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="request_id_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+    </gpio>
+    <gpio name="permit">
+      <command_interface data_type="uint32" name="manager_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="manager_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="expires_ns_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="expires_ns_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint8" name="present">
+        <param name="initial_value">0</param>
+      </command_interface>
+    </gpio>
+    <gpio name="setpoint">
+      <command_interface data_type="uint32" name="manager_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="manager_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="session_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="generation_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="seq_lo">
+        <param name="initial_value">0</param>
+      </command_interface>
+      <command_interface data_type="uint32" name="seq_hi">
+        <param name="initial_value">0</param>
+      </command_interface>
+    </gpio>
+    <gpio name="seal">
+      <command_interface data_type="uint32" name="digest">
+        <param name="initial_value">0</param>
+      </command_interface>
+    </gpio>
+    <gpio name="hal">
+      <state_interface data_type="uint8" name="verdict">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="arm_state">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="armed_request_id_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="armed_request_id_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="applied_seq_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="applied_seq_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="faults">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_1">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_2">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_3">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_4">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_5">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint8" name="stop_status_6">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="sampled_at_ns_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="sampled_at_ns_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="eval_ordinal_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="eval_ordinal_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="evaluated_seq_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="evaluated_seq_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="evaluated_ns_lo">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="evaluated_ns_hi">
+        <param name="initial_value">0</param>
+      </state_interface>
+      <state_interface data_type="uint32" name="eval_digest">
+        <param name="initial_value">0</param>
+      </state_interface>
+    </gpio>
+  </ros2_control>
+</robot>

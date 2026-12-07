@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "permit_trajectory_controller/io_thread.hpp"
+
+#include <poll.h>
+
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "manager_ipc/codec.hpp"
+#include "manager_ipc/link.hpp"
+#include "manager_ipc/owner.hpp"
+#include "permit_trajectory_controller/trace_writer.hpp"
+
+namespace permit_trajectory_controller {
+
+namespace rc = runtime_core;
+namespace mi = manager_ipc;
+namespace tc = trajectory_core;
+
+namespace {
+std::atomic<testing::IoHook> g_io_hook{nullptr};
+std::atomic<int> g_states_alive{0};
+constexpr int kPollMs = 1;
+constexpr rc::Duration kDestructorJoin{1'000'000'000};
+}  // namespace
+
+void testing::set_io_hook(testing::IoHook hook) { g_io_hook.store(hook); }
+int testing::io_states_alive() { return g_states_alive.load(); }
+
+struct IoThread::State {
+  explicit State(mi::Listener l) : listener(std::move(l)) { g_states_alive.fetch_add(1); }
+  State(const State&) = delete;
+  State& operator=(const State&) = delete;
+  ~State() {
+    if (file != nullptr) std::fclose(file);
+    g_states_alive.fetch_sub(1);
+  }
+
+  // ---- the hand-offs (control thread on the other side) ----
+  RxRing rx;
+  TraceRing trace;
+  StatusSlot status;
+  mi::LinkOwner* owner{nullptr};                 // points at owner_storage once constructed
+  std::atomic<std::uint64_t> refuse_request{0};  // epoch + 1, 0 for none
+  std::atomic<std::uint64_t> link_drops{0};
+  std::atomic<std::uint64_t> refused{0};
+  std::atomic<std::uint64_t> received{0};
+  std::atomic<std::uint64_t> sent{0};
+  std::atomic<std::uint64_t> send_drops{0};
+
+  // ---- the I/O thread's own ----
+  std::optional<mi::LinkOwner> owner_storage;
+  mi::Listener listener;
+  std::optional<mi::Connection> conn;
+  mi::LinkSequencer sequencer;
+  std::FILE* file{nullptr};
+  Clock clock{nullptr};
+  std::array<std::uint8_t, mi::kMaxDatagram> buffer{};
+  std::array<char, kLineBytes> line{};
+  mi::DecodeResult decoded{};
+  tc::RxRecord record{};
+  std::optional<mi::Status> pending_status;
+  std::optional<rc::MonoTime> last_status_at;
+  bool wrote{false};
+
+  // ---- control ----
+  std::mutex mu;
+  std::condition_variable cv;
+  bool exited{false};  // guarded by mu
+  std::atomic<bool> stopping{false};
+  std::atomic<bool> done{false};
+
+  rc::MonoTime now() const { return clock(); }
+
+  void write_line(std::size_t n) {
+    if (n == 0 || file == nullptr) return;
+    std::fwrite(line.data(), 1, n, file);
+    wrote = true;
+  }
+
+  void drain_trace() {
+    while (const tc::TraceRecord* r = trace.front()) {
+      write_line(format_record(*r, line.data(), line.size()));
+      trace.pop();
+    }
+  }
+
+  void link_record(tc::LinkEvent event, const char* reason, std::uint64_t old_epoch,
+                   std::uint64_t new_epoch) {
+    // Every record queued before the change is written before it.
+    drain_trace();
+    write_line(
+        format_link(now().ns, event, reason, old_epoch, new_epoch, line.data(), line.size()));
+  }
+
+  // D6: the epoch advances before the socket closes, so nothing received under this owner can be
+  // taken for the next one.
+  void drop(tc::LinkEvent event, const char* reason) {
+    const std::uint64_t old_epoch = owner->epoch();
+    owner->on_close();
+    link_record(event, reason, old_epoch, owner->epoch());
+    conn.reset();
+    sequencer = mi::LinkSequencer{};
+    pending_status.reset();
+    last_status_at.reset();
+    link_drops.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  void accept_all() {
+    while (std::optional<mi::Connection> c = listener.accept()) {
+      const std::optional<uid_t> uid = c->peer_uid();
+      const std::uint64_t old_epoch = owner->epoch();
+      // A peer whose uid cannot be read is never the allowed one.
+      const mi::AcceptResult result = owner->on_accept(uid.value_or(static_cast<uid_t>(-1)));
+      if (result == mi::AcceptResult::kOwn) {
+        conn = std::move(c);
+        sequencer = mi::LinkSequencer{};
+        link_record(tc::LinkEvent::kUp, "none", old_epoch, owner->epoch());
+      } else {
+        // The refused socket closes here; the owner, its epoch and its link are untouched.
+        refused.fetch_add(1, std::memory_order_relaxed);
+        link_record(tc::LinkEvent::kRefused,
+                    result == mi::AcceptResult::kRefuseUid ? "refuse_uid" : "refuse_busy",
+                    old_epoch, old_epoch);
+      }
+    }
+  }
+
+  void receive() {
+    std::array<char, 40> reason{};
+    while (conn) {
+      const mi::RecvResult r = conn->recv(buffer);
+      if (r.status == mi::IoStatus::kWouldBlock) return;
+      if (r.status == mi::IoStatus::kClosed) return drop(tc::LinkEvent::kDown, "peer_closed");
+      if (r.status == mi::IoStatus::kTruncated) return drop(tc::LinkEvent::kDown, "truncated");
+      if (r.status != mi::IoStatus::kOk) return drop(tc::LinkEvent::kDown, "io_error");
+      decoded = mi::decode(std::span<const std::uint8_t>(buffer.data(), r.size));
+      if (!decoded.ok()) {
+        std::snprintf(reason.data(), reason.size(), "decode_%s", mi::to_string(decoded.error));
+        return drop(tc::LinkEvent::kDown, reason.data());
+      }
+      if (const std::optional<mi::LinkFault> fault = sequencer.accept(decoded.header)) {
+        return drop(tc::LinkEvent::kDown, mi::to_string(*fault));
+      }
+      record.epoch = owner->epoch();
+      record.header = decoded.header;
+      record.message = decoded.message;
+      if (!rx.push(record)) return drop(tc::LinkEvent::kDown, "rx_ring_full");
+      received.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  void handle_refusal() {
+    const std::uint64_t request = refuse_request.exchange(0);
+    if (request == 0 || !conn || request - 1 != owner->epoch()) return;
+    drop(tc::LinkEvent::kRefused, "replay");
+  }
+
+  void send_status() {
+    mi::Status s{};
+    if (status.read(s)) pending_status = s;
+    if (!conn || !pending_status) return;
+    const rc::MonoTime t = now();
+    if (last_status_at && (t - *last_status_at) < kStatusPeriod) return;
+    const std::optional<mi::Header> h =
+        sequencer.next_status_header(static_cast<std::uint64_t>(t.ns));
+    if (!h) return;  // nothing before Hello
+    const std::vector<std::uint8_t> datagram = mi::encode(*h, *pending_status);
+    const mi::IoStatus sent_status = conn->send(datagram);
+    if (sent_status == mi::IoStatus::kOk) {
+      sent.fetch_add(1, std::memory_order_relaxed);
+    } else if (sent_status == mi::IoStatus::kWouldBlock) {
+      send_drops.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      return drop(tc::LinkEvent::kDown, "io_error");
+    }
+    pending_status.reset();
+    last_status_at = t;
+  }
+
+  void run() {
+    std::array<pollfd, 2> fds{};
+    while (!stopping.load(std::memory_order_acquire)) {
+      if (const testing::IoHook hook = g_io_hook.load()) hook();
+      fds[0] = pollfd{listener.fd(), POLLIN, 0};
+      nfds_t n = 1;
+      if (conn) {
+        fds[1] = pollfd{conn->fd(), POLLIN, 0};
+        n = 2;
+      }
+      ::poll(fds.data(), n, kPollMs);
+      accept_all();
+      receive();
+      handle_refusal();
+      send_status();
+      drain_trace();
+      if (wrote) {
+        std::fflush(file);
+        wrote = false;
+      }
+    }
+    // After `stopping` the control thread adds nothing: this drain is the last.
+    drain_trace();
+    write_line(format_exit(now().ns, trace.dropped(), line.data(), line.size()));
+    std::fclose(file);
+    file = nullptr;
+    conn.reset();
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      exited = true;
+    }
+    done.store(true, std::memory_order_release);
+    cv.notify_all();
+  }
+};
+
+std::unique_ptr<IoThread> IoThread::start(const IoConfig& config, std::string* error) {
+  if (config.clock == nullptr) {
+    *error = "no clock";
+    return nullptr;
+  }
+  mi::ListenResult listened = mi::Listener::open(config.ipc_path);
+  if (!listened.listener) {
+    *error =
+        "cannot listen on ipc_path '" + config.ipc_path + "': " + mi::to_string(listened.error);
+    if (listened.sys_errno != 0)
+      *error += std::string(" (") + std::strerror(listened.sys_errno) + ")";
+    return nullptr;
+  }
+  auto state = std::make_shared<State>(std::move(*listened.listener));
+  state->owner = &state->owner_storage.emplace(config.allowed_uid);
+  state->clock = config.clock;
+  state->file = std::fopen(config.trace_path.c_str(), "w");
+  if (state->file == nullptr) {
+    *error = "cannot open trace_path '" + config.trace_path + "': " + std::strerror(errno);
+    return nullptr;
+  }
+  std::unique_ptr<IoThread> io(new IoThread());
+  io->state_ = state;
+  try {
+    io->thread_ = std::thread([state] { state->run(); });
+  } catch (const std::exception& e) {
+    *error = std::string("cannot start the I/O thread: ") + e.what();
+    return nullptr;
+  }
+  return io;
+}
+
+IoThread::~IoThread() {
+  if (!thread_.joinable()) return;
+  // A finish() that already gave the thread its time is not repeated.
+  const bool asked = state_->stopping.load();
+  if (!finish(asked ? rc::Duration{} : kDestructorJoin)) thread_.detach();
+}
+
+RxRing& IoThread::rx() { return state_->rx; }
+TraceRing& IoThread::trace() { return state_->trace; }
+StatusSlot& IoThread::status() { return state_->status; }
+std::uint64_t IoThread::epoch() const { return state_->owner->epoch(); }
+
+void IoThread::refuse_link(std::uint64_t epoch) {
+  state_->refuse_request.store(epoch + 1, std::memory_order_relaxed);
+}
+
+std::uint64_t IoThread::link_drops() const {
+  return state_->link_drops.load(std::memory_order_relaxed);
+}
+std::uint64_t IoThread::refused_connections() const {
+  return state_->refused.load(std::memory_order_relaxed);
+}
+std::uint64_t IoThread::received() const {
+  return state_->received.load(std::memory_order_relaxed);
+}
+std::uint64_t IoThread::statuses_sent() const {
+  return state_->sent.load(std::memory_order_relaxed);
+}
+std::uint64_t IoThread::statuses_dropped() const {
+  return state_->send_drops.load(std::memory_order_relaxed);
+}
+
+bool IoThread::finish(rc::Duration timeout) {
+  if (!thread_.joinable()) return true;
+  State& s = *state_;
+  {
+    std::unique_lock<std::mutex> lock(s.mu);
+    s.stopping.store(true, std::memory_order_release);
+    if (!s.cv.wait_for(lock, std::chrono::nanoseconds(timeout.ns), [&] { return s.exited; })) {
+      return false;
+    }
+  }
+  thread_.join();
+  return true;
+}
+
+bool IoThread::running() const {
+  return thread_.joinable() && !state_->done.load(std::memory_order_acquire);
+}
+
+}  // namespace permit_trajectory_controller
