@@ -15,9 +15,10 @@
 // spacing, permit relay and the sealed command transaction.
 //
 // The ROS shell calls, once per update:
-//   observe_epoch(LinkOwner epoch), accept() for each queued RX record in order, update(), then
-//   writes every command interface of Output::tx with seal/digest last, calls write_failed() if any
-//   of those writes failed, and reads cycle_record() and status().
+//   observe_epoch(LinkOwner epoch), accept() for each queued RX record in order, observe_epoch()
+//   again with the epoch read after the drain, update(), then writes every command interface of
+//   Output::tx with seal/digest last, calls write_failed() if any of those writes failed, and reads
+//   cycle_record() and status().
 // After construction and on_activate(), accept() and update() do not allocate, lock or do I/O;
 // the trace sink, if set, is called synchronously from them.
 //

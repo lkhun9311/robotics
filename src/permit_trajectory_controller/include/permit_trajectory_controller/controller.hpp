@@ -43,10 +43,11 @@
 //                 ControllerCore::on_activate at the measured position, then the inert
 //                 transaction (every integer interface 0, seal/digest 0) and a lifecycle record.
 //   update()      observe the link epoch (and each newer epoch a record carries), drain at most 16
-//                 RX records into the core, read the joints and hal/*, ControllerCore::update,
-//                 write every command interface with seal/digest last (the digest of the intended
-//                 values, never read back), push the cycle record, publish the Status with the
-//                 transport counters (R5).
+//                 RX records into the core, observe the link epoch again (a drop during the drain
+//                 revokes in this update), read the joints and hal/*, ControllerCore::update, write
+//                 every command interface with seal/digest last (the digest of the intended values,
+//                 never read back), push the cycle record, publish the Status with the transport
+//                 counters (R5).
 //                 No allocation, lock, log or I/O; always OK (a policy event is never an ERROR).
 //   on_deactivate the last transaction with present 0 and no arm request, sealed.
 //   on_cleanup / on_shutdown  finish the I/O thread within 1 s; FAILURE (retryable) while it runs;

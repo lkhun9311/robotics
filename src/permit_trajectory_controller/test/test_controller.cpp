@@ -1363,6 +1363,42 @@ void hold_drop() {
   while (g_drop_hold.load()) std::this_thread::sleep_for(Ms(1));
 }
 
+// R5-L1 (a): the owner queues a permit, then drops, between update()'s epoch read and its drain.
+ptc::PermitTrajectoryController* g_dropping = nullptr;
+Manager* g_dropping_owner = nullptr;
+void drop_owner_during_update() {
+  if (g_dropping == nullptr) return;
+  ptc::PermitTrajectoryController* c = g_dropping;
+  g_dropping = nullptr;
+  const std::uint64_t epoch = c->link_epoch();
+  const std::uint64_t received = c->received();
+  g_dropping_owner->permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  ASSERT_TRUE(eventually([&] { return c->received() == received + 1; }))
+      << "INCONCLUSIVE: the permit was not queued in time";
+  g_dropping_owner->close();
+  ASSERT_TRUE(eventually([&] { return c->link_epoch() == epoch + 1; }))
+      << "INCONCLUSIVE: the drop did not advance the epoch in time";
+}
+
+// R5-L1 (b): a manager connects, queues Hello, Arm and Permit under epoch 1, and drops (epoch 2),
+// all between update()'s read of epoch 0 and its drain.
+std::string g_brief_path;
+ptc::PermitTrajectoryController* g_brief = nullptr;
+void brief_owner_during_update() {
+  if (g_brief == nullptr) return;
+  ptc::PermitTrajectoryController* c = g_brief;
+  g_brief = nullptr;
+  Manager m(g_brief_path, 400, 5);
+  m.hello();
+  m.arm(authority(400, 1, 1), 1, (fake_now() + rc::milliseconds(1000)).ns);
+  m.permit(authority(400, 1, 1), (fake_now() + rc::milliseconds(48)).ns);
+  ASSERT_TRUE(eventually([&] { return c->received() == 3; }))
+      << "INCONCLUSIVE: the records were not queued in time";
+  m.close();
+  ASSERT_TRUE(eventually([&] { return c->link_epoch() == 2; }))
+      << "INCONCLUSIVE: the drop did not advance the epoch in time";
+}
+
 }  // namespace
 
 TEST(PermitTrajectoryController, HelloQueuedBetweenEpochReadAndDrainIsKept) {
@@ -1387,6 +1423,55 @@ TEST(PermitTrajectoryController, HelloQueuedBetweenEpochReadAndDrainIsKept) {
       << "the new owner's Hello was discarded and the link wedged";
   EXPECT_NE(rig.h.cmd64("arm", "request_id"), 0U);
   g_late_owner.reset();
+}
+
+// R5-L1: the owner dropped while update() drains its records loses its authority in that update.
+// No transaction of the update carries its arm, permit or trajectory, and the cycle is the
+// revocation cycle of the new epoch.
+TEST(PermitTrajectoryController, OwnerDroppedBeforeTheDrainIsRevokedInThatUpdate) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  ASSERT_EQ(rig.c().link_epoch(), 1U) << "INCONCLUSIVE";
+  const hc::CommandTransaction before = rig.h.transaction();
+  g_dropping = &rig.c();
+  g_dropping_owner = &m;
+  ptc::testing::set_update_hook(&drop_owner_during_update);
+  rig.update();
+  ptc::testing::set_update_hook(nullptr);
+  ASSERT_EQ(g_dropping, nullptr) << "INCONCLUSIVE: the hook did not run";
+  const hc::CommandTransaction after = rig.h.transaction();
+  EXPECT_EQ(after.permit.present, 0) << "the dropped owner's permit was relayed";
+  EXPECT_EQ(after.permit.expires_ns, 0U);
+  EXPECT_EQ(after.arm.request_id, 0U) << "the dropped owner's arm was forwarded";
+  EXPECT_EQ(after.setpoint.snapshot.position, before.setpoint.snapshot.position);
+  EXPECT_GT(after.setpoint.snapshot.source_seq, before.setpoint.snapshot.source_seq);
+  EXPECT_EQ(rig.h.digest(), hc::transaction_digest(after)) << "the revocation is not sealed";
+  EXPECT_EQ(rig.c().last_cycle().epoch, 2U) << "the revocation cycle carries the new epoch";
+}
+
+TEST(PermitTrajectoryController, OwnerConnectedAndDroppedBeforeTheDrainIsNeverAdopted) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  ASSERT_EQ(rig.c().link_epoch(), 0U) << "INCONCLUSIVE";
+  g_brief_path = rig.ipc();
+  g_brief = &rig.c();
+  ptc::testing::set_update_hook(&brief_owner_during_update);
+  rig.update();
+  ptc::testing::set_update_hook(nullptr);
+  ASSERT_EQ(g_brief, nullptr) << "INCONCLUSIVE: the hook did not run";
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 0)
+      << "the dropped owner's permit was relayed";
+  EXPECT_EQ(rig.h.cmd64("arm", "request_id"), 0U) << "the dropped owner's arm was forwarded";
+  EXPECT_EQ(rig.c().last_cycle().epoch, 2U);
+  // The next owner is adopted as usual.
+  Manager next(rig.ipc(), 401, 6);
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 3; })) << "INCONCLUSIVE";
+  rig.adopt(next, 3);
+  EXPECT_NE(rig.h.cmd64("arm", "request_id"), 0U);
 }
 
 // FR-M1 (kept behaviour): a Hello, Arm and Permit the owner sent while the controller was inactive

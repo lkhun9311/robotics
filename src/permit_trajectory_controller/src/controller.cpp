@@ -504,6 +504,14 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
     core_->accept(r->epoch, r->header, r->message, t);
     rx.pop();
   }
+  // D6: the link may have dropped (or a new owner been accepted) since the epoch was read.
+  // The epoch read again now is at least every drained record's, and a change revokes what was
+  // taken under the older one, so no transaction of this update carries a dropped owner's arm,
+  // permit or trajectory.
+  if (const std::uint64_t current = io_->epoch(); current > observed) {
+    observed = current;
+    core_->observe_epoch(observed);
+  }
   if (core_->link_refused()) io_->refuse_link(observed);
 
   read_view();
