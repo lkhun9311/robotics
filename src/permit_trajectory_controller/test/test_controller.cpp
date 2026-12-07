@@ -698,18 +698,24 @@ namespace {
 
 // One update, then the Status it wrote, as the manager receives it.
 // The statuses waiting from earlier updates are read first: a full socket queue drops new ones.
+// The I/O thread sends at most one Status per kStatusPeriod of the controller's clock, here the
+// fake one.
+// When the Status of the update before goes out only after this update moved the clock, the new
+// one waits for that clock to move again, so after 100 ms the clock moves by kStatusPeriod.
 mi::Status update_and_status(Rig& rig, Manager& m) {
   std::ignore = m.statuses();
   rig.update();
   const std::int64_t at = fake_now().ns;
   std::optional<mi::Status> got;
-  const bool received = eventually([&] {
+  const auto take = [&] {
     for (const Manager::Received& r : m.statuses()) {
       if (r.status.controller_ns == at) got = r.status;
     }
     return got.has_value();
-  });
-  EXPECT_TRUE(received) << "no Status of the update at " << at;
+  };
+  if (!eventually(take, Ms(100))) advance(ptc::kStatusPeriod);
+  EXPECT_TRUE(eventually(take)) << "no Status of the update at " << at << "; link epoch "
+                                << rig.c().link_epoch() << ", link closed " << m.closed();
   return got.value_or(mi::Status{});
 }
 
