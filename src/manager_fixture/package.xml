@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>manager_fixture</name>
+  <version>0.1.0</version>
+  <description>A minimal manager for the permit trajectory controller: arming, permit renewal on controller progress, trajectories, and a typed JSON trace written before every send.</description>
+  <maintainer email="lkhun9311@users.noreply.github.com">lkhun9311</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>cmake</buildtool_depend>
+  <depend>runtime_core</depend>
+  <depend>manager_ipc</depend>
+  <test_depend>gtest</test_depend>
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

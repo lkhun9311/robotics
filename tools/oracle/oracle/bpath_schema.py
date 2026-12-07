@@ -2,18 +2,19 @@
 """The B-path evidence schema: one JSON-lines stream per process, each record an object whose
 "kind" names its record kind and whose other members are exactly that kind's fields.
 
-Streams are registered in STREAMS by name. This module defines `hal` (the arm_hw HAL trace) and
-`controller` (the permit_trajectory_controller trace); `manager` is added beside them by the task
-that produces it.
+Streams are registered in STREAMS by name.
+This module defines `hal` (the arm_hw HAL trace), `controller` (the permit_trajectory_controller
+trace) and `manager` (the manager_fixture trace).
 
 load_stream(path, name) checks the shape only: the first and last record kinds, the exact field
 set and type of every record, the kinds a record needs before it, and the stream's own
-consistency check. Rules over the values belong to the judge.
+consistency check.
+Rules over the values belong to the judge.
 
 Statuses: ok; missing, empty, invalid (with the line number in `error`); incomplete (the stream
-did not reach its last record kind, the mark of a process that did not end cleanly). A last line
-without its newline that does not parse (a write cut short by a kill) is dropped and the stream is
-then incomplete.
+did not reach its last record kind, the mark of a process that did not end cleanly).
+A last line without its newline that does not parse (a write cut short by a kill) is dropped and
+the stream is then incomplete.
 """
 from __future__ import annotations
 
@@ -31,6 +32,9 @@ STR = "str"
 FLOAT64 = "float64"
 FLOAT64_6 = ("array", FLOAT64, 6)
 INT64_6 = ("array", INT64, 6)
+UINT8_6 = ("array", UINT8, 6)
+# ("rows", element type, row length, most rows): a non-empty array of equal-length arrays.
+POINTS = ("rows", FLOAT64, 6, 512)
 
 _RANGES = {
     INT64: (-(1 << 63), (1 << 63) - 1),
@@ -42,6 +46,10 @@ _RANGES = {
 def _type_ok(value, kind) -> bool:
     if isinstance(kind, frozenset):  # one of these names
         return isinstance(value, str) and value in kind
+    if isinstance(kind, tuple) and kind[0] == "rows":
+        _, element, width, most = kind
+        return (isinstance(value, list) and 1 <= len(value) <= most
+                and all(_type_ok(row, ("array", element, width)) for row in value))
     if isinstance(kind, tuple):  # ("array", element type, length)
         _, element, length = kind
         return (isinstance(value, list) and len(value) == length
@@ -102,12 +110,85 @@ def _controller_check(records: list) -> str:
     return ""
 
 
+def _manager_check(records: list) -> str:
+    # Every message after a Hello is named by its record, so on each link the records that precede
+    # a send carry msg_seq 1, 2, 3 and so on (the Hello has 0 and its link_up record).
+    links: dict[int, int] = {}
+    for number, r in enumerate(records, start=1):
+        if r["kind"] == "link_up":
+            if r["link_session"] in links:
+                return f"record {number}: link_session {r['link_session']} started twice"
+            links[r["link_session"]] = 0
+        elif r["kind"] in SEND_KINDS:
+            session = r["link_session"]
+            if session not in links:
+                return f"record {number}: {r['kind']} on link_session {session} with no link_up"
+            if r["msg_seq"] != links[session] + 1:
+                return (f"record {number}: {r['kind']} msg_seq {r['msg_seq']} after "
+                        f"{links[session]} on link_session {session}")
+            links[session] = r["msg_seq"]
+    return ""
+
+
 OUTPUT_STATES = frozenset({"idle", "following", "holding", "executing", "final_hold",
                            "end_limit_exceeded"})
 REJECT_REASONS = frozenset({"replay", "identity_mismatch", "not_adopted",
                             "accept_deadline_passed", "wrong_period", "empty", "non_finite",
                             "position_limit", "discontinuity", "velocity_limit",
                             "acceleration_limit", "end_limit_too_soon", "busy"})
+
+SCENARIOS = frozenset({"normal", "stream", "generation_switch", "generation_block", "bypass",
+                       "self_test"})
+ROBOT_STATES = frozenset({"BOOT", "INITIALIZING", "READY", "ARMING", "ENABLED", "STOPPING",
+                          "FAULT_LATCHED", "RECOVERING", "SHUTDOWN"})
+POLICY_EVENTS = frozenset({"BOOT_OK", "BOOT_FAILED", "INIT_READY", "INIT_FAILED",
+                           "ENABLE_REQUEST", "ARMING_CONFIRMED", "ARMING_FAILED",
+                           "TRAJECTORY_DONE", "DISABLE_REQUEST", "FAULT", "STOP_CONFIRMED",
+                           "STOP_UNCONFIRMED", "RESET_REQUEST", "RECOVERY_VERIFIED",
+                           "RECOVERY_FAILED", "SHUTDOWN_REQUEST"})
+RENEWAL_REFUSALS = frozenset({"FOREIGN_MANAGER", "NOT_ENABLED", "ALREADY_EXPIRED",
+                              "GENERATION_NOT_ADOPTED", "CONTROLLER_STALLED", "FEEDBACK_STALE"})
+# The records written and flushed before the message they name is sent.
+SEND_KINDS = ("arm_requested", "permit_issued", "permit_revoked", "trajectory_sent")
+_IDENTITY = {"manager": UINT64, "session": UINT64, "generation": UINT64}
+_ATTEMPT = {"link_session": UINT64, "msg_seq": UINT64}
+
+
+def _manager_kinds() -> dict:
+    # Every manager record also carries t_ns and clock, the fields oracle.trace.load_trace needs.
+    common = {"t_ns": INT64, "clock": frozenset({"monotonic"})}
+    kinds = {
+        "scenario_begin": {"scenario": SCENARIOS, "harness_version": UINT64, "manager": UINT64,
+                           "lease_ns": INT64},
+        "link_up": {"link_session": UINT64},
+        "link_down": {"link_session": UINT64, "reason": STR},
+        "policy": {"event": POLICY_EVENTS, "accepted": BOOL, "state": ROBOT_STATES},
+        "status": {
+            "controller_ns": INT64, "adopted_manager": UINT64, "adopted_session": UINT64,
+            "adopted_generation": UINT64, "forwarded_request_id": UINT64,
+            "manager_request_id": UINT64, "progress_seq": UINT64, "output_state": OUTPUT_STATES,
+            "trajectory_id": UINT64, "point_index": UINT64, "origin": UINT64,
+            "measured": FLOAT64_6, "output": FLOAT64_6, "hal_verdict": UINT8,
+            "hal_arm_state": UINT8, "hal_armed_request_id": UINT64, "hal_applied_seq": UINT64,
+            "hal_faults": UINT64, "hal_sampled_ns": INT64, "hal_stop": UINT8_6,
+            "goal_reached": BOOL, "rejected": UINT64, "last_reject": UINT64,
+            "last_reject_msg_seq": UINT64, "torn_writes": UINT64, "status_overwrites": UINT64,
+            "refused_connections": UINT64, "link_drops": UINT64, "trace_drops": UINT64,
+        },
+        "arm_requested": {**_IDENTITY, "request_id": UINT64, "hold_until_ns": INT64, **_ATTEMPT},
+        "arm_confirmed": {**_IDENTITY, "request_id": UINT64, "forwarded_request_id": UINT64,
+                          "progress_seq": UINT64},
+        "permit_issued": {**_IDENTITY, "expires_ns": INT64, **_ATTEMPT},
+        "renewal_refused": {"reason": RENEWAL_REFUSALS},
+        "permit_revoked": {**_IDENTITY, **_ATTEMPT},
+        "trajectory_sent": {"trajectory_id": UINT64, **_IDENTITY, "request_seq": UINT64,
+                            "origin": UINT64, "accept_by_ns": INT64, "end_limit_ns": INT64,
+                            "period_ns": INT64, "points": POINTS, **_ATTEMPT},
+        "scenario_failed": {"reason": STR},
+        "scenario_end": {},
+    }
+    return {kind: {**common, **fields} for kind, fields in kinds.items()}
+
 
 STREAMS: dict[str, Stream] = {
     # arm_hw/hal_trace.hpp: what the hardware evaluated and what the device side dispatched.
@@ -161,6 +242,18 @@ STREAMS: dict[str, Stream] = {
         # The first update of an activation comes after its activate record.
         after={"cycle": "lifecycle"},
         check=_controller_check,
+    ),
+    # manager_fixture/manager_core.hpp: what the manager saw and every message it sent, each
+    # record before its send.
+    # A killed fixture leaves an incomplete stream, possibly cut short in its last line.
+    "manager": Stream(
+        first="scenario_begin",
+        last="scenario_end",
+        kinds=_manager_kinds(),
+        after={"arm_requested": "link_up", "permit_issued": "link_up",
+               "permit_revoked": "link_up", "trajectory_sent": "link_up",
+               "arm_confirmed": "arm_requested"},
+        check=_manager_check,
     ),
 }
 
