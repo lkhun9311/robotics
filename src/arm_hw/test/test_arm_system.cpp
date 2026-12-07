@@ -918,6 +918,30 @@ TEST(HalTrace, StalledWriterDoesNotBlockWrite) {
   std::remove(path.c_str());
 }
 
+// A device that refuses every byte: the records are lost, so the finish is not a clean one.
+TEST(HalTrace, WriteErrorsFailFinish) {
+  std::string error;
+  std::unique_ptr<ah::HalTrace> trace = ah::HalTrace::open("/dev/full", mono_now(), &error);
+  ASSERT_NE(trace, nullptr) << error;
+  for (std::uint64_t k = 1; k <= 10; ++k) trace->eval(k, k, 0, 0, 0);
+  EXPECT_FALSE(trace->finish(mono_now(), rc::milliseconds(1000)))
+      << "finish reported success after every line was lost";
+  EXPECT_FALSE(trace->running()) << "the writer thread did not end";
+  EXPECT_GT(trace->write_failures(), 0U);
+}
+
+// The hardware's cleanup says the trace lost lines, once; the trace is closed, so a retry passes.
+TEST(HalTrace, CleanupReportsLostLines) {
+  Component c(direct(), traced("/dev/full"));
+  ASSERT_EQ(c.configure(), CallbackReturn::SUCCESS) << c->last_error();
+  ASSERT_EQ(c.activate(), CallbackReturn::SUCCESS) << c->last_error();
+  for (int k = 0; k < 10; ++k) ASSERT_EQ(c.write(), hi::return_type::OK);
+  ASSERT_EQ(c.deactivate(), CallbackReturn::SUCCESS) << c->last_error();
+  EXPECT_EQ(c.cleanup(), CallbackReturn::FAILURE);
+  EXPECT_NE(c->last_error().find("hal trace lost lines"), std::string::npos) << c->last_error();
+  EXPECT_EQ(c.cleanup(), CallbackReturn::SUCCESS) << c->last_error();
+}
+
 TEST(HalTrace, ValidUntilOnSendOnly) {
   const std::string path = trace_path("valid_until");
   {

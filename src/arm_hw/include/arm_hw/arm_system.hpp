@@ -177,8 +177,9 @@ class ArmSystem : public hardware_interface::SystemInterface {
                       hal_contract::HalVerdict v);
   // A lifecycle verdict: the last record with this verdict.
   void set_verdict(hal_contract::HalVerdict v);
-  // Drains and closes the HAL trace within kJoinTimeout; false while its writer still runs.
-  bool end_trace();
+  // Drains and closes the HAL trace within kJoinTimeout.
+  // Empty when done; otherwise why not: the writer still runs (retryable), or lines were lost.
+  std::string end_trace();
   // Reads a wide command; false if a handle was busy.
   static bool get(const Wide& w, std::uint64_t& out);
   static bool get8(const Command& c, std::uint8_t& out);

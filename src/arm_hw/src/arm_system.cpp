@@ -250,7 +250,7 @@ const char g_anchor = 0;
 // A trace writer still running after its second gets this library pinned, then is detached.
 ArmSystem::~ArmSystem() {
   hal_.reset();
-  if (trace_ && !trace_->finish(now(), kJoinTimeout)) pin_library();
+  if (trace_ && !trace_->finish(now(), kJoinTimeout) && trace_->running()) pin_library();
   trace_.reset();
 }
 
@@ -270,11 +270,17 @@ void ArmSystem::trace_dispatch(std::uint64_t wire_seq, bool approved, std::uint6
   if (trace_) trace_->dispatch(wire_seq, approved, source_seq, at.ns);
 }
 
-bool ArmSystem::end_trace() {
-  if (!trace_) return true;
-  if (!trace_->finish(now(), kJoinTimeout)) return false;
+std::string ArmSystem::end_trace() {
+  if (!trace_) return "";
+  if (trace_->finish(now(), kJoinTimeout)) {
+    trace_.reset();
+    return "";
+  }
+  if (trace_->running()) return "the hal trace writer did not finish within 1 s; cleanup again";
+  // The writer has ended, but the file is missing lines: said once, then the trace is gone.
+  const std::uint64_t failures = trace_->write_failures();
   trace_.reset();
-  return true;
+  return "the hal trace lost lines: " + std::to_string(failures) + " failed writes to the file";
 }
 
 rc::MonoTime ArmSystem::now() {
@@ -619,9 +625,7 @@ ArmSystem::CallbackReturn ArmSystem::on_cleanup(const rclcpp_lifecycle::State& /
     // The worker has stopped: drop_cycle traces all it dispatched.
     drop_cycle();
   }
-  if (!end_trace()) {
-    return fail("the hal trace writer did not finish within 1 s; cleanup again");
-  }
+  if (const std::string error = end_trace(); !error.empty()) return fail(error);
   last_error_.clear();
   return CallbackReturn::SUCCESS;
 }

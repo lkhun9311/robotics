@@ -50,6 +50,8 @@ struct HalTrace::State {
   std::atomic<std::uint64_t> dropped{0};
 
   // ---- writer thread ----
+  // Lines whose write failed, and failed flushes and closes (records lost after the ring).
+  std::atomic<std::uint64_t> write_failures{0};
   std::FILE* file{nullptr};
   std::int64_t start_ns{0};
 
@@ -77,7 +79,13 @@ struct HalTrace::State {
 
   void line(const char* text) {
     if (const testing::TraceLineHook hook = g_line_hook.load()) hook();
-    std::fputs(text, file);
+    if (std::fputs(text, file) == EOF) fail();
+  }
+
+  void fail() { write_failures.fetch_add(1, std::memory_order_relaxed); }
+
+  void flush() {
+    if (std::fflush(file) != 0) fail();
   }
 
   // Writes every queued record; true if it wrote any.
@@ -118,7 +126,7 @@ struct HalTrace::State {
     std::snprintf(buf.data(), buf.size(), "{\"kind\":\"start\",\"t_ns\":%lld}\n",
                   static_cast<long long>(start_ns));
     line(buf.data());
-    std::fflush(file);
+    flush();
     std::int64_t end_ns = 0;
     for (;;) {
       bool stopping = false;
@@ -129,7 +137,7 @@ struct HalTrace::State {
         end_ns = exit_ns;
       }
       // After `stop` the producer adds nothing: this drain is the last.
-      if (drain()) std::fflush(file);
+      if (drain()) flush();
       if (stopping) break;
     }
     std::array<char, 256> exit_line{};
@@ -142,7 +150,7 @@ struct HalTrace::State {
                   static_cast<unsigned long long>(dispatches.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(activations.load(std::memory_order_relaxed)));
     line(exit_line.data());
-    std::fclose(file);
+    if (std::fclose(file) != 0) fail();
     file = nullptr;
     {
       std::lock_guard<std::mutex> lock(mu);
@@ -182,7 +190,8 @@ HalTrace::~HalTrace() {
   }
   // A finish() that already gave the thread its time is not repeated.
   const rc::Duration wait = closing ? rc::Duration{} : kDestructorJoin;
-  if (!finish(rc::SystemMonotonicClock{}.now(), wait)) thread_.detach();
+  // A false finish() after a write error has joined the thread already.
+  if (!finish(rc::SystemMonotonicClock{}.now(), wait) && thread_.joinable()) thread_.detach();
 }
 
 void HalTrace::eval(std::uint64_t ordinal, std::uint64_t seq, std::int64_t ns, std::uint8_t verdict,
@@ -237,7 +246,11 @@ bool HalTrace::finish(rc::MonoTime t, rc::Duration timeout) {
     }
   }
   thread_.join();
-  return true;
+  return write_failures() == 0;
+}
+
+std::uint64_t HalTrace::write_failures() const {
+  return state_->write_failures.load(std::memory_order_relaxed);
 }
 
 bool HalTrace::running() const {

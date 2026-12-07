@@ -57,9 +57,14 @@ class HalTrace {
   void activate(std::int64_t t_ns);
 
   // Drains the ring, writes exit {t_ns = t, ...}, closes the file and joins within `timeout`.
-  // True once the thread has ended; records produced after the first call are dropped.
+  // True once the thread has ended with every line written; records produced after the first call
+  // are dropped.
+  // False while the thread still runs (running(), retryable), or once it has ended after a write,
+  // flush or close of the file failed (write_failures() > 0, the trace has lost lines).
   bool finish(runtime_core::MonoTime t, runtime_core::Duration timeout);
   bool running() const;
+  // Failed line writes, flushes and closes so far.
+  std::uint64_t write_failures() const;
 
   struct State;
 
