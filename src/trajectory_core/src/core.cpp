@@ -468,8 +468,11 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   } else if (want == Want::kPending) {
     // D12: unconfirmed, so the same seq and positions again, with the current arm and permit
     // fields.
+    // The HAL may apply the point at this write, so the T/2 spacing of the next point counts from
+    // here.
     seal(pending_);
     last_ = pending_;
+    last_fresh_at_ = now;
     sent_point_ = true;
     out.tx = last_;
   } else if (want == Want::kPositions) {

@@ -342,6 +342,40 @@ TEST(Core, RefusedPointIsNotAdvanced) {
   EXPECT_EQ(rig.core().status().point_index, 1U);
 }
 
+// D12 spacing counts from the last write of a point, re-sends included, since the HAL may apply the
+// point at any of them.
+// Point 1 is written fresh at 20 ms and refused, re-sent by a late update at 28 ms and applied
+// there; the 30 ms update confirms it.
+// Writing point 2 at 30 ms would put two applied points 2 ms apart, so that update repeats point 1.
+// With `tear` the 28 ms re-send is a torn write the HAL applied anyway: the same holds.
+void expect_spacing_from_the_last_resend(bool tear) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  rig.update(at_ms(10));
+  const Output sent = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(sent).point_index, 1U) << "INCONCLUSIVE";
+  rig.permit(kG1, at_ms(80).ns, at_ms(25));
+  rig.next_verdict_ = hc::HalVerdict::kPermitExpired;
+  const Output again = rig.update(at_ms(28));
+  ASSERT_EQ(seq_of(again), seq_of(sent)) << "INCONCLUSIVE: point 1 was not re-sent";
+  if (tear) rig.core().write_failed();
+  const Output o = rig.update(at_ms(30));
+  ASSERT_EQ(rig.core().status().point_index, 1U) << "INCONCLUSIVE: point 1 was not confirmed";
+  EXPECT_TRUE(rig.core().cycle_record().suppressed);
+  EXPECT_EQ(seq_of(o), seq_of(sent)) << "point 2 followed 2 ms after point 1 was applied";
+  EXPECT_EQ(positions(o), pts[1]);
+  const Output next = rig.update(at_ms(40));
+  EXPECT_EQ(tx_of(next).point_index, 2U);
+  EXPECT_EQ(positions(next), pts[2]);
+}
+
+TEST(Core, SpacingCountsFromTheLastResend) { expect_spacing_from_the_last_resend(false); }
+
+TEST(Core, SpacingCountsFromATornResendTheHalApplied) { expect_spacing_from_the_last_resend(true); }
+
 // An evaluation record that is lost (its seal broken) confirms nothing: the point is written again
 // under its seq, and the HAL's kDuplicate for it on the next sealed record confirms it.
 TEST(Core, LostEvalResendsTheSameSeq) {

@@ -53,6 +53,8 @@
 //        Until then every update writes the same transaction again (same seq and positions, the
 //        current arm and permit fields, resealed); a confirmed point is never written again, and a
 //        refused one is never skipped and never gets a new seq.
+//        The period/2 spacing of the next point counts from the last write of the point, the
+//        re-sends included, because the HAL may apply it at any of them.
 //        The terminal point confirmed, the same update enters final_hold.
 //        end_limit reached first gives end_limit_exceeded, which repeats the last confirmed
 //        transaction (R6), or the hold written before point 0 when no point was confirmed.
