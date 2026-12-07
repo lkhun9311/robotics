@@ -132,13 +132,14 @@ TEST(Core, FirstTransactionOfAnAdoptionIsFresh) {
   EXPECT_FALSE(rig.core().cycle_record().suppressed);
   EXPECT_EQ(tx_of(o).tx.setpoint.id, kG2);
   EXPECT_EQ(positions(o), rig.view_.measured);
-  // Re-arming the same identity after a link drop starts from the measured position too.
+  // Arming after a link drop (under the new link's instance) starts from the measured position too.
   rig.update(at_ms(20));
   rig.reconnect(2, 101, at_ms(25));
   const Output revoked = rig.update(at_ms(30));
   rig.view_.measured[1] += 0.0005;
-  rig.arm(kG2, 1, at_ms(32));
+  rig.arm(authority(101, 2, 2), 1, at_ms(32));
   const Output again = rig.update(at_ms(32));
+  EXPECT_EQ(rig.core().status().adopted, authority(101, 2, 2));
   EXPECT_FALSE(rig.core().cycle_record().suppressed);
   EXPECT_GT(seq_of(again), seq_of(revoked));
   EXPECT_EQ(positions(again), rig.view_.measured);
@@ -762,6 +763,36 @@ TEST(Core, ReplayedRequestRejected) {
   EXPECT_EQ(rig.core().status().last_reject, code(RejectReason::kReplay));
 }
 
+// The link's Hello named manager instance 100.
+// An Arm under another instance's identity is not that link's to give: it is rejected, never
+// adopted, and it still raises the request-id mark.
+TEST(Core, ArmOfAnotherManagerInstanceRejected) {
+  CoreRig rig;
+  const hc::AuthorityId foreign = authority(99, 1, 1);
+  rig.arm(foreign, 5, at_ms(0));
+  EXPECT_EQ(last_reason(rig), code(RejectReason::kIdentityMismatch));
+  const Output idle = rig.update(at_ms(0));
+  EXPECT_FALSE(idle.tx.has_value()) << "a foreign Arm produced a transaction";
+  EXPECT_EQ(rig.core().status().adopted, hc::AuthorityId{});
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kIdle);
+  EXPECT_EQ(rig.core().status().forwarded_request_id, 0U);
+  // Adopted, kG1 stays adopted when a foreign Arm follows, and a trajectory under the foreign
+  // identity is not admitted.
+  rig.arm(kG1, 5, at_ms(1));
+  EXPECT_EQ(last_reason(rig), code(RejectReason::kReplay)) << "the mark did not rise";
+  rig.arm_and_hold(kG1, 6, at_ms(10));
+  const std::uint64_t forwarded = rig.core().status().forwarded_request_id;
+  rig.arm(authority(101, 2, 2), 7, at_ms(30));
+  EXPECT_EQ(last_reason(rig), code(RejectReason::kIdentityMismatch));
+  EXPECT_EQ(rig.core().status().adopted, kG1);
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kHolding);
+  EXPECT_EQ(rig.core().status().forwarded_request_id, forwarded);
+  EXPECT_EQ(try_admit(rig, {authority(101, 2, 2), 1, 1, offsets(kStart, 0, {0.0})}, at_ms(31)),
+            code(RejectReason::kIdentityMismatch));
+  rig.arm(kG1, 7, at_ms(32));
+  EXPECT_EQ(last_reason(rig), code(RejectReason::kReplay)) << "the mark did not rise";
+}
+
 TEST(Core, OlderManagerInstanceRefused) {
   Holding h;
   CoreRig& rig = h.rig;
@@ -778,9 +809,9 @@ TEST(Core, OlderManagerInstanceRefused) {
   EXPECT_TRUE(rig.core().link_refused());
   rig.reconnect(4, 101, at_ms(12));  // a newer one: its own request ids start over
   EXPECT_FALSE(rig.core().link_refused());
-  rig.arm(kG2, 1, at_ms(12));
+  rig.arm(authority(101, 2, 2), 1, at_ms(12));
   rig.update(at_ms(20));
-  EXPECT_EQ(rig.core().status().adopted, kG2);
+  EXPECT_EQ(rig.core().status().adopted, authority(101, 2, 2));
 }
 
 TEST(Core, RejectedAttemptLeavesAdmissionIntact) {

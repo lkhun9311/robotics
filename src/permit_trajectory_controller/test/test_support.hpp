@@ -190,6 +190,8 @@ class Manager {
     }
   }
   bool connected() const { return conn_.has_value(); }
+  // The manager instance its Hello names.
+  std::uint64_t instance() const { return manager_; }
   void close() { conn_.reset(); }
 
   void send(const mi::ManagerMessage& message) {

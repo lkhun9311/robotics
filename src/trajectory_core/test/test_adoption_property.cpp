@@ -14,7 +14,8 @@
 // Every Trajectory the model refuses on identity grounds (kReplay, kNotAdopted, kIdentityMismatch,
 // decided here) is rejected with exactly that reason and never admitted; every other one is either
 // admitted under the model's adopted identity or rejected for a reason that is not an identity one.
-// Every Arm the model does not adopt is rejected as kReplay and changes no adoption.
+// Every Arm the model does not adopt is rejected and changes no adoption: as kReplay, or as
+// kIdentityMismatch when its identity names a manager instance other than the link's Hello.
 // Spacing (D12): a new seq whose positions differ from the previous new seq of the same identity
 // comes at least T/2 after it, except the first transaction of an adoption; a repeated seq repeats
 // its positions exactly.
@@ -52,6 +53,7 @@ struct Coverage {
   int epochs{0};
   int refused_instances{0};
   int suppressed{0};
+  int foreign_arms{0};
   int refusals{0};
 };
 
@@ -78,10 +80,16 @@ class Model {
     }
     return instance_ok_;
   }
-  // D7, D9: returns true when the Arm is adopted.
-  bool arm(const hc::AuthorityId& id, std::uint64_t request_id, Coverage& c) {
-    if (!instance_ok_ || request_id <= highest_request_) return false;
+  // D7, D9: nullopt when the Arm is adopted, else the reason it is rejected.
+  // A request that is not a replay raises the mark whatever follows.
+  std::optional<RejectReason> arm(const hc::AuthorityId& id, std::uint64_t request_id,
+                                  Coverage& c) {
+    if (!instance_ok_ || request_id <= highest_request_) return RejectReason::kReplay;
     highest_request_ = request_id;
+    if (id.manager.value != highest_instance_) {
+      ++c.foreign_arms;
+      return RejectReason::kIdentityMismatch;
+    }
     if (adopted_ && adopted_->generation != id.generation) ++c.generation_changes;
     if (!adopted_ || !(*adopted_ == id)) candidates_.erase(key(id));
     adopted_ = id;
@@ -89,7 +97,7 @@ class Model {
     expect_new_forwarded_ = true;
     first_of_adoption_ = true;
     ++c.arms;
-    return true;
+    return std::nullopt;
   }
   void permit(const hc::AuthorityId& id, std::int64_t expires_ns) {
     if (!instance_ok_) return;
@@ -277,13 +285,18 @@ Coverage run(std::uint64_t seed) {
         if (chance(0.5)) ++session;
         id = authority(instance, session, ++generation);
       }
+      if (chance(0.1)) {
+        // Another manager instance's identity, older or newer than the link's.
+        id = authority(chance(0.5) ? instance - 1 : instance + 1, session, ++generation);
+      }
       const std::uint64_t req =
           chance(0.85) ? ++request
                        : request - std::min(request, static_cast<std::uint64_t>(pick(0, 2)));
       const std::size_t rejects = rig.records<RejectRecord>().size();
       const std::optional<hc::AuthorityId> before = model.adopted();
       rig.arm(id, req, now);
-      if (model.arm(id, req, cov)) {
+      const std::optional<RejectReason> refused = model.arm(id, req, cov);
+      if (!refused) {
         previous = current;
         current = id;
         EXPECT_EQ(rig.core().status().adopted, id) << "update " << k;
@@ -293,7 +306,7 @@ Coverage run(std::uint64_t seed) {
         EXPECT_EQ(after.size(), rejects + 1)
             << "update " << k << ": an Arm neither adopted nor rejected";
         if (after.size() == rejects + 1) {
-          EXPECT_EQ(after.back().reason, RejectReason::kReplay);
+          EXPECT_EQ(after.back().reason, *refused) << "update " << k;
         }
         EXPECT_EQ(rig.core().status().adopted, before.value_or(hc::AuthorityId{}))
             << "update " << k;
@@ -395,6 +408,7 @@ TEST(Core, AdoptionIdentityProperty) {
     EXPECT_GE(c.admissions, 50);
     EXPECT_GE(c.rejections, 50);
     EXPECT_GE(c.generation_changes, 10);
+    EXPECT_GE(c.foreign_arms, 5);
     EXPECT_GE(c.refusals, 100);
     RecordProperty(
         "seed_" + std::to_string(seed),
@@ -402,7 +416,8 @@ TEST(Core, AdoptionIdentityProperty) {
             std::to_string(c.rejections) + " rejections, " + std::to_string(c.generation_changes) +
             " generation changes, " + std::to_string(c.epochs) + " epochs (" +
             std::to_string(c.refused_instances) + " refused), " + std::to_string(c.suppressed) +
-            " suppressed, " + std::to_string(c.refusals) + " refusals");
+            " suppressed, " + std::to_string(c.foreign_arms) + " foreign arms, " +
+            std::to_string(c.refusals) + " refusals");
   }
 }
 

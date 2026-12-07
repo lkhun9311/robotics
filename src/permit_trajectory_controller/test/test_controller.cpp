@@ -302,11 +302,13 @@ class Rig {
     ASSERT_TRUE(eventually([&] { return controller_->received() >= n; }))
         << "the I/O thread queued " << controller_->received() << " of " << n;
   }
-  // Hello, Arm kG1 (request 1) and a permit for 48 ms, then one update: following, present 1.
+  // Hello, Arm (request 1) and a permit for 48 ms, then one update: following, present 1.
+  // The identity is kG1's session and generation under m's own instance (kG1 for instance 100).
   void adopt(Manager& m, std::uint64_t base = 0) {
+    const hc::AuthorityId id = authority(m.instance(), 1, 1);
     m.hello();
-    m.arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
-    m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+    m.arm(id, 1, (fake_now() + rc::milliseconds(1000)).ns);
+    m.permit(id, (fake_now() + rc::milliseconds(48)).ns);
     wait_received(base + 3);
     update();
     ASSERT_EQ(h.cmd<std::uint8_t>("permit/present"), 1) << "INCONCLUSIVE: no permit relayed";
@@ -1261,7 +1263,7 @@ TEST(PermitTrajectoryController, StatusReachesManager) {
     EXPECT_EQ(got[k].header.msg_seq, k + 1) << "Status msg_seq counts from 1";
   }
   const mi::Status& s = got.back().status;
-  EXPECT_EQ(s.adopted, kG1);
+  EXPECT_EQ(s.adopted, authority(300, 1, 1));
   EXPECT_EQ(s.manager_request_id, 1U);
   EXPECT_EQ(s.forwarded_request_id, rig.h.cmd64("arm", "request_id"));
   EXPECT_EQ(s.output_state, mi::OutputState::kFollowing);
@@ -1377,8 +1379,8 @@ TEST(PermitTrajectoryController, HelloQueuedBetweenEpochReadAndDrainIsKept) {
   ASSERT_NE(g_late_owner, nullptr) << "INCONCLUSIVE: the hook did not run";
   EXPECT_EQ(rig.c().last_cycle().epoch, 1U) << "the update did not move to the new owner's epoch";
   // The Hello was taken: the owner's Arm and Permit are adopted and relayed.
-  g_late_owner->arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
-  g_late_owner->permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  g_late_owner->arm(authority(400, 1, 1), 1, (fake_now() + rc::milliseconds(1000)).ns);
+  g_late_owner->permit(authority(400, 1, 1), (fake_now() + rc::milliseconds(48)).ns);
   rig.wait_received(3);
   rig.update();
   EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 1)

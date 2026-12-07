@@ -224,6 +224,12 @@ void ControllerCore::on_arm(const mi::Header& header, const mi::Arm& arm, rc::Mo
     return;
   }
   highest_request_id_ = arm.request_id;
+  // The link's Hello named its manager instance; an identity of another instance is not this link's
+  // to adopt.
+  if (link_manager_ != arm.id.manager.value) {
+    reject(RejectReason::kIdentityMismatch, header, arm.id, 0);
+    return;
+  }
   // D10.
   const std::uint64_t clock = now.ns > 0 ? static_cast<std::uint64_t>(now.ns) : 0;
   const std::uint64_t forwarded = clock > last_forwarded_ ? clock : last_forwarded_ + 1;
