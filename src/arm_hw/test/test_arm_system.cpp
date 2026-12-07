@@ -928,6 +928,8 @@ TEST(HalTrace, WriteErrorsFailFinish) {
       << "finish reported success after every line was lost";
   EXPECT_FALSE(trace->running()) << "the writer thread did not end";
   EXPECT_GT(trace->write_failures(), 0U);
+  EXPECT_FALSE(trace->finish(mono_now(), rc::milliseconds(1000)))
+      << "a second finish forgot the lost lines";
 }
 
 // The hardware's cleanup says the trace lost lines, once; the trace is closed, so a retry passes.

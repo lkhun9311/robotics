@@ -231,7 +231,7 @@ void HalTrace::activate(std::int64_t t_ns) {
 }
 
 bool HalTrace::finish(rc::MonoTime t, rc::Duration timeout) {
-  if (!thread_.joinable()) return true;
+  if (!thread_.joinable()) return write_failures() == 0;
   State& s = *state_;
   {
     std::unique_lock<std::mutex> lock(s.mu);
