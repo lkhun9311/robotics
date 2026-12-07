@@ -58,9 +58,11 @@
 //        A refused point is never skipped and never gets a new seq.
 //        The period/2 spacing of the next point counts from the last write of the point, the
 //        re-sends included, because the HAL may apply it at any of them.
-//        The terminal point confirmed, the same update enters final_hold.
+//        The terminal point confirmed before end_limit, the same update enters final_hold.
 //        end_limit reached first gives end_limit_exceeded, which repeats the last confirmed
 //        transaction (R6), or the hold written before point 0 when no point was confirmed.
+//        A confirmation taken at or after end_limit still counts, so the transaction repeated is
+//        the point it confirmed, the terminal one included: the HAL applied it.
 //        Status.output is the positions of the transaction repeated.
 //        Status.point_index is the last confirmed point.
 //        Status.progress_seq is the last transaction counted as written: a torn write
@@ -204,7 +206,8 @@ class ControllerCore {
   void fill_cycle(const HalView& view, runtime_core::MonoTime now, const Output& out,
                   bool suppressed, bool eval_ok);
   // D12: takes the confirmation of the pending point from this update's accepted evaluation record.
-  void confirm(bool eval_ok);
+  // The terminal point confirmed before end_limit enters final_hold; at or after it, it does not.
+  void confirm(bool eval_ok, runtime_core::MonoTime now);
 
   // What counted as written when an update began; write_failed() puts it back.
   struct Written {

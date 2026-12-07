@@ -970,6 +970,65 @@ TEST(Core, EndLimitRepeatsTheLastConfirmedTransaction) {
   EXPECT_EQ(rig.core().status().point_index, 1U);
 }
 
+// R5-L3: the deadline is checked before a confirmation can enter final_hold.
+// The terminal point is written at 60 ms, refused at 70 ms and confirmed by the update at `at`.
+// Before end_limit that update enters final_hold.
+// At or after end_limit it gives end_limit_exceeded, which repeats the terminal transaction: the
+// HAL confirmed it, so it is the last confirmed transaction (R6).
+struct LateTerminal {
+  CoreRig& rig;
+  std::vector<mi::Point> pts;
+  Output terminal;
+  Output confirming;
+};
+LateTerminal confirm_terminal_at(Holding& h, rc::MonoTime at) {
+  CoreRig& rig = h.rig;
+  LateTerminal r{rig, offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003}), {}, {}};
+  TrajectorySpec s{kG1, 1, 1, r.pts};
+  s.end_limit_ns = at_ms(80).ns;
+  EXPECT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  for (const std::int64_t ms : {10, 20, 30, 40, 50}) rig.update(at_ms(ms));
+  r.terminal = rig.update(at_ms(60));
+  EXPECT_EQ(tx_of(r.terminal).point_index, 5U) << "INCONCLUSIVE";
+  rig.next_verdict_ = hc::HalVerdict::kPermitExpired;
+  const Output resent = rig.update(at_ms(70));
+  EXPECT_EQ(seq_of(resent), seq_of(r.terminal)) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kExecuting) << "INCONCLUSIVE";
+  // The HAL applies the re-send of 70 ms; its kSend record reaches the update at `at`.
+  r.confirming = rig.update(at);
+  return r;
+}
+
+TEST(Core, TerminalConfirmedJustBeforeEndLimitEntersFinalHold) {
+  Holding h;
+  const LateTerminal r = confirm_terminal_at(h, at_ms(80) - rc::Duration{1});
+  const mi::Status s = r.rig.core().status();
+  EXPECT_EQ(s.output_state, mi::OutputState::kFinalHold);
+  EXPECT_GT(seq_of(r.confirming), seq_of(r.terminal)) << "final_hold writes a fresh seq";
+  EXPECT_EQ(positions(r.confirming), r.pts[5]);
+  EXPECT_EQ(s.point_index, 5U);
+}
+
+TEST(Core, TerminalConfirmedAtOrAfterEndLimitIsEndLimitExceeded) {
+  for (const rc::MonoTime at : {at_ms(80), at_ms(80) + rc::Duration{1}, at_ms(85)}) {
+    Holding h;
+    const LateTerminal r = confirm_terminal_at(h, at);
+    const std::int64_t ns = (at - at_ms(80)).ns;
+    const mi::Status s = r.rig.core().status();
+    EXPECT_EQ(s.output_state, mi::OutputState::kEndLimitExceeded) << ns << " ns past end_limit";
+    EXPECT_EQ(seq_of(r.confirming), seq_of(r.terminal)) << ns << " ns: not the terminal tx";
+    EXPECT_EQ(positions(r.confirming), r.pts[5]) << ns;
+    EXPECT_EQ(tx_of(r.confirming).point_index, 5U) << ns;
+    EXPECT_EQ(s.point_index, 5U) << ns;
+    EXPECT_EQ(s.output, r.pts[5]) << ns;
+    EXPECT_FALSE(s.goal_reached) << ns;
+    // It stays there, repeating the terminal transaction.
+    const Output next = r.rig.update(at + kT);
+    EXPECT_EQ(r.rig.core().status().output_state, mi::OutputState::kEndLimitExceeded) << ns;
+    EXPECT_EQ(seq_of(next), seq_of(r.terminal)) << ns;
+  }
+}
+
 // After end_limit the output repeats only what counts as written: a point whose write was torn is
 // never written at or after end_limit (R6, B6b).
 TEST(Core, EndLimitNeverWritesATornPoint) {

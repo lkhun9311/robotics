@@ -363,7 +363,7 @@ void ControllerCore::evaluate_goal(const HalView& view) {
   goal_reached_ = goal_count_ >= config_.goal_samples;
 }
 
-void ControllerCore::confirm(bool eval_ok) {
+void ControllerCore::confirm(bool eval_ok, rc::MonoTime now) {
   if (state_ != State::kExecuting || !has_pending_ || !eval_ok) return;
   const auto verdict = static_cast<hc::HalVerdict>(last_eval_.verdict);
   if (last_eval_.seq != pending_.tx.setpoint.snapshot.source_seq ||
@@ -375,12 +375,16 @@ void ControllerCore::confirm(bool eval_ok) {
   confirmed_ = pending_;
   last_ = pending_;
   output_ = pending_.tx.setpoint.snapshot.position;
-  if (next_index_ + 1 == count_) {
-    terminal_seq_ = pending_.tx.setpoint.snapshot.source_seq;
-    state_ = State::kFinalHold;
-  } else {
+  if (next_index_ + 1 != count_) {
     ++next_index_;
+    return;
   }
+  // The deadline comes first.
+  // The terminal point confirmed at or after end_limit stays executing, so this update gives
+  // end_limit_exceeded, which repeats the terminal transaction just confirmed.
+  if (now >= end_limit_) return;
+  terminal_seq_ = pending_.tx.setpoint.snapshot.source_seq;
+  state_ = State::kFinalHold;
 }
 
 Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
@@ -409,7 +413,7 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     last_eval_ = e;
   }
   eval_ok_ = eval_ok;
-  confirm(eval_ok);
+  confirm(eval_ok, now);
   before_ = Written{last_, output_, last_fresh_at_, adoption_unwritten_, written_since_activation_};
 
   // The positions this update wants, the pending point again, the last confirmed transaction (R6),
