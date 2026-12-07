@@ -547,7 +547,12 @@ ArmSystem::CallbackReturn ArmSystem::on_configure(const rclcpp_lifecycle::State&
                         rc::milliseconds(params_.timing.max_feedback_age_ms)},
         params_.limits, rc::milliseconds(params_.timing.lease_ms));
   } catch (const std::exception& e) {
+    // The refused Hal left the backend here (Hal's constructor takes it only on success).
+    // As at every other drop, its thread stops first and its queued dispatches are traced.
+    if (!stop_backend(kJoinTimeout)) pin_library();
+    collect_dispatches();
     forget_backend();
+    backend.reset();
     return fail(std::string("cannot build the Hal: ") + e.what());
   }
   error_reported_ = false;

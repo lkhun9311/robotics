@@ -1157,6 +1157,48 @@ TEST(CanopenArmHw, TraceKeepsDispatchesAcrossOnError) {
   std::remove(path.c_str());
 }
 
+// What the worker dispatched after the last read() is still traced when the plugin is destroyed
+// without a cleanup: ~CanopenArmHw stops the worker, then takes its queued dispatch records.
+TEST(CanopenArmHw, DestructorTracesQueuedDispatches) {
+  SimBus sim;
+  const std::string path = trace_path("canopen_destroyed");
+  at::UrdfOptions o = canopen_urdf();
+  o.params["hal_trace_path"] = path;
+  std::uint64_t last = 0;
+  {
+    Component c(canopen(), o);
+    c.arm();
+    c.read();
+    const hc::Joints at = c.joints();
+    for (std::uint64_t k = 1; k <= 10; ++k) {
+      c.read();
+      c.grant_permit();
+      c.setpoint(k, at);
+      ASSERT_EQ(c.write(), hi::return_type::OK);
+      std::this_thread::sleep_for(Ms(10));
+    }
+    ASSERT_EQ(c.verdict(), hc::HalVerdict::kSend)
+        << "INCONCLUSIVE: the last write was not sent (" << hc::to_string(c.verdict()) << ")";
+    last = 10;
+    // No read() from here: what the worker dispatches now stays in its queue.
+    std::this_thread::sleep_for(Ms(30));
+    must_return("the destructor", [&] { c.owner().reset(); });
+  }
+  const std::vector<Line> lines = read_trace(path);
+  expect_shape(lines);
+  std::set<std::uint64_t> approved;
+  for (const Line& l : lines) {
+    if (l.at("kind") == "dispatch" && l.at("approved") == "true") {
+      approved.insert(u(l, "source_seq"));
+    }
+  }
+  EXPECT_TRUE(approved.contains(last))
+      << "seq " << last << ", sent before the destructor, was never traced as dispatched";
+  EXPECT_EQ(u(lines.back(), "dispatches"), count(lines, "dispatch"));
+  EXPECT_EQ(u(lines.back(), "trace_overflow"), 0U);
+  std::remove(path.c_str());
+}
+
 // ---- through hardware_interface::ResourceManager ----
 
 namespace {

@@ -158,11 +158,6 @@ const char* to_string(ArmState state) {
 
 namespace {
 
-std::unique_ptr<Backend> require_backend(std::unique_ptr<Backend> backend) {
-  if (backend == nullptr) throw std::invalid_argument("Hal: backend is null");
-  return backend;
-}
-
 std::string describe_missing(const std::vector<rc::Missing>& missing) {
   std::string out = "missing capabilities:";
   for (const rc::Missing& m : missing) {
@@ -176,16 +171,17 @@ std::string describe_missing(const std::vector<rc::Missing>& missing) {
 
 }  // namespace
 
-Hal::Hal(std::unique_ptr<Backend> backend, rc::Requirements requirements,
+Hal::Hal(std::unique_ptr<Backend>&& backend, rc::Requirements requirements,
          rc::GuardConfig guard_config, rc::JointLimits<kJoints> limits, rc::Duration lease)
-    : backend_(require_backend(std::move(backend))),
-      requirements_(requirements),
+    : requirements_(requirements),
       guard_config_(guard_config),
       guard_(guard_config, limits),
       lease_(lease) {
+  if (backend == nullptr) throw std::invalid_argument("Hal: backend is null");
   if (lease_.ns <= 0 || lease_ > kMaxLease) {
     throw std::invalid_argument("Hal: lease must be in (0, 48 ms]");
   }
+  backend_ = std::move(backend);
 }
 
 Hal::OpSlot& Hal::post(OpKind kind) {

@@ -49,7 +49,9 @@ class Hal {
  public:
   // Throws std::invalid_argument on a null backend or a lease outside (0, kMaxLease], and
   // whatever HalGuard throws on an invalid guard configuration or limits.
-  Hal(std::unique_ptr<Backend> backend, runtime_core::Requirements requirements,
+  // Takes `backend` only once every check has passed: after a throw it is still the caller's, so
+  // the caller can stop it and collect what it queued before dropping it.
+  Hal(std::unique_ptr<Backend>&& backend, runtime_core::Requirements requirements,
       runtime_core::GuardConfig guard_config, runtime_core::JointLimits<kJoints> limits,
       runtime_core::Duration lease = kMaxLease);
 
