@@ -2,11 +2,12 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!--
   The six-joint arm under ros2_control with an arm_hw plugin (C12): the UR5e joint names, no
-  geometry. Every GPIO command interface has an explicit initial_value of 0 (ros2_control 4.48.1
-  would otherwise start an integer handle at its maximum); 64-bit values travel as uint32 halves.
+  geometry.
+  Every GPIO command interface has an explicit initial_value of 0 (ros2_control 4.48.1 would
+  otherwise start an integer handle at its maximum); 64-bit values travel as uint32 halves.
   The controller writes seal/digest last, over every value it wrote; the plugin acts on nothing
-  whose seal does not match (hal_contract/transaction.hpp). hal_trace_path, when not empty, is
-  where the plugin writes its HAL trace (JSON lines).
+  whose seal does not match (hal_contract/transaction.hpp).
+  hal_trace_path, when not empty, is where the plugin writes its HAL trace (JSON lines).
   xacro arm_hw.urdf.xacro plugin:=arm_hw/CanopenArmHw can_interface:=vcan_host ...
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="arm">

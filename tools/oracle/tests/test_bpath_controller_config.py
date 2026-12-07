@@ -2,8 +2,9 @@
 """robot_bringup/config/bpath_controllers.yaml against the arm's URDF (R5-7).
 
 The controller admits a trajectory only inside position_min/position_max; the hardware's guard
-refuses outside the URDF's position command min/max. The two must be the same bounds, joint by
-joint, in the controller's joint order, or one layer refuses what the other admitted.
+refuses outside the URDF's position command min/max.
+The two must be the same bounds, joint by joint, in the controller's joint order, or one layer
+refuses what the other admitted.
 The URDF is expanded with xacro, so a per-joint override in the xacro is seen too.
 """
 from pathlib import Path

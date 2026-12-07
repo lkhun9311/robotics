@@ -4,8 +4,7 @@
 data/controller_trace_unit.jsonl is the trace of permit_trajectory_controller's
 PermitTrajectoryController.TraceRecordsEveryUpdate (one link, arm, hold freeze, one admitted and
 one rejected trajectory, 30 updates, deactivate, the link dropped at cleanup), saved by running
-that test with
-PTC_TRACE_SAMPLE_OUT=<path>.
+that test with PTC_TRACE_SAMPLE_OUT=<path>.
 """
 import json
 from pathlib import Path
