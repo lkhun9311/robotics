@@ -22,8 +22,11 @@ bool make_address(std::string_view path, sockaddr_un& addr) {
   return true;
 }
 
+// Never blocks: a blocking AF_UNIX connect waits without a timeout while the listener's backlog
+// is full, so a stuck listener would hang the caller.
+// A full backlog fails with EAGAIN instead.
 int connect_fd(const sockaddr_un& addr) {
-  const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
   int rc = 0;
   do {
@@ -95,7 +98,7 @@ std::optional<LinkFault> LinkSequencer::accept(const Header& header) {
 }
 
 std::optional<Header> LinkSequencer::next_status_header(std::uint64_t sent_ns) {
-  if (!greeted_) return std::nullopt;
+  if (!greeted_ || fault_) return std::nullopt;
   Header h;
   h.kind = Kind::kStatus;
   h.manager = manager_;
@@ -225,8 +228,9 @@ ListenResult Listener::open(std::string_view path) {
       if (::unlink(addr.sun_path) != 0 && errno != ENOENT) {
         return failure(ListenError::kSystem, errno);
       }
-    } else if (errno == EPROTOTYPE) {
-      // A socket of another type answers there; it is not ours to remove.
+    } else if (errno == EAGAIN || errno == EINPROGRESS || errno == EPROTOTYPE) {
+      // A listener with a full backlog, or a socket of another type, is alive there.
+      // It is not ours to remove.
       return failure(ListenError::kInUse);
     } else if (errno != ENOENT) {
       return failure(ListenError::kSystem, errno);

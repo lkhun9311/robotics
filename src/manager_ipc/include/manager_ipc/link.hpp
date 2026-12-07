@@ -39,7 +39,7 @@ class LinkSequencer {
 
   // The header of the next Status on this link: the Hello's manager and link_session, and the
   // controller's own msg_seq counting from 1.
-  // Nothing before Hello.
+  // Nothing before Hello, and nothing once a fault has dropped the link.
   std::optional<Header> next_status_header(std::uint64_t sent_ns);
 
  private:
@@ -142,6 +142,7 @@ struct ListenResult {
 };
 
 // The manager's side: connects to the listener at `path`.
+// Never blocks: a listener whose backlog is full gives nothing, as does a missing one.
 std::optional<Connection> connect_client(std::string_view path);
 
 }  // namespace manager_ipc

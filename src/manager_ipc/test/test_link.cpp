@@ -95,6 +95,9 @@ TEST_F(Link, StatusHeadersUseTheLinkAndTheirOwnSequence) {
   EXPECT_EQ(a->msg_seq, 1u);
   EXPECT_EQ(a->sent_ns, 100u);
   EXPECT_EQ(b->msg_seq, 2u);
+  // A fault drops the link: no Status is sent on it any more.
+  ASSERT_EQ(s.accept(h(mi::Kind::kPermit, 5, 7, 8)), mi::LinkFault::kSeqGap);
+  EXPECT_FALSE(s.next_status_header(300).has_value());
 }
 
 TEST(LinkOwner, FirstAcceptOwnsAndBumpsEpoch) {

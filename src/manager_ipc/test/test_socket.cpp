@@ -132,7 +132,7 @@ TEST_F(Link, LivePathRefused) {
   ASSERT_TRUE(readable(first.listener->fd()));
   int accepted = 0;
   while (first.listener->accept()) ++accepted;
-  EXPECT_GE(accepted, 1);
+  EXPECT_EQ(accepted, 2);
 
   // A path that is not a socket is never removed.
   const std::string file = dir_ + "/plain";
@@ -144,6 +144,32 @@ TEST_F(Link, LivePathRefused) {
 
   auto too_long = mi::Listener::open(dir_ + "/" + std::string(200, 'a'));
   EXPECT_EQ(too_long.error, mi::ListenError::kPathTooLong);
+}
+
+// A listener that never accepts: once its backlog is full, neither a client nor a second open may
+// wait for it.
+// SIGALRM ends the test binary if either call blocks.
+TEST_F(Link, FullBacklogNeverBlocks) {
+  auto live = mi::Listener::open(path_);
+  ASSERT_TRUE(live.listener);
+  ::alarm(10);
+  std::vector<mi::Connection> queued;
+  std::optional<mi::Connection> next;
+  while (queued.size() < 64 && (next = mi::connect_client(path_))) {
+    queued.push_back(std::move(*next));
+  }
+  EXPECT_FALSE(next.has_value());
+  EXPECT_GT(queued.size(), 0u);
+  EXPECT_LT(queued.size(), 64u);
+  auto second = mi::Listener::open(path_);
+  ::alarm(0);
+  EXPECT_FALSE(second.listener);
+  EXPECT_EQ(second.error, mi::ListenError::kInUse);
+  EXPECT_TRUE(std::filesystem::exists(path_));
+  // The live listener still serves the connections it queued.
+  int accepted = 0;
+  while (live.listener->accept()) ++accepted;
+  EXPECT_EQ(static_cast<std::size_t>(accepted), queued.size());
 }
 
 TEST_F(Link, ListenerUnlinksItsPathOnly) {
