@@ -839,6 +839,37 @@ TEST(PermitTrajectoryController, HelloQueuedBetweenEpochReadAndDrainIsKept) {
   g_late_owner.reset();
 }
 
+// FR-M1 (kept behaviour): a Hello, Arm and Permit the owner sent while the controller was inactive
+// are taken by the first update after activation.
+// The permit is relayed unchanged: its expiry is the manager's, never moved, so it bounds its use.
+TEST(PermitTrajectoryController, MessagesQueuedBeforeActivationAreTakenAfterIt) {
+  ClockScope clock;
+  Rig rig;
+  ASSERT_TRUE(rig.configure()) << rig.c().last_error();
+  rig.claim();
+  Manager m(rig.ipc());
+  ASSERT_TRUE(m.connected());
+  m.hello();
+  m.arm(kG1, 1, (fake_now() + rc::milliseconds(1000)).ns);
+  const std::int64_t expires = (fake_now() + rc::milliseconds(48)).ns;
+  m.permit(kG1, expires);
+  rig.wait_received(3);
+  advance(rc::milliseconds(20));
+  ASSERT_TRUE(rig.activate()) << rig.c().last_error();
+  rig.update();
+  EXPECT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 1) << "the queued permit was not relayed";
+  EXPECT_EQ(rig.h.cmd_id("permit"), kG1);
+  EXPECT_EQ(rig.h.cmd64("permit", "expires_ns"), static_cast<std::uint64_t>(expires))
+      << "the queued permit was not relayed unchanged";
+  EXPECT_NE(rig.h.cmd64("arm", "request_id"), 0U) << "the queued arm was not forwarded";
+  // Past its expiry the permit is still the manager's value: never extended by the controller.
+  while (fake_now().ns <= expires) {
+    rig.update();
+    EXPECT_EQ(rig.h.cmd64("permit", "expires_ns"), static_cast<std::uint64_t>(expires));
+  }
+  EXPECT_LT(rig.h.cmd64("permit", "expires_ns"), static_cast<std::uint64_t>(fake_now().ns));
+}
+
 TEST(PermitTrajectoryController, ActivateRefusedAfterFailedCleanup) {
   ClockScope clock;
   Rig rig;
