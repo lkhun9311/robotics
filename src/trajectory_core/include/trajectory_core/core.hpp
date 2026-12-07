@@ -16,8 +16,8 @@
 //
 // The ROS shell calls, once per update:
 //   observe_epoch(LinkOwner epoch), accept() for each queued RX record in order, update(), then
-//   writes every command interface of Output::tx with seal/digest last, calls write_failed() if
-//   any of those writes failed, and reads cycle_record() and status().
+//   writes every command interface of Output::tx with seal/digest last, calls write_failed() if any
+//   of those writes failed, and reads cycle_record() and status().
 // After construction and on_activate(), accept() and update() do not allocate, lock or do I/O;
 // the trace sink, if set, is called synchronously from them.
 //
@@ -127,8 +127,8 @@ class ControllerCore {
   Output update(const HalView& view, runtime_core::MonoTime now);
   // A command interface write of the transaction the last update() returned failed (v5 D16).
   // The HAL refuses that torn transaction whole, so a trajectory point it carried was not applied:
-  // the next update writes the same point again, under a fresh seq (D12: positions unchanged, so
-  // no spacing applies).
+  // the next update writes the same point again, under a fresh seq (D12: positions unchanged, so no
+  // spacing applies).
   // Does nothing when that transaction advanced no point.
   void write_failed();
 

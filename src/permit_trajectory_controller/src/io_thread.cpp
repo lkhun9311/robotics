@@ -58,11 +58,6 @@ struct IoThread::State {
     g_states_alive.fetch_sub(1);
   }
 
-  // The I/O thread formats every trace line and the writer thread writes them, so a write that
-  // blocks (a full disk, a FIFO nobody reads) never holds up the link: a drop still advances the
-  // epoch at once.
-  // The lines keep the order the I/O thread gives them.
-
   // ---- the hand-offs (control thread on the other side) ----
   RxRing rx;
   TraceRing trace;
@@ -77,7 +72,10 @@ struct IoThread::State {
   // Lines that could not be formatted, queued for the writer or written, and failed flushes
   // (counted in trace_overflow).
   std::atomic<std::uint64_t> write_failures{0};
-  // I/O thread to writer thread.
+  // I/O thread to writer thread: the I/O thread formats every trace line and the writer thread
+  // writes them, so a write that blocks (a full disk, a FIFO nobody reads) never holds up the link,
+  // and a drop still advances the epoch at once.
+  // The lines keep the order the I/O thread gives them.
   trajectory_core::SpscRing<Line, kLineSlots> lines;
   std::atomic<bool> writer_stop{false};
 

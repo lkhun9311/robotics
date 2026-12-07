@@ -23,9 +23,9 @@
 //     a decode error, a sequencing fault, a peer close or a full RX ring drops the link: the epoch
 //     advances (LinkOwner::on_close) before the socket closes;
 //   - sends the newest Status from the latest-value slot, at most every kStatusPeriod;
-//   - formats the trace ring as JSON lines (trace_writer.hpp), with its own link records, and
-//     hands them in order to a second thread, the trace writer, which alone writes the file and
-//     writes exit last;
+//   - formats the trace ring as JSON lines (trace_writer.hpp), with its own link records, and hands
+//     them in order to a second thread, the trace writer, which alone writes the file and writes
+//     exit last;
 //     an owned link is dropped (link down, reason shutdown) before exit.
 //     A trace write that blocks holds up only the writer: the link, and so a revocation, never
 //     waits for the file.
@@ -99,8 +99,8 @@ class IoThread {
   bool stopping() const;
   // Running and not asked to finish.
   bool serving() const;
-  // Trace lines that could not be formatted, queued for the writer or written, and failed
-  // flushes; exit's trace_overflow counts them with the ring's drops.
+  // Trace lines that could not be formatted, queued for the writer or written, and failed flushes;
+  // exit's trace_overflow counts them with the ring's drops.
   std::uint64_t write_failures() const;
 
   struct State;

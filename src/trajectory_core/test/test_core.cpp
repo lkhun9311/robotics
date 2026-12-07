@@ -243,8 +243,8 @@ TEST(Core, AdvanceNeedsHalfPeriod) {
   EXPECT_GT(seq_of(out[3]), seq_of(out[2]));
 }
 
-// A torn write of a point (v5 D16) puts that point back: the next update writes it again under
-// a fresh seq, never suppressed, and no point is skipped, the terminal one included.
+// A torn write of a point (v5 D16) puts that point back: the next update writes it again under a
+// fresh seq, never suppressed, and no point is skipped, the terminal one included.
 TEST(Core, WriteFailedRetriesThePoint) {
   Holding h;
   CoreRig& rig = h.rig;
