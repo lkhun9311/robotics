@@ -232,7 +232,9 @@ class ArmSystem : public hardware_interface::SystemInterface {
 // runs when the destructor starts, it first marks this library RTLD_NODELETE, so a later dlclose
 // (class_loader unloading the plugin) leaves it mapped and the detached thread can finish.
 // The library then stays loaded until the process exits.
-class CanopenArmHw : public ArmSystem {
+// Final: the destructor's calls to stop_backend, collect_dispatches and forget_backend are this
+// class's own by construction (tests vary the transport through testing::TransportFactory).
+class CanopenArmHw final : public ArmSystem {
  public:
   CanopenArmHw() = default;
   ~CanopenArmHw() override;
