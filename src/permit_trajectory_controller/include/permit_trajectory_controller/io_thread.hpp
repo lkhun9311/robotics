@@ -23,16 +23,22 @@
 //     a decode error, a sequencing fault, a peer close or a full RX ring drops the link: the epoch
 //     advances (LinkOwner::on_close) before the socket closes;
 //   - sends the newest Status from the latest-value slot, at most every kStatusPeriod;
-//   - writes the trace ring as JSON lines (trace_writer.hpp), its own link records, and exit last;
+//   - formats the trace ring as JSON lines (trace_writer.hpp), with its own link records, and
+//     hands them in order to a second thread, the trace writer, which alone writes the file and
+//     writes exit last;
 //     an owned link is dropped (link down, reason shutdown) before exit.
+//     A trace write that blocks holds up only the writer: the link, and so a revocation, never
+//     waits for the file.
+//     Lines that find the writer's queue full are dropped and counted in exit's trace_overflow.
 //
 // The control thread (update()) is the only consumer of the RX ring, the only producer of the
 // trace ring and the only writer of the status slot; none of them blocks, locks or allocates.
 //
 // LIFETIME (as canopen_backend::Worker and arm_hw::HalTrace): everything the thread touches lives
 // in one shared_ptr<State> that the thread also holds.
-// finish() asks the thread to drain the trace, write exit and end, and joins within a timeout;
-// false (retryable) while it still runs.
+// finish() asks the thread to drain the trace, end the writer (which writes exit) and end, and
+// joins within a timeout; false (retryable) while it still runs, a writer blocked on the file
+// included.
 // The destructor gives a thread that was never asked to finish 1 s, then detaches it; the thread
 // then keeps its state alive until it ends.
 // Its code is in the plugin library, so an owner that lets it detach must pin the library.
@@ -93,8 +99,8 @@ class IoThread {
   bool stopping() const;
   // Running and not asked to finish.
   bool serving() const;
-  // Trace lines that could not be formatted or written, and failed flushes; exit's trace_overflow
-  // counts them with the ring's drops.
+  // Trace lines that could not be formatted, queued for the writer or written, and failed
+  // flushes; exit's trace_overflow counts them with the ring's drops.
   std::uint64_t write_failures() const;
 
   struct State;

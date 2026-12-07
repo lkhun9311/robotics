@@ -2,13 +2,20 @@
 // The controller over loaned handles built from the arm's URDF, with a real manager link on a
 // temporary socket, one fake clock, and (for the seal) a real hal_contract::Hal over the
 // in-process DirectBackend reading the same handles the hardware would.
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -534,6 +541,94 @@ TEST(PermitTrajectoryController, TornWriteRetriesTheSamePoint) {
   std::vector<std::uint32_t> expected(points.size());
   for (std::size_t k = 0; k < expected.size(); ++k) expected[k] = static_cast<std::uint32_t>(k);
   EXPECT_EQ(whole, expected);
+}
+
+namespace {
+
+// The read end of a FIFO that nobody reads until drain(), then everything until the writer closes
+// it.
+// Declared before the controller's Rig, so the reading goes on while the Rig cleans up.
+class FifoReader {
+ public:
+  explicit FifoReader(const std::string& path)
+      : fd_(::open(path.c_str(), O_RDONLY | O_NONBLOCK)), thread_([this] { run(); }) {}
+  ~FifoReader() {
+    drain();
+    thread_.join();
+    if (fd_ >= 0) ::close(fd_);
+  }
+  FifoReader(const FifoReader&) = delete;
+  FifoReader& operator=(const FifoReader&) = delete;
+  int fd() const { return fd_; }
+  void drain() { go_.store(true); }
+
+ private:
+  void run() {
+    while (!go_.load()) std::this_thread::sleep_for(Ms(1));
+    std::array<char, 4096> buf{};
+    while (fd_ >= 0) {
+      const ssize_t n = ::read(fd_, buf.data(), buf.size());
+      if (n == 0) return;
+      if (n < 0 && errno != EAGAIN && errno != EINTR) return;
+      if (n < 0) std::this_thread::sleep_for(Ms(1));
+    }
+  }
+  int fd_;
+  std::atomic<bool> go_{false};
+  std::thread thread_;
+};
+
+// Starts the reader when the test body ends, however it ends, before the Rig cleans up.
+struct DrainAtExit {
+  FifoReader& reader;
+  ~DrainAtExit() { reader.drain(); }
+};
+
+}  // namespace
+
+// The trace file is a FIFO whose reader stopped reading: writes to it block.
+// Revocation still reaches the transaction: closing the manager link clears the permit.
+TEST(PermitTrajectoryController, StalledTraceDoesNotDelayRevocation) {
+  ClockScope clock;
+  TempDir fifo_dir;
+  const std::string fifo = fifo_dir.file("trace.fifo");
+  ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
+  // Open before the controller, so its open of the FIFO for writing does not wait.
+  FifoReader reader(fifo);
+  ASSERT_GE(reader.fd(), 0) << std::strerror(errno);
+  Rig rig([&](std::vector<rclcpp::Parameter>& p) {
+    for (rclcpp::Parameter& x : p) {
+      if (x.get_name() == "trace_path") x = rclcpp::Parameter("trace_path", fifo);
+    }
+  });
+  DrainAtExit drain_at_exit{reader};
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  // Each update writes a cycle line of about 1 kB, and nothing reads them: 1000 updates fill the
+  // pipe and then the lines waiting for the file.
+  const int capacity = ::fcntl(reader.fd(), F_GETPIPE_SZ);
+  ASSERT_GT(capacity, 0);
+  for (int k = 0; k < 1000; ++k) rig.update();
+  int queued = 0;
+  ASSERT_TRUE(eventually([&] {
+    return ::ioctl(reader.fd(), FIONREAD, &queued) == 0 && queued >= capacity / 2;
+  })) << "INCONCLUSIVE: the trace pipe holds "
+      << queued << " of " << capacity << " bytes";
+  // Lines that found no room are dropped and counted, never waited for.
+  EXPECT_TRUE(eventually([&] { return rig.c().trace_write_failures() > 0; }))
+      << "no trace line was dropped: the stalled file held up the I/O thread";
+  ASSERT_EQ(rig.h.cmd<std::uint8_t>("permit/present"), 1) << "INCONCLUSIVE: no permit";
+  const std::uint64_t epoch = rig.c().link_epoch();
+  m.close();
+  // The bound of DisconnectClearsPermitAtNextUpdate: the epoch moves within 3 s, the next update
+  // revokes.
+  const bool revoked = eventually([&] {
+    rig.update();
+    return rig.h.cmd<std::uint8_t>("permit/present") == 0;
+  });
+  EXPECT_TRUE(revoked) << "the permit outlived its link while the trace was stalled";
+  EXPECT_EQ(rig.c().link_epoch(), epoch + 1);
 }
 
 TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {

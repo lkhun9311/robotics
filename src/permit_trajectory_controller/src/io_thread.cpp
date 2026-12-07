@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,14 @@ std::atomic<testing::IoHook> g_drop_hook{nullptr};
 std::atomic<int> g_states_alive{0};
 constexpr int kPollMs = 1;
 constexpr rc::Duration kDestructorJoin{1'000'000'000};
+// Formatted lines waiting for the writer thread: about 512 kB, a few seconds of updates.
+constexpr std::size_t kLineSlots = 256;
+
+// One formatted trace line, newline included.
+struct Line {
+  std::array<char, kLineBytes> text{};
+  std::size_t size{0};
+};
 }  // namespace
 
 void testing::set_io_hook(testing::IoHook hook) { g_io_hook.store(hook); }
@@ -49,6 +58,11 @@ struct IoThread::State {
     g_states_alive.fetch_sub(1);
   }
 
+  // The I/O thread formats every trace line and the writer thread writes them, so a write that
+  // blocks (a full disk, a FIFO nobody reads) never holds up the link: a drop still advances the
+  // epoch at once.
+  // The lines keep the order the I/O thread gives them.
+
   // ---- the hand-offs (control thread on the other side) ----
   RxRing rx;
   TraceRing trace;
@@ -60,23 +74,29 @@ struct IoThread::State {
   std::atomic<std::uint64_t> received{0};
   std::atomic<std::uint64_t> sent{0};
   std::atomic<std::uint64_t> send_drops{0};
-  // Lines that could not be formatted or written, and failed flushes (counted in trace_overflow).
+  // Lines that could not be formatted, queued for the writer or written, and failed flushes
+  // (counted in trace_overflow).
   std::atomic<std::uint64_t> write_failures{0};
+  // I/O thread to writer thread.
+  trajectory_core::SpscRing<Line, kLineSlots> lines;
+  std::atomic<bool> writer_stop{false};
 
   // ---- the I/O thread's own ----
   std::optional<mi::LinkOwner> owner_storage;
   mi::Listener listener;
   std::optional<mi::Connection> conn;
   mi::LinkSequencer sequencer;
-  std::FILE* file{nullptr};
   Clock clock{nullptr};
   std::array<std::uint8_t, mi::kMaxDatagram> buffer{};
-  std::array<char, kLineBytes> line{};
+  Line line{};
   mi::DecodeResult decoded{};
   tc::RxRecord record{};
   std::optional<mi::Status> pending_status;
   std::optional<rc::MonoTime> last_status_at;
-  bool wrote{false};
+
+  // ---- the writer thread's own ----
+  std::FILE* file{nullptr};
+  std::thread writer;  // started and joined by start() or the I/O thread
 
   // ---- control ----
   std::mutex mu;
@@ -87,32 +107,60 @@ struct IoThread::State {
 
   rc::MonoTime now() const { return clock(); }
 
-  void write_line(std::size_t n) {
-    if (file == nullptr) return;
-    if (n == 0 || std::fwrite(line.data(), 1, n, file) != n) {
-      write_failures.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    wrote = true;
-  }
+  void fail() { write_failures.fetch_add(1, std::memory_order_relaxed); }
 
-  void flush() {
-    if (std::fflush(file) != 0) write_failures.fetch_add(1, std::memory_order_relaxed);
+  // Hands the line formatted into `line` (n bytes, 0 if it did not fit) to the writer thread.
+  void write_line(std::size_t n) {
+    line.size = n;
+    if (n == 0 || !lines.push(line)) fail();
   }
 
   void drain_trace() {
     while (const tc::TraceRecord* r = trace.front()) {
-      write_line(format_record(*r, line.data(), line.size()));
+      write_line(format_record(*r, line.text.data(), line.text.size()));
       trace.pop();
     }
+  }
+
+  // The writer thread: writes the queued lines in order, flushes after each batch, and after
+  // writer_stop the last of them and exit.
+  void write_file() {
+    for (;;) {
+      // Read before the drain: every line queued before the stop is written by this turn.
+      const bool stop = writer_stop.load(std::memory_order_acquire);
+      bool wrote = false;
+      while (const Line* l = lines.front()) {
+        if (std::fwrite(l->text.data(), 1, l->size, file) == l->size) {
+          wrote = true;
+        } else {
+          fail();
+        }
+        lines.pop();
+      }
+      if (wrote && std::fflush(file) != 0) fail();
+      if (stop) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+    }
+    std::array<char, kLineBytes> exit_line{};
+    const std::uint64_t lost = trace.dropped() + write_failures.load(std::memory_order_relaxed);
+    const std::size_t n = format_exit(now().ns, lost, exit_line.data(), exit_line.size());
+    if (n == 0 || std::fwrite(exit_line.data(), 1, n, file) != n) fail();
+    if (std::fclose(file) != 0) fail();
+    file = nullptr;
+  }
+
+  // Ends the writer thread after the lines queued so far (exit last) and joins it.
+  void end_writer() {
+    writer_stop.store(true, std::memory_order_release);
+    if (writer.joinable()) writer.join();
   }
 
   void link_record(tc::LinkEvent event, const char* reason, std::uint64_t old_epoch,
                    std::uint64_t new_epoch) {
     // Every record queued before the change is written before it.
     drain_trace();
-    write_line(
-        format_link(now().ns, event, reason, old_epoch, new_epoch, line.data(), line.size()));
+    write_line(format_link(now().ns, event, reason, old_epoch, new_epoch, line.text.data(),
+                           line.text.size()));
   }
 
   // D6: the epoch advances before the socket closes, so nothing received under this owner can be
@@ -196,6 +244,9 @@ struct IoThread::State {
       sent.fetch_add(1, std::memory_order_relaxed);
     } else if (sent_status == mi::IoStatus::kWouldBlock) {
       send_drops.fetch_add(1, std::memory_order_relaxed);
+    } else if (sent_status == mi::IoStatus::kClosed) {
+      // The peer closed after this turn's receive: the same drop receive() would have made.
+      return drop(tc::LinkEvent::kDown, "peer_closed");
     } else {
       return drop(tc::LinkEvent::kDown, "io_error");
     }
@@ -219,22 +270,16 @@ struct IoThread::State {
       handle_refusal();
       send_status();
       drain_trace();
-      if (wrote) {
-        flush();
-        wrote = false;
-      }
     }
     // An owned link ends like any other drop: the epoch advances and the line is traced.
     if (conn) drop(tc::LinkEvent::kDown, "shutdown");
     // After `stopping` the control thread pushes nothing (it refuses and counts): this drain is
     // the last.
     drain_trace();
-    flush();
-    const std::uint64_t lost = trace.dropped() + write_failures.load(std::memory_order_relaxed);
-    write_line(format_exit(now().ns, lost, line.data(), line.size()));
-    std::fclose(file);
-    file = nullptr;
     conn.reset();
+    // The writer writes exit after the last line; a writer blocked on the file keeps this thread
+    // here, and finish() then reports it still running.
+    end_writer();
     {
       std::lock_guard<std::mutex> lock(mu);
       exited = true;
@@ -268,8 +313,15 @@ std::unique_ptr<IoThread> IoThread::start(const IoConfig& config, std::string* e
   std::unique_ptr<IoThread> io(new IoThread());
   io->state_ = state;
   try {
+    state->writer = std::thread([state] { state->write_file(); });
+  } catch (const std::exception& e) {
+    *error = std::string("cannot start the trace writer thread: ") + e.what();
+    return nullptr;
+  }
+  try {
     io->thread_ = std::thread([state] { state->run(); });
   } catch (const std::exception& e) {
+    state->end_writer();
     *error = std::string("cannot start the I/O thread: ") + e.what();
     return nullptr;
   }
