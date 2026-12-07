@@ -73,12 +73,22 @@ class SpscRing {
   std::atomic<std::uint64_t> dropped_{0};
 };
 
+// What a test runs at three points of LatestSlot: after the reader loads the publication's token,
+// after its whole copy and before it takes the publication, and after the writer's words and before
+// it publishes them.
+struct NoSlotSeam {
+  static void read_loaded() {}
+  static void read_copied() {}
+  static void write_stored() {}
+};
+
 // The newest value from one writer to one reader (a seqlock).
 // The writer never waits.
-// A write that replaces a value the reader has not taken yet is counted as an overwrite.
+// Each publication is either read once or, replaced before the reader took it, counted once as an
+// overwrite: never both, never neither.
 // The value is kept in atomic 64-bit words, so a read racing a write is retried, never torn, and
 // no access is a data race.
-template <class T>
+template <class T, class Seam = NoSlotSeam>
 class LatestSlot {
   static_assert(std::is_trivially_copyable_v<T>, "a seqlock copies the value byte by byte");
 
@@ -91,35 +101,62 @@ class LatestSlot {
     std::atomic_thread_fence(std::memory_order_release);
     for (std::size_t i = 0; i < kWords; ++i) words_[i].store(words[i], std::memory_order_relaxed);
     seq_.store(seq + 2, std::memory_order_release);
-    if (fresh_.exchange(true, std::memory_order_acq_rel)) {
+    Seam::write_stored();
+    // The publication is numbered (seq + 2) / 2 and not yet taken.
+    // The previous one, if the reader never took it, is replaced unread.
+    const std::uint64_t previous =
+        token_.exchange(((seq + 2) / 2) << 1U, std::memory_order_acq_rel);
+    if (previous != 0 && (previous & kTaken) == 0) {
       overwrites_.store(overwrites_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
   }
 
-  // Copies the newest value into `out` when one was written since the last successful read.
+  // Copies the newest value into `out` when one was published since the last successful read.
+  // False also while the newest publication is still being written; a later read takes it.
+  // The reader takes a publication only after copying it whole, and only if it is still the newest:
+  // one the writer replaced meanwhile is the writer's overwrite, and the newer one is read.
   bool read(T& out) {
-    if (!fresh_.exchange(false, std::memory_order_acq_rel)) return false;
     std::array<std::uint64_t, kWords> words{};
     for (;;) {
+      const std::uint64_t token = token_.load(std::memory_order_acquire);
+      if (token == 0 || (token & kTaken) != 0) return false;
+      Seam::read_loaded();
       const std::uint64_t before = seq_.load(std::memory_order_acquire);
       if ((before & 1U) != 0U) continue;
       for (std::size_t i = 0; i < kWords; ++i) words[i] = words_[i].load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
-      if (seq_.load(std::memory_order_relaxed) == before) break;
+      if (seq_.load(std::memory_order_relaxed) != before) continue;
+      // A copy the token does not name is of a newer publication.
+      // If the writer has published it since, the read starts again.
+      // Otherwise it is still being published: nothing is taken now, the next read takes it, and
+      // the one the token names is the writer's overwrite.
+      if (before / 2 != token >> 1U) {
+        if (token_.load(std::memory_order_acquire) != token) continue;
+        return false;
+      }
+      Seam::read_copied();
+      std::uint64_t expected = token;
+      if (token_.compare_exchange_strong(expected, token | kTaken, std::memory_order_acq_rel,
+                                         std::memory_order_acquire)) {
+        break;
+      }
     }
     std::memcpy(static_cast<void*>(&out), words.data(), sizeof(T));
     return true;
   }
 
-  // Writes that replaced a value nobody had read, since construction.
+  // Publications replaced before the reader took them, since construction.
   std::uint64_t overwrites() const { return overwrites_.load(std::memory_order_relaxed); }
 
  private:
   static constexpr std::size_t kWords = (sizeof(T) + 7) / 8;
+  static constexpr std::uint64_t kTaken = 1;
 
   std::array<std::atomic<std::uint64_t>, kWords> words_{};
   alignas(64) std::atomic<std::uint64_t> seq_{0};
-  std::atomic<bool> fresh_{false};
+  // The newest publication's number shifted left by one, with kTaken once the reader took it; 0
+  // before the first publication.
+  std::atomic<std::uint64_t> token_{0};
   std::atomic<std::uint64_t> overwrites_{0};
 };
 

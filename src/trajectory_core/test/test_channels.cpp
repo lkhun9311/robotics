@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include "trajectory_core/channels.hpp"
@@ -164,6 +165,137 @@ TEST(LatestSlot, TwoThreadStress) {
   EXPECT_FALSE(torn);
   EXPECT_FALSE(backwards);
   // Every write was either read or overwritten; the reader drained the last one.
+  EXPECT_EQ(reads + slot->overwrites(), kWrites);
+}
+
+// R5-L4, deterministic: the seam runs a write inside a read, or a read inside a write.
+struct Seam;
+using SeamSlot = LatestSlot<Wide, Seam>;
+struct Seam {
+  static inline SeamSlot* slot = nullptr;
+  static inline std::uint64_t write_in_load = 0;  // the value written once after the token load
+  static inline std::uint64_t write_in_read = 0;  // the value written once after the reader's copy
+  static inline bool read_in_write = false;       // read once after the writer's words
+  static inline std::optional<std::uint64_t> read_during_write{};
+  static void read_loaded() {
+    if (write_in_load == 0) return;
+    Wide w{};
+    w.words.fill(write_in_load);
+    write_in_load = 0;
+    slot->write(w);
+  }
+  static void read_copied() {
+    if (write_in_read == 0) return;
+    Wide w{};
+    w.words.fill(write_in_read);
+    write_in_read = 0;
+    slot->write(w);
+  }
+  static void write_stored() {
+    if (!read_in_write) return;
+    read_in_write = false;
+    Wide out{};
+    read_during_write = slot->read(out) ? std::optional<std::uint64_t>{out.words[0]} : std::nullopt;
+  }
+};
+
+Wide filled(std::uint64_t k) {
+  Wide w{};
+  w.words.fill(k);
+  return w;
+}
+
+// A publishes; the reader copies A whole; B publishes before the reader takes A.
+// The reader returns B, once, and A is the overwrite.
+TEST(LatestSlot, WriteBetweenCopyAndTakeGivesTheNewerOnce) {
+  auto slot = std::make_unique<SeamSlot>();
+  Seam::slot = slot.get();
+  slot->write(filled(1));
+  Seam::write_in_read = 2;
+  Wide out{};
+  ASSERT_TRUE(slot->read(out));
+  EXPECT_EQ(Seam::write_in_read, 0U) << "INCONCLUSIVE: the seam did not run";
+  EXPECT_EQ(out.words[0], 2U) << "the replaced publication was returned";
+  EXPECT_EQ(out.words[39], 2U);
+  EXPECT_FALSE(slot->read(out)) << "the newer publication was read twice";
+  EXPECT_EQ(slot->overwrites(), 1U);
+  Seam::slot = nullptr;
+}
+
+// A publishes; the reader loads A's token; B publishes whole before the reader copies.
+// The reader copies B, finds B published since, and returns B once.
+TEST(LatestSlot, WriteBetweenTokenAndCopyGivesTheNewerOnce) {
+  auto slot = std::make_unique<SeamSlot>();
+  Seam::slot = slot.get();
+  slot->write(filled(1));
+  Seam::write_in_load = 2;
+  Wide out{};
+  ASSERT_TRUE(slot->read(out)) << "a whole publication was not read";
+  EXPECT_EQ(Seam::write_in_load, 0U) << "INCONCLUSIVE: the seam did not run";
+  EXPECT_EQ(out.words[0], 2U);
+  EXPECT_FALSE(slot->read(out)) << "the newer publication was read twice";
+  EXPECT_EQ(slot->overwrites(), 1U);
+  Seam::slot = nullptr;
+}
+
+// A publishes; while B is being published (its words stored, not yet published) a read comes.
+// It takes nothing, and B is then read once; A, never read, is the overwrite.
+TEST(LatestSlot, ReadDuringAPublicationTakesNothingYet) {
+  auto slot = std::make_unique<SeamSlot>();
+  Seam::slot = slot.get();
+  slot->write(filled(1));
+  Seam::read_in_write = true;
+  Seam::read_during_write.reset();
+  slot->write(filled(2));
+  EXPECT_FALSE(Seam::read_in_write) << "INCONCLUSIVE: the seam did not run";
+  EXPECT_FALSE(Seam::read_during_write.has_value())
+      << "read " << Seam::read_during_write.value_or(0) << " before it was published";
+  EXPECT_EQ(slot->overwrites(), 1U);
+  Wide out{};
+  ASSERT_TRUE(slot->read(out));
+  EXPECT_EQ(out.words[0], 2U);
+  EXPECT_FALSE(slot->read(out)) << "the publication was read twice";
+  Seam::slot = nullptr;
+}
+
+// R5-L4: a publication is read at most once, and every publication not read is an overwrite.
+// The value is large, so a write often lands while the reader copies; a reader that took the
+// freshness of one publication and then copied the next one returns that next one twice.
+struct Large {
+  std::array<std::uint64_t, 1024> words{};
+};
+
+TEST(LatestSlot, EachPublicationReadAtMostOnce) {
+  constexpr std::uint64_t kWrites = 100'000;
+  auto slot = std::make_unique<LatestSlot<Large>>();
+  std::atomic<bool> done{false};
+  std::uint64_t reads = 0;
+  std::uint64_t repeats = 0;
+  bool torn = false;
+  std::thread reader([&] {
+    std::uint64_t last = 0;
+    auto out = std::make_unique<Large>();
+    for (;;) {
+      const bool finished = done.load(std::memory_order_acquire);
+      if (slot->read(*out)) {
+        ++reads;
+        for (const std::uint64_t x : out->words) torn = torn || x != out->words[0];
+        if (out->words[0] <= last) ++repeats;
+        last = out->words[0];
+      } else if (finished) {
+        break;
+      }
+    }
+  });
+  auto w = std::make_unique<Large>();
+  for (std::uint64_t k = 1; k <= kWrites; ++k) {
+    w->words.fill(k);
+    slot->write(*w);
+  }
+  done.store(true, std::memory_order_release);
+  reader.join();
+  EXPECT_FALSE(torn);
+  EXPECT_EQ(repeats, 0U) << "a publication was read twice (or out of order) in " << reads;
   EXPECT_EQ(reads + slot->overwrites(), kWrites);
 }
 
