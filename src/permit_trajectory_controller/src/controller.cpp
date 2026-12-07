@@ -478,6 +478,7 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
   if (out.tx) {
     failed = write_transaction(out.tx->tx, out.tx->digest);
     last_tx_ = *out.tx;
+    if (failed > 0) core_->write_failed();
   }
   torn_writes_ += static_cast<std::uint64_t>(failed);
   last_cycle_ = core_->cycle_record();

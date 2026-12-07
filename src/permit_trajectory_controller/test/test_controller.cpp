@@ -475,6 +475,67 @@ TEST(PermitTrajectoryController, FailedWriteIsRefusedDownstream) {
   EXPECT_EQ(torn_cycles, 1U);
 }
 
+// A command interface write that fails tears the transaction, which the HAL refuses whole.
+// The point it carried is written again, under a fresh seq, by the next update.
+TEST(PermitTrajectoryController, TornWriteRetriesTheSamePoint) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager m(rig.ipc());
+  rig.adopt(m);
+  rig.h.set_state("hal/arm_state", kArmed);
+  rig.h.set_state64("hal/armed_request_id", rig.h.cmd64("arm", "request_id"));
+  rig.update();
+  ASSERT_EQ(rig.c().last_cycle().output_state, mi::OutputState::kHolding) << "INCONCLUSIVE";
+  auto t = std::make_unique<mi::Trajectory>();
+  const std::vector<mi::Point> points = plan_move(kStart, 0, 0.02, 0.4, 2.0);
+  t->id = kG1;
+  t->trajectory_id = 1;
+  t->request_seq = 1;
+  t->count = static_cast<std::uint32_t>(points.size());
+  t->accept_by_ns = (fake_now() + rc::milliseconds(100)).ns;
+  t->end_limit_ns = (fake_now() + rc::milliseconds(5000)).ns;
+  t->period_ns = kT.ns;
+  std::copy(points.begin(), points.end(), t->points.begin());
+  m.trajectory(*t);
+  std::uint64_t received = 4;
+  rig.wait_received(received);
+  struct Written {
+    std::uint32_t point;
+    std::uint64_t seq;
+    bool torn;
+    bool suppressed;
+  };
+  std::vector<Written> executing;
+  const std::size_t tear_at = 3;
+  for (std::size_t k = 0; k < points.size() + 3; ++k) {
+    m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+    rig.wait_received(++received);
+    if (executing.size() == tear_at) ptc::testing::fail_next_set("setpoint/seq_lo");
+    rig.update();
+    const tc::CycleRecord& c = rig.c().last_cycle();
+    if (c.output_state == mi::OutputState::kExecuting) {
+      executing.push_back(Written{c.point_index, c.seq, c.torn, c.suppressed});
+    }
+  }
+  ASSERT_GT(executing.size(), tear_at + 1) << "INCONCLUSIVE: the trajectory did not execute";
+  ASSERT_TRUE(executing[tear_at].torn) << "INCONCLUSIVE: no torn write";
+  const Written& torn = executing[tear_at];
+  const Written& retry = executing[tear_at + 1];
+  EXPECT_EQ(retry.point, torn.point) << "the torn point was skipped";
+  EXPECT_GT(retry.seq, torn.seq) << "the retry reused the torn transaction's seq";
+  EXPECT_FALSE(retry.torn);
+  EXPECT_FALSE(retry.suppressed);
+  // Every point reaches the hardware in a whole transaction, in order, none skipped.
+  std::vector<std::uint32_t> whole;
+  for (const Written& w : executing) {
+    if (!w.torn) whole.push_back(w.point);
+  }
+  std::vector<std::uint32_t> expected(points.size());
+  for (std::size_t k = 0; k < expected.size(); ++k) expected[k] = static_cast<std::uint32_t>(k);
+  EXPECT_EQ(whole, expected);
+}
+
 TEST(PermitTrajectoryController, DisconnectClearsPermitAtNextUpdate) {
   ClockScope clock;
   Rig rig;

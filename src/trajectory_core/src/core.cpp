@@ -350,6 +350,7 @@ void ControllerCore::evaluate_goal(const HalView& view) {
 
 Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   ++ordinal_;
+  advanced_ = false;
   last_update_ = now;
   last_view_ = view;
 
@@ -451,6 +452,7 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
       }
       seal(s);
       if (state_ == State::kExecuting) {
+        advanced_ = true;
         if (next_index_ + 1 == count_) {
           terminal_written_ = true;
           terminal_seq_ = s.tx.setpoint.snapshot.source_seq;
@@ -470,6 +472,18 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   evaluate_goal(view);
   fill_cycle(view, now, out, suppressed, eval_ok);
   return out;
+}
+
+void ControllerCore::write_failed() {
+  if (!advanced_) return;
+  advanced_ = false;
+  // Back to the point the torn transaction carried.
+  if (terminal_written_) {
+    terminal_written_ = false;
+    terminal_seq_ = 0;
+  } else {
+    --next_index_;
+  }
 }
 
 void ControllerCore::fill_cycle(const HalView& view, rc::MonoTime now, const Output& out,

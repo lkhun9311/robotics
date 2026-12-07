@@ -243,6 +243,47 @@ TEST(Core, AdvanceNeedsHalfPeriod) {
   EXPECT_GT(seq_of(out[3]), seq_of(out[2]));
 }
 
+// A torn write of a point (v5 D16) puts that point back: the next update writes it again under
+// a fresh seq, never suppressed, and no point is skipped, the terminal one included.
+TEST(Core, WriteFailedRetriesThePoint) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  std::vector<std::uint32_t> whole;
+  std::uint64_t torn_seq = 0;
+  std::int64_t t = 10;
+  // Tear point 2 once and the terminal point 4 once.
+  for (const bool tear : {false, false, true, false, false, true, false}) {
+    rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
+    const Output o = rig.update(at_ms(t));
+    t += 10;
+    ASSERT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kExecuting) << t;
+    EXPECT_FALSE(rig.core().cycle_record().suppressed) << t;
+    if (torn_seq != 0) {
+      EXPECT_GT(seq_of(o), torn_seq) << "the retry reused the torn seq";
+      EXPECT_EQ(tx_of(o).point_index, whole.empty() ? 0U : whole.back() + 1) << t;
+      torn_seq = 0;
+    }
+    if (tear) {
+      torn_seq = seq_of(o);
+      rig.core().write_failed();
+    } else {
+      whole.push_back(tx_of(o).point_index);
+    }
+  }
+  EXPECT_EQ(whole, (std::vector<std::uint32_t>{0, 1, 2, 3, 4})) << "a torn point was skipped";
+  // The terminal point, written whole, leads to final_hold.
+  rig.update(at_ms(t));
+  EXPECT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kFinalHold);
+  // A torn hold has no point to put back.
+  rig.core().write_failed();
+  const Output hold = rig.update(at_ms(t + 10));
+  EXPECT_EQ(rig.core().cycle_record().output_state, mi::OutputState::kFinalHold);
+  EXPECT_EQ(tx_of(hold).point_index, 4U);
+}
+
 TEST(Core, HoldsIssueFreshSeqEveryUpdate) {
   // R5-4: holding and final_hold, one update 3 ms after the previous.
   Holding h;
