@@ -51,8 +51,10 @@
 //        executing writes one point per confirmed point: a point counts as applied only when an
 //        accepted evaluation record names its seq with kSend or kDuplicate.
 //        Until then every update writes the same transaction again (same seq and positions, the
-//        current arm and permit fields, resealed); a confirmed point is never written again, and a
-//        refused one is never skipped and never gets a new seq.
+//        current arm and permit fields, resealed).
+//        A confirmed point is never written with a new seq, though a D12-suppressed update may
+//        repeat it unchanged (the HAL answers kDuplicate).
+//        A refused point is never skipped and never gets a new seq.
 //        The period/2 spacing of the next point counts from the last write of the point, the
 //        re-sends included, because the HAL may apply it at any of them.
 //        The terminal point confirmed, the same update enters final_hold.
