@@ -162,6 +162,62 @@ TEST(ManagerCore, PermitOnlyAfterConfirmedArming) {
   ASSERT_EQ(rig.sink.of_kind("permit_issued").size(), 1U);
 }
 
+TEST(ManagerCore, DelayedConfirmingStatusIssuesNoPermit) {
+  Rig rig;
+  rig.to_arming();
+  rig.step();
+  // Sampled now, processed 100 ms later: every arming condition holds but the feedback is stale.
+  const mi::Status s = rig.confirming(10);
+  rig.step(rc::milliseconds(100));
+  const auto out = rig.core.on_status(s, rig.now);
+  EXPECT_EQ(count<mi::Permit>(out), 0U);
+  EXPECT_EQ(rig.core.state(), rc::RobotState::kArming);
+  EXPECT_TRUE(rig.sink.of_kind("arm_confirmed").empty());
+  EXPECT_TRUE(rig.sink.of_kind("permit_issued").empty());
+  EXPECT_FALSE(rig.core.failed());
+}
+
+TEST(ManagerCore, ArmingConfirmationFeedbackAgeBoundary) {
+  // One nanosecond past the renewal age: not confirmed, as fresh_feedback compares.
+  {
+    Rig rig;
+    rig.to_arming();
+    rig.step();
+    mi::Status s = rig.confirming(10);
+    s.hal_sampled_ns = rig.now.ns - 40'000'000 - 1;
+    EXPECT_EQ(count<mi::Permit>(rig.core.on_status(s, rig.now)), 0U);
+    EXPECT_EQ(rig.core.state(), rc::RobotState::kArming);
+    EXPECT_TRUE(rig.sink.of_kind("arm_confirmed").empty());
+  }
+  // Exactly the renewal age: still fresh, so confirmed with one permit.
+  Rig rig;
+  rig.to_arming();
+  rig.step();
+  mi::Status s = rig.confirming(10);
+  s.hal_sampled_ns = rig.now.ns - 40'000'000;
+  EXPECT_EQ(count<mi::Permit>(rig.core.on_status(s, rig.now)), 1U);
+  EXPECT_EQ(rig.core.state(), rc::RobotState::kEnabled);
+  EXPECT_EQ(rig.sink.of_kind("arm_confirmed").size(), 1U);
+}
+
+TEST(ManagerCore, FreshConfirmationAfterAStaleOneIssuesOnePermit) {
+  Rig rig;
+  rig.to_arming();
+  rig.step();
+  mi::Status stale = rig.confirming(10);
+  stale.hal_sampled_ns = rig.now.ns - 40'000'000 - 1;
+  EXPECT_EQ(count<mi::Permit>(rig.core.on_status(stale, rig.now)), 0U);
+  ASSERT_EQ(rig.core.state(), rc::RobotState::kArming);
+  rig.step();
+  const auto out = rig.core.on_status(rig.confirming(11), rig.now);
+  ASSERT_EQ(count<mi::Permit>(out), 1U);
+  EXPECT_EQ(find<mi::Permit>(out)->id, rig.arm_msg.id);
+  EXPECT_EQ(find<mi::Permit>(out)->expires_ns, rig.now.ns + 48'000'000);
+  EXPECT_EQ(rig.core.state(), rc::RobotState::kEnabled);
+  EXPECT_EQ(rig.sink.of_kind("arm_confirmed").size(), 1U);
+  EXPECT_EQ(rig.sink.of_kind("permit_issued").size(), 1U);
+}
+
 TEST(ManagerCore, RenewsOnlyOnProgress) {
   Rig rig;
   rig.to_enabled();

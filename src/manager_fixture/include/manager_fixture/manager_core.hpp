@@ -70,6 +70,7 @@ class ManagerCore {
   void link_down(std::string_view reason, runtime_core::MonoTime now);
 
   // Traces the status; confirms ARMING (then issues the permit) or renews once in ENABLED.
+  // Both need feedback no older than renew_feedback_age.
   std::vector<Outgoing> on_status(const manager_ipc::Status& status, runtime_core::MonoTime now);
   // From READY: kEnableRequest, then an Arm for a new session and generation.
   // From ENABLED: the one-step re-arm (kTrajectoryDone, kStopConfirmed, kEnableRequest), which

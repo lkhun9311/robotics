@@ -210,7 +210,9 @@ Out ManagerCore::on_status(const mi::Status& s, rc::MonoTime now) {
   if (!write(status_record(s, now))) return {};
   last_status_ = s;
   if (policy_.state() == rc::RobotState::kArming) {
-    if (!confirms_arming(s)) return {};
+    // The first permit needs fresh feedback, as a renewal does.
+    // A stale confirming status leaves arming pending for a later fresh one.
+    if (!confirms_arming(s) || !fresh_feedback(s, now)) return {};
     if (!policy(rc::PolicyEvent::kArmingConfirmed, {}, now)) return {};
     JsonRecord confirmed("arm_confirmed", now);
     identity(confirmed, authority())
