@@ -216,9 +216,9 @@ struct WorkerState {
   }
 
   void forward(const WorkerEvent& e) {
-    if (!options.forward_events) {
-      return;
-    }
+    const bool wanted = options.forward_events ||
+                        (options.forward_dispatch && e.kind == WorkerEvent::Kind::kDispatch);
+    if (!wanted) return;
     if (events.push(e)) {
       ++stats.events_forwarded;
     } else {
@@ -371,7 +371,7 @@ struct WorkerState {
   bool has_session() const { return backend && backend->config_error().empty(); }
 
   void forward_dispatches(rc::MonoTime now) {
-    if (!has_session() || !options.forward_events) return;
+    if (!has_session() || !(options.forward_events || options.forward_dispatch)) return;
     const cm::VdriveSession& session = backend->session();
     for (;;) {
       const auto next = static_cast<std::uint16_t>(last_dispatch + 1U);
@@ -590,6 +590,7 @@ struct Worker::Local {
   WorkerStats stats{};
   std::thread thread;
   bool started{false};
+  bool shutdown_timed_out{false};  // a shutdown() already waited its whole timeout
 
   void refuse(std::uint64_t op_id, const char* error) {
     refusals[refusals_next] = Refusal{op_id, error};
@@ -701,10 +702,15 @@ bool Worker::shutdown(rc::Duration timeout) {
   if (!local_->thread.joinable()) return true;  // Joined before.
   state_->shutdown_request.store(true, std::memory_order_release);
   wake();
-  {
+  if (local_->shutdown_timed_out) {
+    // A shutdown already waited its time: this one only checks, so a later call (the destructor's
+    // included) never adds another wait.
+    if (!state_->exited.load(std::memory_order_acquire)) return false;
+  } else {
     std::unique_lock<std::mutex> lock(state_->mu);
     if (!state_->cv.wait_until(lock, deadline_after(timeout),
                                [&] { return state_->exited.load(std::memory_order_acquire); })) {
+      local_->shutdown_timed_out = true;
       return false;
     }
   }

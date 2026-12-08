@@ -558,6 +558,23 @@ TEST(Hal, RejectsInvalidConstruction) {
                std::invalid_argument);
 }
 
+// A construction that throws takes nothing: the caller still owns the backend, so it can stop it
+// and collect what it queued before dropping it (arm_hw's configure does).
+TEST(Hal, RefusedConstructionLeavesTheBackendWithTheCaller) {
+  SpyLog log;
+  std::unique_ptr<hc::Backend> backend = std::make_unique<SpyBackend>(&log);
+  const hc::Backend* const raw = backend.get();
+  EXPECT_THROW(hc::Hal(std::move(backend), all_required(), kGuard, limits(), milliseconds(49)),
+               std::invalid_argument);
+  EXPECT_EQ(backend.get(), raw) << "a refused lease dropped the backend";
+  rc::JointLimits<hc::kJoints> bad = limits();
+  bad.vel_max[0] = 0.0;
+  EXPECT_THROW(hc::Hal(std::move(backend), all_required(), kGuard, bad), std::invalid_argument);
+  EXPECT_EQ(backend.get(), raw) << "a refused guard configuration dropped the backend";
+  const hc::Hal hal(std::move(backend), all_required(), kGuard, limits());
+  EXPECT_EQ(backend, nullptr) << "an accepted construction left the backend with the caller";
+}
+
 TEST(Hal, ArmRefusedOutsideHoldWindowOrWhenInactive) {
   Rig r;
   const hc::OpHandle inactive = r.hal.arm(hc::ArmRequest{kId, r.now + milliseconds(100), 1}, r.now);

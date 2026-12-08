@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A manager_fixture killed with SIGKILL loses no record of a message it sent (v5 D17, R2-11).
+
+The test is the controller: it listens on a SEQPACKET socket in a temporary directory, answers the
+fixture's Arm with a confirming Status and keeps progressing, so the fixture issues a permit and
+renews it once per Status.
+The fixture's hidden kill hook (environment MANAGER_FIXTURE_KILL_AT=<point>:<n>) sends it SIGKILL
+at the n-th permit: before its permit_issued record is written, between the write and the send,
+or after the send.
+For n = 1..20 at each point: every Permit the peer received has its permit_issued record, the
+records show exactly where the kill hit, and the trace has at most one partial line (the last).
+Every child is reaped inside its run.
+A missing binary fails the test: a skip is never a pass.
+"""
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import time
+
+import pytest
+
+from oracle.bpath_schema import load_stream
+
+HEADER = struct.Struct("<IHHQQQIIQ")
+MAGIC = 0x50494D52
+HELLO, ARM, PERMIT, REVOKE, TRAJECTORY, STATUS = range(1, 7)
+ARM_PAYLOAD = struct.Struct("<QQQqQ")
+PERMIT_PAYLOAD = struct.Struct("<QQQq")
+STATUS_PAYLOAD = struct.Struct("<q3Q4Q6d6dQQq8QIIHHBBBB6BBB")
+HOLDING = 2
+ARMED = 2
+FORWARDED = 1000
+RUNS = 20
+
+
+def _binary() -> str:
+    path = os.environ.get("MANAGER_FIXTURE_BIN")
+    if not path:
+        pytest.fail("MANAGER_FIXTURE_BIN is not set; this test must run, not skip")
+    return path
+
+
+def _status(hello, seq, arm, progress):
+    now = time.monotonic_ns()
+    adopted = (arm[0], arm[1], arm[2]) if arm else (0, 0, 0)
+    request = arm[4] if arm else 0
+    zeros = [0.0] * 6
+    payload = STATUS_PAYLOAD.pack(
+        now, *adopted, FORWARDED if arm else 0, request, progress, 0, *zeros, *zeros,
+        FORWARDED if arm else 0, 0, now - 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        HOLDING if arm else 0, 0, ARMED if arm else 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    header = HEADER.pack(MAGIC, 1, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
+    return header + payload
+
+
+def _run(tmp_path, point, n):
+    """One fixture run killed at `point` for the n-th permit; returns (permits, trace path)."""
+    work = tmp_path / f"{point}-{n}"
+    work.mkdir()
+    path = work / "s"
+    trace = work / "m.jsonl"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    server.bind(str(path))
+    server.listen(1)
+    server.settimeout(5)
+    env = dict(os.environ, MANAGER_FIXTURE_KILL_AT=f"{point}:{n}")
+    proc = subprocess.Popen(
+        [_binary(), "--ipc", str(path), "--scenario", "normal", "--trace", str(trace),
+         "--target", "0.3,0,0,0,0,0", "--duration-ms", "20000"], env=env)
+    conn = None
+    permits = []
+    try:
+        conn, _ = server.accept()
+        conn.setblocking(False)
+        hello = None
+        arm = None
+        seq = 0
+        progress = 1
+        deadline = time.monotonic() + 15
+        last_status = 0.0
+        closed = False
+        while not closed and time.monotonic() < deadline:
+            while True:
+                try:
+                    data = conn.recv(65536)
+                except BlockingIOError:
+                    break
+                if not data:
+                    closed = True
+                    break
+                magic, _, kind, manager, link_session, msg_seq, _, _, _ = HEADER.unpack_from(data)
+                assert magic == MAGIC
+                body = data[HEADER.size:]
+                if kind == HELLO:
+                    hello = (manager, link_session)
+                elif kind == ARM:
+                    arm = ARM_PAYLOAD.unpack_from(body)
+                elif kind == PERMIT:
+                    permits.append((link_session, msg_seq, *PERMIT_PAYLOAD.unpack_from(body)))
+            if closed:
+                break
+            if hello and time.monotonic() - last_status >= 0.005:
+                seq += 1
+                progress += 1
+                try:
+                    conn.send(_status(hello, seq, arm, progress))
+                except (BrokenPipeError, ConnectionResetError):
+                    closed = True
+                last_status = time.monotonic()
+            time.sleep(0.001)
+        code = proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if conn is not None:
+            conn.close()
+        server.close()
+    assert closed, f"{point}:{n}: the fixture never closed the link"
+    assert code == -signal.SIGKILL, f"{point}:{n}: exit {code}"
+    return permits, trace
+
+
+def _completion(text):
+    """`text` with every open string, literal, number, member and container closed, or None.
+
+    Each completion only finishes what `text` opened, so the result parses only if `text` is a
+    prefix of a JSON object.
+    """
+    stack, in_string, escape, hex_left, last, key = [], False, False, 0, "", False
+    for ch in text:
+        if in_string:
+            if hex_left:
+                hex_left -= 1
+            elif escape:
+                escape = False
+                hex_left = 4 if ch == "u" else 0
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string, last = False, '"'
+            continue
+        if ch.isspace():
+            continue
+        if ch == '"':
+            in_string = True
+            key = bool(stack) and stack[-1] == "{" and last in "{,"
+            continue
+        if ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                return None
+            stack.pop()
+        last = ch
+    tail = ""
+    if in_string:
+        tail = "0" * hex_left if hex_left else ("n" if escape else "")
+        tail += '"'
+        last = '"'
+    word = text[len(text.rstrip("abcdefghijklmnopqrstuvwxyz")):] if not in_string else ""
+    literal = next((w for w in ("true", "false", "null") if word and w.startswith(word)), None)
+    if literal is not None:
+        tail += literal[len(word):]
+    elif last == '"' and key:
+        tail += ":null"
+    elif last == ":" or (last == "," and stack and stack[-1] == "["):
+        tail += "null"
+    elif last == "," and stack:
+        tail += '"":null'
+    elif last in "-+.eE":
+        tail += "0"
+    return text + tail + "".join("}" if c == "{" else "]" for c in reversed(stack))
+
+
+def _is_cut_record(line):
+    """True if `line` is a strict prefix of one JSON object: what a kill mid-write leaves."""
+    if not line.startswith("{") or "\n" in line:
+        return False
+    completed = _completion(line)
+    if completed is None or completed == line:
+        return False
+    try:
+        return isinstance(json.loads(completed), dict)
+    except ValueError:
+        return False
+
+
+def _check_lines(text):
+    """Every line but the last is a whole record; the last is empty, whole, or a cut record."""
+    lines = text.split("\n")
+    for number, line in enumerate(lines[:-1], start=1):
+        try:
+            json.loads(line)
+        except ValueError as e:
+            raise AssertionError(f"line {number} is not a record: {line!r}") from e
+    last = lines[-1]
+    if last == "":
+        return
+    try:
+        json.loads(last)
+    except ValueError:
+        assert _is_cut_record(last), f"the last line is neither a record nor a cut one: {last!r}"
+
+
+def test_line_check_takes_every_cut_and_refuses_a_broken_trace():
+    record = '{"kind":"permit_issued","manager":1,"expires_ns":-12.5e3,"ok":true,"x":null,' \
+             '"s":"a\\"b\\u00e9","l":[1,{"k":false}]}'
+    whole = '{"kind":"scenario_begin"}\n' + record + "\n"
+    _check_lines(whole)
+    for cut in range(1, len(record) + 1):
+        _check_lines(whole + record[:cut])
+    for broken in ('{"kind":"scenario_begin"}\n{"kind":\n' + record + "\n",  # a cut middle line
+                   whole + '{"kind":"x"}}',  # a closed record with trailing text
+                   whole + "garbage",  # not a record at all
+                   whole + '{"kind":tru"'):  # no record starts this way
+        with pytest.raises(AssertionError):
+            _check_lines(broken)
+
+
+def _check(point, n, permits, trace):
+    _check_lines(trace.read_text(encoding="utf-8"))
+    result = load_stream(trace, "manager")
+    assert result.status == "incomplete", (point, n, result.error)
+    issued = [r for r in result.records if r["kind"] == "permit_issued"]
+    by_attempt = {(r["link_session"], r["msg_seq"]): r for r in issued}
+    for link_session, msg_seq, manager, session, generation, expires in permits:
+        record = by_attempt.get((link_session, msg_seq))
+        assert record is not None, f"{point}:{n}: permit msg_seq {msg_seq} has no record"
+        assert (record["manager"], record["session"], record["generation"],
+                record["expires_ns"]) == (manager, session, generation, expires)
+    # Where the kill hit: the n-th permit was not yet recorded, recorded and not sent, or sent.
+    want_records, want_sent = {"before_write": (n - 1, n - 1), "after_write": (n, n - 1),
+                               "after_send": (n, n)}[point]
+    assert (len(issued), len(permits)) == (want_records, want_sent), (point, n)
+
+
+@pytest.mark.parametrize("point", ["before_write", "after_write", "after_send"])
+def test_sigkill_loses_no_sent_permit_record(tmp_path, point):
+    for n in range(1, RUNS + 1):
+        permits, trace = _run(tmp_path, point, n)
+        _check(point, n, permits, trace)

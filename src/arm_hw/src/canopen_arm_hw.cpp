@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <dlfcn.h>
-
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -24,30 +22,16 @@ namespace rc = runtime_core;
 namespace {
 
 std::atomic<testing::TransportFactory> g_factory{nullptr};
-std::atomic<bool> g_pinned{false};
-// Any object of this library: dladdr names the library that holds it.
-const char g_anchor = 0;
-
-// Marks this library RTLD_NODELETE: a later dlclose leaves it mapped.
-// The handle is never closed.
-void pin_this_library() {
-  Dl_info info{};
-  if (::dladdr(&g_anchor, &info) == 0 || info.dli_fname == nullptr) return;
-  if (::dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr) {
-    g_pinned.store(true);
-  }
-}
 
 }  // namespace
 
 CanopenArmHw::~CanopenArmHw() {
   // A worker still running now may outlive this object (Worker::~Worker detaches it after 1 s);
   // its code is in this library, which must then stay mapped.
-  if (worker_ != nullptr && worker_->running()) pin_this_library();
+  // The worker stops first, so drop_cycle traces everything it dispatched.
+  if (!stop_backend(rc::milliseconds(1000))) pin_library();
   drop_cycle();
 }
-
-bool CanopenArmHw::library_pinned() { return g_pinned.load(); }
 
 std::unique_ptr<hc::Backend> CanopenArmHw::make_backend(const Params& params, std::string* error) {
   std::unique_ptr<cb::Transport> transport;
@@ -76,10 +60,22 @@ std::unique_ptr<hc::Backend> CanopenArmHw::make_backend(const Params& params, st
   config.session.lease = rc::milliseconds(params.timing.lease_ms);
   config.session.max_feedback_age = rc::milliseconds(params.timing.max_feedback_age_ms);
   config.profile_limit = params.profile_limit;
-  auto worker = std::make_unique<cb::Worker>(config, std::move(transport));
+  cb::WorkerOptions options;
+  // Only the dispatch records, and only for a reader: a full event queue is a worker fault.
+  options.forward_dispatch = tracing();
+  auto worker = std::make_unique<cb::Worker>(config, std::move(transport), options);
   if (!worker->start(error)) return nullptr;
   worker_ = worker.get();
   return worker;
+}
+
+void CanopenArmHw::collect_dispatches() {
+  if (worker_ == nullptr || !tracing()) return;
+  while (const std::optional<cb::WorkerEvent> e = worker_->pop_event()) {
+    if (e->kind == cb::WorkerEvent::Kind::kDispatch) {
+      trace_dispatch(e->wire_seq, e->approved, e->source_seq, e->at);
+    }
+  }
 }
 
 bool CanopenArmHw::backend_running() const { return worker_ != nullptr && worker_->running(); }

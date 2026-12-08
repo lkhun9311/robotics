@@ -1,22 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <fcntl.h>
+
 #include <array>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "arm_hw/interfaces.hpp"
+#include "hal_contract/transaction.hpp"
 #include "hardware_interface/component_parser.hpp"
+#include "hardware_interface/handle.hpp"
 #include "hardware_interface/hardware_info.hpp"
 #include "hardware_interface/types/hardware_component_params.hpp"
 
-// The test URDF of both plugins (the same interfaces as robot_bringup/config/arm_hw.urdf.xacro)
-// and a watchdog for calls that must not block.
+// The test URDF of both plugins (the same interfaces as robot_bringup/config/arm_hw.urdf.xacro),
+// the controller's seal over the command handles, and a watchdog for calls that must not block.
 namespace arm_hw::test {
 
 inline constexpr std::array<std::string_view, 6> kJointNames{
@@ -84,7 +94,10 @@ inline std::string urdf(const UrdfOptions& o = {}) {
        "name=\"initial_value\">0</param></command_interface>\n    </gpio>\n"
        "    <gpio name=\"setpoint\">\n";
   for (const char* f : {"manager", "session", "generation", "seq"}) s += gpio_wide(f, true);
-  s += "    </gpio>\n    <gpio name=\"hal\">\n"
+  s += "    </gpio>\n    <gpio name=\"seal\">\n"
+       "      <command_interface name=\"digest\" data_type=\"uint32\"><param "
+       "name=\"initial_value\">0</param></command_interface>\n"
+       "    </gpio>\n    <gpio name=\"hal\">\n"
        "      <state_interface name=\"verdict\" data_type=\"uint8\"><param "
        "name=\"initial_value\">0</param></state_interface>\n"
        "      <state_interface name=\"arm_state\" data_type=\"uint8\"><param "
@@ -97,6 +110,13 @@ inline std::string urdf(const UrdfOptions& o = {}) {
     s += "      <state_interface name=\"stop_status_" + std::to_string(i) +
          "\" data_type=\"uint8\"><param name=\"initial_value\">0</param></state_interface>\n";
   }
+  for (const char* f : {"sampled_at_ns", "eval_ordinal", "evaluated_seq", "evaluated_ns"}) {
+    s += gpio_wide(f, false);
+  }
+  s += "      <state_interface name=\"eval_digest\" data_type=\"uint32\"><param "
+       "name=\"initial_value\">0</param></state_interface>\n";
+  s += "      <state_interface name=\"feedback_digest\" data_type=\"uint32\"><param "
+       "name=\"initial_value\">0</param></state_interface>\n";
   s += "    </gpio>\n  </ros2_control>\n</robot>\n";
   return s;
 }
@@ -111,6 +131,65 @@ inline hardware_interface::HardwareComponentParams component_params(const UrdfOp
   p.clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
   p.logger = rclcpp::get_logger("arm_hw_test");
   return p;
+}
+
+using Commands = std::map<std::string, hardware_interface::CommandInterface::SharedPtr>;
+
+// The command transaction the handles hold now, as the hardware reads it.
+inline hal_contract::CommandTransaction transaction(const Commands& c) {
+  const auto wide = [&](std::string_view gpio, std::string_view field) {
+    Halves h;
+    std::ignore = c.at(std::string(gpio) + "/" + std::string(field) + "_lo")->get_value(h.lo, true);
+    std::ignore = c.at(std::string(gpio) + "/" + std::string(field) + "_hi")->get_value(h.hi, true);
+    return join(h);
+  };
+  const auto id = [&](std::string_view gpio) {
+    return hal_contract::AuthorityId{runtime_core::ManagerInstance{wide(gpio, "manager")},
+                                     runtime_core::SessionId{wide(gpio, "session")},
+                                     runtime_core::Generation{wide(gpio, "generation")}};
+  };
+  hal_contract::CommandTransaction t{};
+  t.arm.id = id("arm");
+  t.arm.hold_until_ns = wide("arm", "hold_until_ns");
+  t.arm.request_id = wide("arm", "request_id");
+  t.permit.id = id("permit");
+  t.permit.expires_ns = wide("permit", "expires_ns");
+  std::ignore = c.at("permit/present")->get_value(t.permit.present, true);
+  t.setpoint.id = id("setpoint");
+  t.setpoint.snapshot.generation = t.setpoint.id.generation;
+  t.setpoint.snapshot.source_seq = wide("setpoint", "seq");
+  for (std::size_t i = 0; i < kJointNames.size(); ++i) {
+    std::ignore = c.at(std::string(kJointNames.at(i)) + "/position")
+                      ->get_value(t.setpoint.snapshot.position.at(i), true);
+  }
+  return t;
+}
+
+// What a controller does last in its update: seal/digest over the values it wrote.
+inline void seal(const Commands& c) {
+  std::ignore =
+      c.at("seal/digest")->set_value(hal_contract::transaction_digest(transaction(c)), true);
+}
+
+// Whether this process holds `path` open for writing and, if so, whether every such descriptor
+// blocks (no O_NONBLOCK), from /proc/self/fd and /proc/self/fdinfo.
+inline std::optional<bool> write_ends_block(const std::string& path) {
+  const std::filesystem::path want = std::filesystem::weakly_canonical(path);
+  std::optional<bool> blocking;
+  for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::read_symlink(e.path(), ec);
+    if (ec || target != want) continue;
+    std::ifstream info("/proc/self/fdinfo/" + e.path().filename().string());
+    for (std::string line; std::getline(info, line);) {
+      if (line.rfind("flags:", 0) != 0) continue;
+      const long flags = std::stol(line.substr(6), nullptr, 8);
+      if ((flags & O_ACCMODE) == O_WRONLY) {
+        blocking = blocking.value_or(true) && (flags & O_NONBLOCK) == 0;
+      }
+    }
+  }
+  return blocking;
 }
 
 // Runs `f` on its own thread; true when it returned within `limit`.

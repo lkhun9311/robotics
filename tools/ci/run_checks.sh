@@ -44,13 +44,13 @@ ASAN=(--build-base build/asan --install-base install/asan)
 # A run that finds fewer tests than this is red: tests went missing (discovery, a filter, a skipped
 # file), and green would only mean "nothing failed".
 # Raise these when adding tests.
-GTEST_FLOOR=504
-PYTEST_FLOOR=253
+GTEST_FLOOR=707
+PYTEST_FLOOR=305
 INTEGRATION_FLOOR=11
 SIM_FLOOR=32
 VCAN_FLOOR=569
 TSAN_FLOOR=33
-TSAN_HAL_FLOOR=141
+TSAN_HAL_FLOOR=158
 
 require_at_least() {
   local label=$1 found=$2 floor=$3
@@ -172,7 +172,7 @@ consumer=build/release/export_consumer
 rm -rf "$consumer"
 mkdir -p "$consumer"
 CONSUMED=(runtime_core canopen_codec drive_core socketcan_io vdrive_bank bus_fault_proxy hal_contract
-  direct_backend canopen_master canopen_backend)
+  direct_backend canopen_master canopen_backend manager_ipc trajectory_core manager_fixture)
 {
   echo 'cmake_minimum_required(VERSION 3.22)'
   echo 'project(export_consumer LANGUAGES CXX)'
@@ -283,6 +283,7 @@ echo "== python tests (release harness; traces kept in artifacts/traces/release)
 # No test here is a launch test, and launch_ros (launch_testing_ros) only registers hooks that
 # launch_testing declares, so both go.
 LOGIC_SIM_BIN="$PWD/install/release/runtime_core/lib/runtime_core/logic_sim" \
+MANAGER_FIXTURE_BIN="$PWD/install/release/manager_fixture/lib/manager_fixture/manager_fixture" \
 ORACLE_TRACE_DIR="$PWD/artifacts/traces/release" \
   python3 -m pytest -p no:cacheprovider -p no:launch_testing -p no:launch_ros -q \
   --junitxml=artifacts/pytest.xml --ignore=tools/sim_checks --ignore=tools/interop tools

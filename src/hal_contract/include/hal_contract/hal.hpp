@@ -49,7 +49,9 @@ class Hal {
  public:
   // Throws std::invalid_argument on a null backend or a lease outside (0, kMaxLease], and
   // whatever HalGuard throws on an invalid guard configuration or limits.
-  Hal(std::unique_ptr<Backend> backend, runtime_core::Requirements requirements,
+  // Takes `backend` only once every check has passed: after a throw it is still the caller's, so
+  // the caller can stop it and collect what it queued before dropping it.
+  Hal(std::unique_ptr<Backend>&& backend, runtime_core::Requirements requirements,
       runtime_core::GuardConfig guard_config, runtime_core::JointLimits<kJoints> limits,
       runtime_core::Duration lease = kMaxLease);
 
@@ -77,6 +79,15 @@ class Hal {
   std::optional<AuthorityId> adopted();
   // The request id of the arm that produced the adopted identity (0 before any).
   std::uint64_t armed_request_id() const { return armed_request_id_; }
+  // The valid_until of the last command write() submitted (kSend); nullopt before any since the
+  // last configure() or deactivate().
+  std::optional<runtime_core::MonoTime> last_valid_until() const { return last_valid_until_; }
+
+  // A refusal decided outside write() (a torn command transaction, v5 D14): resets the guard's
+  // reference like every refusal but kDuplicate, and answers kInhibited instead while the group
+  // inhibit is latched.
+  // Touches no backend command and no op.
+  HalVerdict refuse(HalVerdict verdict);
 
   static constexpr std::size_t kOpSlots = 8;
 
@@ -104,7 +115,7 @@ class Hal {
   OpSlot* find(std::uint64_t op_id);
   void refresh();
   void settle(OpSlot& slot);
-  HalVerdict refuse(HalVerdict verdict);
+  HalVerdict reject(HalVerdict verdict);
 
   std::unique_ptr<Backend> backend_;
   runtime_core::Requirements requirements_;
@@ -127,6 +138,7 @@ class Hal {
   std::optional<AuthorityId> adopted_{};
   std::uint64_t armed_request_id_{0};
   std::optional<LastSubmitted> last_submitted_{};
+  std::optional<runtime_core::MonoTime> last_valid_until_{};
   Feedback feedback_{};
 };
 

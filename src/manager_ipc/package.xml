@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>manager_ipc</name>
+  <version>0.1.0</version>
+  <description>ROS-free manager to controller link: fixed-size little-endian messages, link sequencing, link ownership and the AF_UNIX SOCK_SEQPACKET sockets.</description>
+  <maintainer email="lkhun9311@users.noreply.github.com">lkhun9311</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>cmake</buildtool_depend>
+  <depend>hal_contract</depend>
+  <test_depend>gtest</test_depend>
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

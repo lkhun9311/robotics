@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<package format="3">
+  <name>permit_trajectory_controller</name>
+  <version>0.1.0</version>
+  <description>ros2_control controller permit_trajectory_controller/PermitTrajectoryController: a thin shell over trajectory_core with one manager IPC link in and one sealed command transaction out per update.</description>
+  <maintainer email="lkhun9311@users.noreply.github.com">lkhun9311</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>controller_interface</depend>
+  <depend>hardware_interface</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_lifecycle</depend>
+  <depend>runtime_core</depend>
+  <depend>hal_contract</depend>
+  <depend>manager_ipc</depend>
+  <depend>trajectory_core</depend>
+  <test_depend>gtest</test_depend>
+  <test_depend>class_loader</test_depend>
+  <test_depend>direct_backend</test_depend>
+  <test_depend>canopen_backend</test_depend>
+  <test_depend>controller_manager</test_depend>
+  <test_depend>arm_hw</test_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
