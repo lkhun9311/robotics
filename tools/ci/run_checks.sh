@@ -51,6 +51,7 @@ SIM_FLOOR=32
 VCAN_FLOOR=569
 TSAN_FLOOR=33
 TSAN_HAL_FLOOR=171
+TSAN_CONTROLLER_FLOOR=121
 
 require_at_least() {
   local label=$1 found=$2 floor=$3
@@ -330,16 +331,24 @@ echo "== vcan integration (tools/interop: processes on vcan_host/vcan_device) ==
   verdict="OK"
 )
 
-echo "== thread sanitizer (vdrive_bank threads; the HAL: worker, boxes, op epochs, teardown) =="
+echo "== thread sanitizer (vdrive_bank threads; the HAL: worker, boxes, op epochs, teardown; the controller's I/O thread) =="
 # vdrive_bank: control thread, trace ring and writer thread. hal_contract, direct_backend,
 # canopen_backend and arm_hw: the I/O worker and the control thread sharing the C10 boxes, the
 # op epochs, and worker teardown in the plugin.
+# trajectory_core and permit_trajectory_controller: the RX ring, the status slot (LatestSlot) and
+# the trace ring between the controller's I/O thread and its update().
 # Every package the stage builds must have its production sources compiled with -fsanitize=thread
 # (the worker runs canopen_master code).
+# GCC's TSan does not model std::atomic_thread_fence and warns (-Wtsan) at LatestSlot's two fences.
+# The warning stays printed but is not an error: every LatestSlot access is atomic, so TSan still
+# checks the rest of both packages, while the fences' ordering is left to the LatestSlot seam and
+# stress tests.
 TSAN=(--build-base build/tsan --install-base install/tsan)
-TSAN_TESTED=(vdrive_bank hal_contract direct_backend canopen_backend arm_hw)
+TSAN_TESTED=(vdrive_bank hal_contract direct_backend canopen_backend arm_hw trajectory_core
+  permit_trajectory_controller)
 colcon build --base-paths src "${TSAN[@]}" --packages-up-to "${TSAN_TESTED[@]}" \
-  --cmake-args -DCMAKE_BUILD_TYPE=Debug -DROBOTICS_SANITIZE=thread -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  --cmake-args -DCMAKE_BUILD_TYPE=Debug -DROBOTICS_SANITIZE=thread -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DCMAKE_CXX_FLAGS=-Wno-error=tsan
 tsan_built=0
 for pkg_dir in build/tsan/*/; do
   pkg=$(basename "$pkg_dir")
@@ -347,9 +356,10 @@ for pkg_dir in build/tsan/*/; do
   require_sanitized "src/$pkg/src" "build/tsan/$pkg/compile_commands.json" -fsanitize=thread
   tsan_built=$((tsan_built + 1))
 done
-# vdrive_bank and the four HAL packages, plus what they build on: at least these ten.
-if [ "$tsan_built" -lt 10 ]; then
-  echo "FAIL: tsan: checked the flags of $tsan_built packages, expected at least 10" >&2
+# vdrive_bank, the four HAL packages and the two controller packages, plus what they build on:
+# at least these twelve.
+if [ "$tsan_built" -lt 12 ]; then
+  echo "FAIL: tsan: checked the flags of $tsan_built packages, expected at least 12" >&2
   exit 1
 fi
 (
@@ -358,6 +368,7 @@ fi
   colcon test --base-paths src "${TSAN[@]}" --packages-select "${TSAN_TESTED[@]}" \
     --return-code-on-test-failure || rc=$?
   hal_total=0
+  controller_total=0
   for pkg in "${TSAN_TESTED[@]}"; do
     colcon test-result --test-result-base "build/tsan/$pkg" --verbose | tee "build/tsan/test-result-$pkg.txt"
   done
@@ -372,12 +383,16 @@ fi
     fi
     if [ "$pkg" = vdrive_bank ]; then
       require_at_least "tsan (vdrive_bank)" "$total" "$TSAN_FLOOR"
+    elif [ "$pkg" = trajectory_core ] || [ "$pkg" = permit_trajectory_controller ]; then
+      controller_total=$((controller_total + total))
     else
       hal_total=$((hal_total + total))
     fi
   done
   require_at_least "tsan (hal_contract, direct_backend, canopen_backend, arm_hw)" "$hal_total" \
     "$TSAN_HAL_FLOOR"
+  require_at_least "tsan (trajectory_core, permit_trajectory_controller)" "$controller_total" \
+    "$TSAN_CONTROLLER_FLOOR"
 )
 
 echo "== all checks passed =="
