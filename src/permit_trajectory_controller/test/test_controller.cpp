@@ -1125,7 +1125,18 @@ TEST(PermitTrajectoryController, RingOverflowDropsLink) {
   rig.start();
   Manager m(rig.ipc());
   m.hello();
-  for (int k = 0; k < 20; ++k) m.permit(kG1, (fake_now() + rc::milliseconds(48)).ns);
+  // The I/O thread may drop the link while later datagrams are still being sent.
+  // So a send that comes after the ring could have filled may see the link closed.
+  for (std::size_t k = 0; k < 20; ++k) {
+    const mi::IoStatus s = m.try_send(mi::Permit{kG1, (fake_now() + rc::milliseconds(48)).ns});
+    if (k < trajectory_core::kRxSlots) {
+      ASSERT_EQ(s, mi::IoStatus::kOk) << "send " << k << " failed before the ring could fill";
+    } else if (s == mi::IoStatus::kClosed) {
+      break;
+    } else {
+      ASSERT_EQ(s, mi::IoStatus::kOk) << "send " << k;
+    }
+  }
   // No update drains the ring: the 17th datagram does not fit.
   ASSERT_TRUE(eventually([&] { return m.closed(); })) << "the link survived a full RX ring";
   EXPECT_EQ(rig.c().received(), trajectory_core::kRxSlots);
