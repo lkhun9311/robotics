@@ -263,6 +263,31 @@ TEST(ManagerCore, ArmingNeverConfirmedFailsAtHoldUntil) {
   EXPECT_TRUE(has(failed[0], "\"reason\":\"arming_timeout:not_confirmed\"")) << failed[0];
 }
 
+// #51: with no status after the Arm, the periodic check fails at hold_until and not before.
+TEST(ManagerCore, SilentControllerFailsArmingAtHoldUntil) {
+  Rig rig;
+  rig.to_arming();
+  const rc::MonoTime hold_until{rig.arm_msg.hold_until_ns};
+  EXPECT_FALSE(rig.core.check_arming_deadline(hold_until - rc::Duration{1}));
+  EXPECT_FALSE(rig.core.failed());
+  EXPECT_TRUE(rig.core.check_arming_deadline(hold_until));
+  EXPECT_TRUE(rig.core.failed());
+  EXPECT_FALSE(rig.core.check_arming_deadline(hold_until + rc::milliseconds(5)))
+      << "failed the scenario twice";
+  const auto failed = rig.sink.of_kind("scenario_failed");
+  ASSERT_EQ(failed.size(), 1U);
+  EXPECT_TRUE(has(failed[0], "\"reason\":\"arming_timeout:not_confirmed\"")) << failed[0];
+}
+
+// #51: outside ARMING the periodic check does nothing.
+TEST(ManagerCore, ArmingDeadlineCheckOnlyInArming) {
+  Rig rig;
+  EXPECT_FALSE(rig.core.check_arming_deadline(rig.now + rc::milliseconds(5000)));
+  rig.to_enabled();
+  EXPECT_FALSE(rig.core.check_arming_deadline(rc::MonoTime{rig.arm_msg.hold_until_ns}));
+  EXPECT_FALSE(rig.core.failed());
+}
+
 // #51: a fresh confirming status 1 ns before hold_until still confirms the arming.
 TEST(ManagerCore, ArmingConfirmedJustBeforeHoldUntil) {
   Rig rig;

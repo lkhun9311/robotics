@@ -75,6 +75,10 @@ class ManagerCore {
   // the newest status: arming_timeout:not_confirmed, arming_timeout:stale_feedback, or
   // arming_timeout:confirmed_at_hold_until.
   std::vector<Outgoing> on_status(const manager_ipc::Status& status, runtime_core::MonoTime now);
+  // The same deadline without a status: a controller that stays connected but silent fails at the
+  // first call at or after hold_until, the reason naming the newest status (none: not_confirmed).
+  // True when this call failed the scenario.
+  bool check_arming_deadline(runtime_core::MonoTime now);
   // From READY: kEnableRequest, then an Arm for a new session and generation.
   // From ENABLED: the one-step re-arm (kTrajectoryDone, kStopConfirmed, kEnableRequest), which
   // needs the newest status to be final_hold with goal_reached.
