@@ -73,21 +73,23 @@ class SpscRing {
   std::atomic<std::uint64_t> dropped_{0};
 };
 
-// What a test runs at three points of LatestSlot: after the reader loads the publication's token,
-// after its whole copy and before it takes the publication, and after the writer's words and before
-// it publishes them.
+// What a test runs at four points of LatestSlot: after the reader loads the publication's token,
+// after its whole copy and before it takes the publication, after the writer marks the slot as
+// being written (an odd sequence), and after the writer's words and before it publishes them.
 struct NoSlotSeam {
   static void read_loaded() {}
   static void read_copied() {}
+  static void write_begun() {}
   static void write_stored() {}
 };
 
 // The newest value from one writer to one reader (a seqlock).
-// The writer never waits.
+// Neither side waits for the other.
 // Each publication is either read once or, replaced before the reader took it, counted once as an
 // overwrite: never both, never neither.
-// The value is kept in atomic 64-bit words, so a read racing a write is retried, never torn, and
-// no access is a data race.
+// The value is kept in atomic 64-bit words, so a read racing a write takes nothing or is retried,
+// never torn, and no access is a data race.
+// A read retries only after the writer has moved on, never while a write stands half done.
 template <class T, class Seam = NoSlotSeam>
 class LatestSlot {
   static_assert(std::is_trivially_copyable_v<T>, "a seqlock copies the value byte by byte");
@@ -99,6 +101,7 @@ class LatestSlot {
     const std::uint64_t seq = seq_.load(std::memory_order_relaxed);
     seq_.store(seq + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
+    Seam::write_begun();
     for (std::size_t i = 0; i < kWords; ++i) words_[i].store(words[i], std::memory_order_relaxed);
     seq_.store(seq + 2, std::memory_order_release);
     Seam::write_stored();
@@ -122,7 +125,9 @@ class LatestSlot {
       if (token == 0 || (token & kTaken) != 0) return false;
       Seam::read_loaded();
       const std::uint64_t before = seq_.load(std::memory_order_acquire);
-      if ((before & 1U) != 0U) continue;
+      // A write is in progress: the reader never waits for the writer, which may be preempted
+      // here for any time.
+      if ((before & 1U) != 0U) return false;
       for (std::size_t i = 0; i < kWords; ++i) words[i] = words_[i].load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
       if (seq_.load(std::memory_order_relaxed) != before) continue;

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -191,6 +192,7 @@ struct Seam {
     write_in_read = 0;
     slot->write(w);
   }
+  static void write_begun() {}
   static void write_stored() {
     if (!read_in_write) return;
     read_in_write = false;
@@ -256,6 +258,60 @@ TEST(LatestSlot, ReadDuringAPublicationTakesNothingYet) {
   EXPECT_EQ(out.words[0], 2U);
   EXPECT_FALSE(slot->read(out)) << "the publication was read twice";
   Seam::slot = nullptr;
+}
+
+// #44: a writer stopped right after it marked the slot as being written (an odd sequence).
+// The reader runs on its own thread meanwhile and must return within a second, taking nothing.
+// The I/O thread reads the status this way, so a reader that waits for the writer stalls the
+// link's disconnect and shutdown handling until the controller's update resumes.
+struct OddSeam;
+using OddSlot = LatestSlot<Wide, OddSeam>;
+struct OddSeam {
+  static inline OddSlot* slot = nullptr;
+  static inline bool read_while_odd = false;
+  static inline std::thread reader{};
+  // -1 while the read has not returned, else what it returned (0 false, 1 true).
+  static inline std::atomic<int> result{-1};
+  static inline bool returned_in_time = false;
+  static void read_loaded() {}
+  static void read_copied() {}
+  static void write_stored() {}
+  static void write_begun() {
+    if (!read_while_odd) return;
+    read_while_odd = false;
+    reader = std::thread([] {
+      Wide out{};
+      result.store(slot->read(out) ? 1 : 0);
+    });
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (result.load() < 0 && std::chrono::steady_clock::now() < end) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    returned_in_time = result.load() >= 0;
+    // The writer goes on either way, so a reader still waiting for it finishes and is joined.
+  }
+};
+
+TEST(LatestSlot, ReadDuringAnOddSequenceReturnsAtOnce) {
+  auto slot = std::make_unique<OddSlot>();
+  OddSeam::slot = slot.get();
+  OddSeam::result.store(-1);
+  OddSeam::returned_in_time = false;
+  slot->write(filled(1));
+  OddSeam::read_while_odd = true;
+  slot->write(filled(2));
+  OddSeam::reader.join();
+  EXPECT_FALSE(OddSeam::read_while_odd) << "INCONCLUSIVE: the seam did not run";
+  EXPECT_TRUE(OddSeam::returned_in_time) << "the read waited for the writer";
+  EXPECT_EQ(OddSeam::result.load(), 0) << "a read during the write took a publication";
+  // The publication being written is read once afterwards; the one it replaced is the overwrite.
+  Wide out{};
+  ASSERT_TRUE(slot->read(out));
+  EXPECT_EQ(out.words[0], 2U);
+  EXPECT_EQ(out.words[39], 2U);
+  EXPECT_FALSE(slot->read(out));
+  EXPECT_EQ(slot->overwrites(), 1U);
+  OddSeam::slot = nullptr;
 }
 
 // R5-L4: a publication is read at most once, and every publication not read is an overwrite.
