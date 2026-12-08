@@ -71,6 +71,9 @@ class ManagerCore {
 
   // Traces the status; confirms ARMING (then issues the permit) or renews once in ENABLED.
   // Both need feedback no older than renew_feedback_age.
+  // ARMING not confirmed before the Arm's hold_until fails the scenario with a reason that names
+  // the newest status: arming_timeout:not_confirmed, arming_timeout:stale_feedback, or
+  // arming_timeout:confirmed_at_hold_until.
   std::vector<Outgoing> on_status(const manager_ipc::Status& status, runtime_core::MonoTime now);
   // From READY: kEnableRequest, then an Arm for a new session and generation.
   // From ENABLED: the one-step re-arm (kTrajectoryDone, kStopConfirmed, kEnableRequest), which
@@ -135,6 +138,7 @@ class ManagerCore {
   std::uint64_t request_seq_counter_{0};
   std::uint64_t trajectory_counter_{0};
   std::uint64_t arm_request_id_{0};
+  runtime_core::MonoTime arming_deadline_{};  // the hold_until of the newest Arm
 
   std::optional<runtime_core::MotionPermit> permit_;
   std::optional<manager_ipc::Status> last_status_;

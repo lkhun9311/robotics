@@ -211,8 +211,18 @@ Out ManagerCore::on_status(const mi::Status& s, rc::MonoTime now) {
   last_status_ = s;
   if (policy_.state() == rc::RobotState::kArming) {
     // The first permit needs fresh feedback, as a renewal does.
-    // A stale confirming status leaves arming pending for a later fresh one.
-    if (!confirms_arming(s) || !fresh_feedback(s, now)) return {};
+    // A stale confirming status leaves arming pending for a later fresh one, up to the Arm's
+    // hold_until: the hold it asked for ends there, so the scenario fails, naming why (#51).
+    const bool confirms = confirms_arming(s);
+    const bool fresh = fresh_feedback(s, now);
+    if (now >= arming_deadline_) {
+      fail(!confirms ? "arming_timeout:not_confirmed"
+           : !fresh  ? "arming_timeout:stale_feedback"
+                     : "arming_timeout:confirmed_at_hold_until",
+           now);
+      return {};
+    }
+    if (!confirms || !fresh) return {};
     if (!policy(rc::PolicyEvent::kArmingConfirmed, {}, now)) return {};
     JsonRecord confirmed("arm_confirmed", now);
     identity(confirmed, authority())
@@ -255,6 +265,7 @@ Out ManagerCore::enable_and_arm(rc::MonoTime now) {
   arm_request_id_ = ++request_counter_;
   const mi::Header h = next_header(now);
   const mi::Arm msg{authority(), (now + config_.hold).ns, arm_request_id_};
+  arming_deadline_ = rc::MonoTime{msg.hold_until_ns};
   JsonRecord r("arm_requested", now);
   identity(r, msg.id)
       .u64("request_id", msg.request_id)
