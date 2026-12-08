@@ -45,18 +45,22 @@ std::vector<Joints> sample(const Joints& start, const Joints& target, double dis
 
 // The limits on the grid extended by one rest sample at each end, checked exactly as a consumer
 // would, so rounding can never leave a step above a limit.
+// The extended grid is indexed in place rather than copied.
+// GCC 13 cannot bound the size of a copy through vector::insert here, and its Release build
+// fails on -Wstringop-overflow (#54).
 bool within(const Joints& start, const std::vector<Joints>& points, double v_peak, double a,
             double period_s) {
-  std::vector<Joints> grid;
-  grid.reserve(points.size() + 2);
-  grid.push_back(start);
-  grid.insert(grid.end(), points.begin(), points.end());
-  grid.push_back(points.back());
+  if (points.empty()) return false;
+  const std::size_t count = points.size() + 2;
+  const auto grid = [&](std::size_t k) -> const Joints& {
+    if (k == 0) return start;
+    return k <= points.size() ? points[k - 1] : points.back();
+  };
   for (std::size_t j = 0; j < start.size(); ++j) {
-    for (std::size_t k = 1; k < grid.size(); ++k) {
-      if (std::abs(grid[k][j] - grid[k - 1][j]) / period_s > v_peak) return false;
+    for (std::size_t k = 1; k < count; ++k) {
+      if (std::abs(grid(k)[j] - grid(k - 1)[j]) / period_s > v_peak) return false;
       if (k >= 2 &&
-          std::abs(grid[k][j] - 2 * grid[k - 1][j] + grid[k - 2][j]) / (period_s * period_s) > a) {
+          std::abs(grid(k)[j] - 2 * grid(k - 1)[j] + grid(k - 2)[j]) / (period_s * period_s) > a) {
         return false;
       }
     }
