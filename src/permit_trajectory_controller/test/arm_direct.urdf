@@ -3,7 +3,8 @@
 <!--
   The arm of robot_bringup/config/arm_hw.urdf.xacro under arm_hw/DirectArmHw, for the controller tests:
     xacro arm_hw.urdf.xacro plugin:=arm_hw/DirectArmHw hal_trace_path:=@HAL_TRACE_PATH@
-  A test replaces @HAL_TRACE_PATH@ with its own path (or an empty string for no HAL trace).
+  A test replaces @HAL_TRACE_PATH@ with its own path; for no HAL trace, test_support.hpp drops the
+  whole hal_trace_path param, as the xacro does.
 -->
 <robot name="arm">
   <link name="base_link"/>

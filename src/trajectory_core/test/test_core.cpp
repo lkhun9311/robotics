@@ -469,6 +469,39 @@ TEST(Core, TornWritesAreNoProgress) {
   EXPECT_EQ(rig.core().status().point_index, 2U);
 }
 
+// #43: the first write after activation failed, though the HAL may have applied it (the failed
+// interface already held its value), so its arm and permit may stand in the command interfaces.
+// The link then drops: the next update writes the revocation, under the identity and positions of
+// that transaction, as after a write that counted.
+TEST(Core, TornFirstWriteIsRevokedAfterALinkDrop) {
+  CoreRig rig;
+  rig.arm(kG1, 1, at_ms(0));
+  rig.permit(kG1, at_ms(40).ns, at_ms(0));
+  const Output first = rig.update(at_ms(0));
+  ASSERT_TRUE(first.tx.has_value()) << "INCONCLUSIVE";
+  ASSERT_EQ(first.tx->tx.permit.present, hc::kPresent) << "INCONCLUSIVE";
+  ASSERT_NE(first.tx->tx.arm.request_id, 0U) << "INCONCLUSIVE";
+  rig.core().write_failed();
+  EXPECT_EQ(rig.core().status().progress_seq, 0U) << "the torn write counted as progress";
+  rig.core().observe_epoch(rig.epoch() + 1);
+  for (const std::int64_t t : {10, 20}) {
+    const Output r = rig.update(at_ms(t));
+    ASSERT_TRUE(r.tx.has_value()) << "no revocation at " << t << " ms";
+    const hc::CommandTransaction& tx = r.tx->tx;
+    EXPECT_EQ(tx.permit.present, 0) << t << " ms";
+    EXPECT_EQ(tx.permit.id, hc::AuthorityId{}) << t << " ms";
+    EXPECT_EQ(tx.permit.expires_ns, 0U) << t << " ms";
+    EXPECT_EQ(tx.arm.id, hc::AuthorityId{}) << t << " ms";
+    EXPECT_EQ(tx.arm.hold_until_ns, 0U) << t << " ms";
+    EXPECT_EQ(tx.arm.request_id, 0U) << t << " ms";
+    EXPECT_EQ(r.tx->digest, hc::transaction_digest(r.tx->tx)) << t << " ms";
+    EXPECT_EQ(r.tx->tx.setpoint.id, first.tx->tx.setpoint.id) << t << " ms";
+    EXPECT_EQ(positions(r), positions(first)) << t << " ms";
+    EXPECT_GT(seq_of(r), seq_of(first)) << t << " ms";
+    EXPECT_EQ(rig.core().status().output_state, mi::OutputState::kIdle);
+  }
+}
+
 TEST(Core, HoldsIssueFreshSeqEveryUpdate) {
   // R5-4: holding and final_hold, one update 3 ms after the previous.
   Holding h;

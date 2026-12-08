@@ -22,6 +22,7 @@
 #include <shared_mutex>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -151,8 +152,18 @@ inline std::vector<std::string> read_lines(const std::string& path) {
   return out;
 }
 
+// test/arm_direct.urdf with `hal_trace_path` as the HAL trace path.
+// An empty path drops the param, as the bringup xacro does: ros2_control prints an error for an
+// empty <param>.
 inline std::string urdf(const std::string& hal_trace_path) {
   std::string text = read_text(PTC_TEST_URDF);
+  if (hal_trace_path.empty()) {
+    const std::string param = "<param name=\"hal_trace_path\">@HAL_TRACE_PATH@</param>";
+    const std::size_t at = text.find(param);
+    if (at == std::string::npos) throw std::runtime_error("no hal_trace_path param in the URDF");
+    text.erase(at, param.size());
+    return text;
+  }
   const std::string mark = "@HAL_TRACE_PATH@";
   for (std::size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at)) {
     text.replace(at, mark.size(), hal_trace_path);

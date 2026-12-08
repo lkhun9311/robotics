@@ -218,6 +218,86 @@ TEST(ManagerCore, FreshConfirmationAfterAStaleOneIssuesOnePermit) {
   EXPECT_EQ(rig.sink.of_kind("permit_issued").size(), 1U);
 }
 
+// #51: ARMING ends at the Arm's hold_until, after which the hold it asked for is over.
+// A status that would confirm but whose feedback is stale (here sampled in the future) keeps arming
+// pending up to then, and at hold_until the scenario fails naming the stale feedback.
+TEST(ManagerCore, ArmingWithStaleFeedbackFailsAtHoldUntilNamingIt) {
+  Rig rig;
+  rig.to_arming();
+  const rc::MonoTime hold_until{rig.arm_msg.hold_until_ns};
+  ASSERT_EQ(hold_until, rig.now + rc::milliseconds(1000)) << "INCONCLUSIVE";
+  const auto stale = [&] {
+    mi::Status s = rig.confirming(10);
+    s.hal_sampled_ns = rig.now.ns + 1'000'000;
+    return s;
+  };
+  while (rig.now + rc::milliseconds(10) < hold_until) {
+    rig.step(rc::milliseconds(10));
+    EXPECT_EQ(count<mi::Permit>(rig.core.on_status(stale(), rig.now)), 0U);
+    ASSERT_FALSE(rig.core.failed()) << "failed " << (hold_until - rig.now).ns << " ns early";
+  }
+  rig.now = hold_until - rc::Duration{1};
+  EXPECT_TRUE(rig.core.on_status(stale(), rig.now).empty());
+  ASSERT_FALSE(rig.core.failed()) << "failed 1 ns before hold_until";
+  rig.now = hold_until;
+  EXPECT_TRUE(rig.core.on_status(stale(), rig.now).empty());
+  EXPECT_TRUE(rig.core.failed()) << "still arming at hold_until";
+  const auto failed = rig.sink.of_kind("scenario_failed");
+  ASSERT_EQ(failed.size(), 1U);
+  EXPECT_TRUE(has(failed[0], "\"reason\":\"arming_timeout:stale_feedback\"")) << failed[0];
+  EXPECT_TRUE(rig.sink.of_kind("permit_issued").empty());
+  EXPECT_TRUE(rig.sink.of_kind("arm_confirmed").empty());
+}
+
+// #51: a controller that never reports the arming at all fails at hold_until as not confirmed.
+TEST(ManagerCore, ArmingNeverConfirmedFailsAtHoldUntil) {
+  Rig rig;
+  rig.to_arming();
+  rig.now = rc::MonoTime{rig.arm_msg.hold_until_ns};
+  mi::Status s = rig.confirming(10);
+  s.output_state = mi::OutputState::kFollowing;
+  EXPECT_TRUE(rig.core.on_status(s, rig.now).empty());
+  EXPECT_TRUE(rig.core.failed());
+  const auto failed = rig.sink.of_kind("scenario_failed");
+  ASSERT_EQ(failed.size(), 1U);
+  EXPECT_TRUE(has(failed[0], "\"reason\":\"arming_timeout:not_confirmed\"")) << failed[0];
+}
+
+// #51: with no status after the Arm, the periodic check fails at hold_until and not before.
+TEST(ManagerCore, SilentControllerFailsArmingAtHoldUntil) {
+  Rig rig;
+  rig.to_arming();
+  const rc::MonoTime hold_until{rig.arm_msg.hold_until_ns};
+  EXPECT_FALSE(rig.core.check_arming_deadline(hold_until - rc::Duration{1}));
+  EXPECT_FALSE(rig.core.failed());
+  EXPECT_TRUE(rig.core.check_arming_deadline(hold_until));
+  EXPECT_TRUE(rig.core.failed());
+  EXPECT_FALSE(rig.core.check_arming_deadline(hold_until + rc::milliseconds(5)))
+      << "failed the scenario twice";
+  const auto failed = rig.sink.of_kind("scenario_failed");
+  ASSERT_EQ(failed.size(), 1U);
+  EXPECT_TRUE(has(failed[0], "\"reason\":\"arming_timeout:not_confirmed\"")) << failed[0];
+}
+
+// #51: outside ARMING the periodic check does nothing.
+TEST(ManagerCore, ArmingDeadlineCheckOnlyInArming) {
+  Rig rig;
+  EXPECT_FALSE(rig.core.check_arming_deadline(rig.now + rc::milliseconds(5000)));
+  rig.to_enabled();
+  EXPECT_FALSE(rig.core.check_arming_deadline(rc::MonoTime{rig.arm_msg.hold_until_ns}));
+  EXPECT_FALSE(rig.core.failed());
+}
+
+// #51: a fresh confirming status 1 ns before hold_until still confirms the arming.
+TEST(ManagerCore, ArmingConfirmedJustBeforeHoldUntil) {
+  Rig rig;
+  rig.to_arming();
+  rig.now = rc::MonoTime{rig.arm_msg.hold_until_ns} - rc::Duration{1};
+  EXPECT_EQ(count<mi::Permit>(rig.core.on_status(rig.confirming(10), rig.now)), 1U);
+  EXPECT_EQ(rig.core.state(), rc::RobotState::kEnabled);
+  EXPECT_FALSE(rig.core.failed());
+}
+
 TEST(ManagerCore, RenewsOnlyOnProgress) {
   Rig rig;
   rig.to_enabled();

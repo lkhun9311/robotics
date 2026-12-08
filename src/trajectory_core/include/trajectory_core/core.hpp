@@ -163,6 +163,8 @@ class ControllerCore {
   // found.
   // A hold or a following transaction is treated as not written: the time of the last fresh write
   // and the adoption's first-write mark go back too, and the next update writes a fresh seq.
+  // A torn transaction before any write counted since activation is still revoked after a link
+  // drop (D6), under its own identity and positions, since its arm and permit may stand.
   // A trajectory point stays unconfirmed until an evaluation record names its seq (D12): the next
   // update writes it again under the same seq if the HAL refused it, and the next point if the HAL
   // applied it.
@@ -255,6 +257,7 @@ class ControllerCore {
   SealedTransaction last_{};       // the last transaction written, fresh or repeated
   SealedTransaction pending_{};    // the point written and not yet confirmed (D12)
   SealedTransaction confirmed_{};  // the last confirmed point, or the hold before point 0 (R6)
+  SealedTransaction torn_{};       // a torn write before any write counted since activation
   Written before_{};               // the written state the current update started from
   CycleRecord cycle_{};
   // The admitted trajectory, stored in place (512 x 6 doubles).
@@ -271,6 +274,7 @@ class ControllerCore {
   bool adoption_unwritten_{false};  // adopted, no fresh transaction of the adoption written yet
   State state_{State::kIdle};
   bool written_since_activation_{false};
+  bool torn_since_activation_{false};  // torn_ holds a transaction the HAL may have applied
   bool has_pending_{false};  // pending_ holds next_index_'s transaction, not yet confirmed
   bool goal_reached_{false};
   bool eval_baseline_{false};

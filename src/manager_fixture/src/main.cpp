@@ -325,6 +325,8 @@ class Scenario {
 
   Result step(rc::MonoTime t) {
     if (core_.failed()) return Result::kFailed;
+    // Every step, statuses or not: a controller silent after the Arm still fails at hold_until.
+    if (core_.check_arming_deadline(t)) return Result::kFailed;
     if (t >= give_up_) return fail("timeout", t);
     const auto& s = core_.last_status();
     if (!s) return Result::kRunning;

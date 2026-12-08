@@ -3,7 +3,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <stdexcept>
+#include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "manager_fixture/plan.hpp"
@@ -105,6 +109,40 @@ TEST(Plan, RefusesAMoveLongerThanTheLimitBeforeAllocating) {
         std::length_error)
         << far;
   }
+}
+
+// #47: under no point limit (SIZE_MAX) a move of 2^54 or 2^64 periods is refused before any point
+// is allocated.
+// Past 2^53 a period count is no longer exact in a double, and 2^64 itself does not fit size_t.
+// 0.4 rad/s on a 10 ms grid is 250 periods per radian.
+TEST(Plan, RefusesAPeriodCountADoubleCannotHold) {
+  const mf::Joints start{};
+  for (const double far : {0x1p54 / 250, 0x1p64 / 250}) {
+    mf::Joints target{};
+    target[0] = far;
+    try {
+      (void)mf::plan_rest_to_rest(start, target, mf::kPlanVPeak, mf::kPlanAccel,
+                                  rc::milliseconds(10), SIZE_MAX);
+      ADD_FAILURE() << far << " rad: planned";
+    } catch (const std::length_error& e) {
+      EXPECT_NE(std::string(e.what()).find("plan_rest_to_rest"), std::string::npos)
+          << far << " rad: " << e.what();
+    } catch (const std::exception& e) {
+      ADD_FAILURE() << far << " rad: " << typeid(e).name() << ": " << e.what();
+    }
+  }
+}
+
+// #47: a limit of no points refuses even the one-point move of zero distance.
+TEST(Plan, ZeroPointLimitRefusesTheZeroMove) {
+  const mf::Joints here{0.5, -0.25, 0, 1, 2, -3};
+  EXPECT_THROW(
+      mf::plan_rest_to_rest(here, here, mf::kPlanVPeak, mf::kPlanAccel, rc::milliseconds(10), 0),
+      std::length_error);
+  EXPECT_EQ(
+      mf::plan_rest_to_rest(here, here, mf::kPlanVPeak, mf::kPlanAccel, rc::milliseconds(10), 1)
+          .size(),
+      1U);
 }
 
 // The limit is on points, the target included: the 1.2 rad move of 321 or 322 points is refused

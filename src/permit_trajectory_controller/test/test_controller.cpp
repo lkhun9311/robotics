@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <future>
 #include <map>
@@ -365,6 +366,29 @@ struct HookScope {
 };
 
 }  // namespace
+
+// #49: the test URDF without a HAL trace path, as Handles parses it.
+// ros2_control 4.48.1 does not throw on an empty <param>; it prints an error and stores "".
+// So the check is on what the parser printed and on the parameters it stored.
+TEST(PermitTrajectoryController, TestUrdfWithoutTracePathHasNoParserError) {
+  ::testing::internal::CaptureStderr();
+  std::vector<hi::HardwareInfo> info;
+  try {
+    info = hi::parse_control_resources_from_urdf(urdf(""));
+  } catch (const std::exception& e) {
+    ADD_FAILURE() << "parser threw: " << e.what();
+  }
+  const std::string printed = ::testing::internal::GetCapturedStderr();
+  ASSERT_EQ(info.size(), 1U);
+  EXPECT_EQ(info[0].hardware_parameters.count("hal_trace_path"), 0U);
+  EXPECT_EQ(printed.find("text not specified"), std::string::npos) << printed;
+  // A path, when given, still arrives.
+  const std::vector<hi::HardwareInfo> traced =
+      hi::parse_control_resources_from_urdf(urdf("/var/tmp/hal.jsonl"));
+  ASSERT_EQ(traced.size(), 1U);
+  ASSERT_EQ(traced[0].hardware_parameters.count("hal_trace_path"), 1U);
+  EXPECT_EQ(traced[0].hardware_parameters.at("hal_trace_path"), "/var/tmp/hal.jsonl");
+}
 
 TEST(PermitTrajectoryController, ClaimsExactlyTheArmInterfaces) {
   ClockScope clock;

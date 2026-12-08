@@ -9,6 +9,10 @@ controller_manager:
     # The controller manager's own command limiting stays off (the 4.48.1 default, pinned here).
     # The HAL guard and the controller's admission are the only limits on the command.
     enforce_command_limits: false
+    # Loading the controller by name looks its type up here, in the controller manager's own
+    # parameters; the spawner's --param-file reads the copy under the controller.
+    permit_trajectory_controller:
+      type: permit_trajectory_controller/PermitTrajectoryController
 permit_trajectory_controller:
   ros__parameters:
     type: permit_trajectory_controller/PermitTrajectoryController

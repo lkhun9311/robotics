@@ -86,8 +86,10 @@ if(BUILD_TESTING)
     permit_trajectory_controller ${ARM_HW_PLUGIN_LIBRARY} controller_manager::controller_manager
     canopen_backend::canopen_backend direct_backend::direct_backend GTest::gtest
     Threads::Threads)
+  # The B-path controller configuration, read from robot_bringup's source tree.
   target_compile_definitions(permit_trajectory_controller_cm_tests PRIVATE
-    PTC_TEST_URDF="${PTC_TEST_URDF}")
+    PTC_TEST_URDF="${PTC_TEST_URDF}"
+    PTC_BPATH_CONTROLLERS_YAML="${CMAKE_CURRENT_SOURCE_DIR}/../robot_bringup/config/bpath_controllers.yaml")
   gtest_discover_tests(permit_trajectory_controller_cm_tests DISCOVERY_TIMEOUT 30)
 endif()
 

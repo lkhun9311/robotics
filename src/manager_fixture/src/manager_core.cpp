@@ -204,6 +204,20 @@ Out ManagerCore::send_permit(const rc::MotionPermit& p, rc::MonoTime now) {
   return {Outgoing{h, msg}};
 }
 
+bool ManagerCore::check_arming_deadline(rc::MonoTime now) {
+  if (failed_ || policy_.state() != rc::RobotState::kArming || now < arming_deadline_) {
+    return false;
+  }
+  // The reason names the newest status, judged at `now`.
+  const bool confirms = last_status_ && confirms_arming(*last_status_);
+  const bool fresh = last_status_ && fresh_feedback(*last_status_, now);
+  fail(!confirms ? "arming_timeout:not_confirmed"
+       : !fresh  ? "arming_timeout:stale_feedback"
+                 : "arming_timeout:confirmed_at_hold_until",
+       now);
+  return true;
+}
+
 Out ManagerCore::on_status(const mi::Status& s, rc::MonoTime now) {
   if (!usable()) return {};
   last_write_time_ = now;
@@ -211,7 +225,9 @@ Out ManagerCore::on_status(const mi::Status& s, rc::MonoTime now) {
   last_status_ = s;
   if (policy_.state() == rc::RobotState::kArming) {
     // The first permit needs fresh feedback, as a renewal does.
-    // A stale confirming status leaves arming pending for a later fresh one.
+    // A stale confirming status leaves arming pending for a later fresh one, up to the Arm's
+    // hold_until: the hold it asked for ends there, so the scenario fails, naming why (#51).
+    if (check_arming_deadline(now)) return {};
     if (!confirms_arming(s) || !fresh_feedback(s, now)) return {};
     if (!policy(rc::PolicyEvent::kArmingConfirmed, {}, now)) return {};
     JsonRecord confirmed("arm_confirmed", now);
@@ -255,6 +271,7 @@ Out ManagerCore::enable_and_arm(rc::MonoTime now) {
   arm_request_id_ = ++request_counter_;
   const mi::Header h = next_header(now);
   const mi::Arm msg{authority(), (now + config_.hold).ns, arm_request_id_};
+  arming_deadline_ = rc::MonoTime{msg.hold_until_ns};
   JsonRecord r("arm_requested", now);
   identity(r, msg.id)
       .u64("request_id", msg.request_id)

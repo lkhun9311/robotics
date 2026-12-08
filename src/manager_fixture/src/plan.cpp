@@ -79,6 +79,9 @@ std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target,
     }
     distance = std::max(distance, std::abs(target[j] - start[j]));
   }
+  if (max_points < 1) {
+    throw std::length_error("plan_rest_to_rest: the move needs more points than the limit");
+  }
   if (distance == 0) return {start};
   const double period_s = static_cast<double>(period.ns) * 1e-9;
   // The shortest time: trapezoidal when the move is long enough to reach v_peak, else triangular.
@@ -96,6 +99,11 @@ std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target,
     // which a huge or infinite count would overflow.
     if (!(periods + 1 <= static_cast<double>(max_points))) {
       throw std::length_error("plan_rest_to_rest: the move needs more points than the limit");
+    }
+    // Past 2^53 a double no longer counts periods exactly (periods += 1 may change nothing), and
+    // near SIZE_MAX the limit itself rounds up to 2^64, which no size_t holds (#47).
+    if (!(periods < 0x1p53)) {
+      throw std::length_error("plan_rest_to_rest: the move needs more periods than a plan counts");
     }
     const auto n = static_cast<std::size_t>(periods);
     auto points = sample(start, target, distance, a_fit, period_s, n);
