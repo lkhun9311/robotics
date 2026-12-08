@@ -160,6 +160,18 @@ run_tests() {
 echo "== build (release) =="
 colcon build --base-paths src "${REL[@]}" \
   --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+echo "== build (the runtime image's configuration) =="
+# The runtime image builds Release with BUILD_TESTING=OFF, which inlines differently from the
+# RelWithDebInfo build above, so a warning there failed only the image build in CI (#54).
+# The same colcon command runs here, and it must still match the Dockerfile's.
+IMAGE_BUILD_ARGS='--packages-skip lely_peer --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF'
+if ! grep -qE -- "[[:space:]]${IMAGE_BUILD_ARGS}[[:space:]]*$" docker/Dockerfile; then
+  echo "FAIL: runtime image build: docker/Dockerfile no longer runs colcon with '$IMAGE_BUILD_ARGS'" >&2
+  exit 1
+fi
+# shellcheck disable=SC2086
+colcon build --base-paths src --build-base build/image --install-base install/image $IMAGE_BUILD_ARGS
+
 echo "== exported targets (an outside consumer at the compiler's default C++ standard) =="
 # The consumer sets no standard of its own: whatever its headers need must come from the
 # imported targets (INTERFACE_COMPILE_FEATURES).
