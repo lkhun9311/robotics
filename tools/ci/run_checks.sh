@@ -339,21 +339,23 @@ echo "== thread sanitizer (vdrive_bank threads; the HAL: worker, boxes, op epoch
 # the trace ring between the controller's I/O thread and its update().
 # Every package the stage builds must have its production sources compiled with -fsanitize=thread
 # (the worker runs canopen_master code).
-# GCC's TSan does not model std::atomic_thread_fence and warns (-Wtsan) at LatestSlot's two fences.
-# The warning stays printed but is not an error: every LatestSlot access is atomic, so TSan still
-# checks the rest of both packages, while the fences' ordering is left to the LatestSlot seam and
-# stress tests.
+# GCC's TSan does not model std::atomic_thread_fence and rejects it (-Werror=tsan), which stays an
+# error: a fence TSan cannot see would leave the ordering it provides unchecked.
 TSAN=(--build-base build/tsan --install-base install/tsan)
 TSAN_TESTED=(vdrive_bank hal_contract direct_backend canopen_backend arm_hw trajectory_core
   permit_trajectory_controller)
 colcon build --base-paths src "${TSAN[@]}" --packages-up-to "${TSAN_TESTED[@]}" \
-  --cmake-args -DCMAKE_BUILD_TYPE=Debug -DROBOTICS_SANITIZE=thread -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_CXX_FLAGS=-Wno-error=tsan
+  --cmake-args -DCMAKE_BUILD_TYPE=Debug -DROBOTICS_SANITIZE=thread -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 tsan_built=0
 for pkg_dir in build/tsan/*/; do
   pkg=$(basename "$pkg_dir")
   [ -d "src/$pkg/src" ] || continue
   require_sanitized "src/$pkg/src" "build/tsan/$pkg/compile_commands.json" -fsanitize=thread
+  # A cached CMAKE_CXX_FLAGS from an earlier configure would outlive its removal from this line.
+  if grep -q -e '-Wno-error=tsan' -e '-Wno-tsan' "build/tsan/$pkg/compile_commands.json"; then
+    echo "FAIL: tsan: $pkg is compiled with the TSan fence warning turned off" >&2
+    exit 1
+  fi
   tsan_built=$((tsan_built + 1))
 done
 # vdrive_bank, the four HAL packages and the two controller packages, plus what they build on:

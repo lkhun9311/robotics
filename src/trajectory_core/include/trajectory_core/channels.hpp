@@ -90,6 +90,8 @@ struct NoSlotSeam {
 // The value is kept in atomic 64-bit words, so a read racing a write takes nothing or is retried,
 // never torn, and no access is a data race.
 // A read retries only after the writer has moved on, never while a write stands half done.
+// The words are release stores and acquire loads (Boehm's fence-free seqlock), so ThreadSanitizer
+// models every ordering the slot relies on.
 template <class T, class Seam = NoSlotSeam>
 class LatestSlot {
   static_assert(std::is_trivially_copyable_v<T>, "a seqlock copies the value byte by byte");
@@ -100,9 +102,10 @@ class LatestSlot {
     std::memcpy(words.data(), &value, sizeof(T));
     const std::uint64_t seq = seq_.load(std::memory_order_relaxed);
     seq_.store(seq + 1, std::memory_order_relaxed);
-    std::atomic_thread_fence(std::memory_order_release);
     Seam::write_begun();
-    for (std::size_t i = 0; i < kWords; ++i) words_[i].store(words[i], std::memory_order_relaxed);
+    // Each word is a release store, so a reader whose acquire load sees it also sees the odd
+    // sequence stored above (no fence: TSan models release and acquire, not fences).
+    for (std::size_t i = 0; i < kWords; ++i) words_[i].store(words[i], std::memory_order_release);
     seq_.store(seq + 2, std::memory_order_release);
     Seam::write_stored();
     // The publication is numbered (seq + 2) / 2 and not yet taken.
@@ -128,8 +131,10 @@ class LatestSlot {
       // A write is in progress: the reader never waits for the writer, which may be preempted
       // here for any time.
       if ((before & 1U) != 0U) return false;
-      for (std::size_t i = 0; i < kWords; ++i) words[i] = words_[i].load(std::memory_order_relaxed);
-      std::atomic_thread_fence(std::memory_order_acquire);
+      // Acquire loads: a word of a later write makes the sequence read below at least that write's
+      // odd value, so the copy is kept only when no word came from a write after `before`.
+      // `before` was read with acquire, so no word is older than the publication it names.
+      for (std::size_t i = 0; i < kWords; ++i) words[i] = words_[i].load(std::memory_order_acquire);
       if (seq_.load(std::memory_order_relaxed) != before) continue;
       // A copy the token does not name is of a newer publication.
       // If the writer has published it since, the read starts again.
