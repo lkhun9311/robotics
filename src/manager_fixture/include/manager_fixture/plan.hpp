@@ -28,7 +28,8 @@ inline constexpr double kPlanAccel = 2.0;
 // Throws std::invalid_argument for a non-positive or non-finite v_peak, a or period, or a
 // non-finite joint value.
 // Throws std::length_error, before allocating any point, when the plan needs more than `max_points`
-// points (one trajectory's limit by default).
+// points (one trajectory's limit by default), or 2^53 periods or more, whatever the limit.
+// A limit of 0 refuses every move, the zero one included.
 std::vector<Joints> plan_rest_to_rest(const Joints& start, const Joints& target, double v_peak,
                                       double a, runtime_core::Duration period,
                                       std::size_t max_points = manager_ipc::kMaxPoints);
