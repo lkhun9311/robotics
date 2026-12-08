@@ -722,3 +722,31 @@ TEST(ControllerWithDirectArmHw, HardwareReactivationKeepsEvaluationsFlowing) {
                        << ", joint 0 at " << rig.joint0() << ", target " << rig.target[0]
                        << "; state:verdict after the reactivation: " << verdicts;
 }
+
+// #45: robot_bringup/config/bpath_controllers.yaml as the controller manager's only parameter
+// file, the controller loaded by name as `ros2 control load_controller` does (no type given).
+// The controller manager looks the type up in its own parameters, and the controller's node takes
+// its parameters from the same file.
+TEST(BpathControllersYaml, ControllerLoadsByNameFromTheFileAlone) {
+  TempDir dir;
+  auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  auto rm = std::make_unique<hi::ResourceManager>(
+      urdf(dir.file("hal.jsonl")), std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME),
+      rclcpp::get_logger("resource_manager"), false, 100);
+  rclcpp::NodeOptions options = controller_manager::get_cm_node_options();
+  options.arguments({"--ros-args", "--params-file", PTC_BPATH_CONTROLLERS_YAML});
+  auto cm = std::make_shared<controller_manager::ControllerManager>(
+      std::move(rm), executor, "controller_manager", "", options);
+  const auto controller = cm->load_controller(kName);
+  ASSERT_NE(controller, nullptr) << "not loaded by name from " << PTC_BPATH_CONTROLLERS_YAML;
+  std::string type;
+  ASSERT_TRUE(cm->get_parameter(std::string(kName) + ".type", type));
+  EXPECT_EQ(type, "permit_trajectory_controller/PermitTrajectoryController");
+  const auto node = controller->get_node();
+  EXPECT_EQ(node->get_parameter("joints").as_string_array(),
+            std::vector<std::string>(kJointNames.begin(), kJointNames.end()));
+  EXPECT_EQ(node->get_parameter("v_max").as_double(), 1.0);
+  EXPECT_EQ(node->get_parameter("position_max").as_double_array(),
+            std::vector<double>(6, kPositionLimit));
+  EXPECT_EQ(cm->unload_controller(kName), controller_interface::return_type::OK);
+}

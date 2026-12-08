@@ -71,6 +71,8 @@ def test_controller_values_are_the_plan_values():
     assert manager["ros__parameters"]["update_rate"] == 100
     # The controller manager does not clamp the command itself (pinned, not left to the default).
     assert manager["ros__parameters"]["enforce_command_limits"] is False
+    # The type where loading by name looks it up, the same as the spawner's copy (#45).
+    assert manager["ros__parameters"]["permit_trajectory_controller"] == {"type": params["type"]}
     # Every value the controller types as a double is written as one.
     for key in ("v_max", "a_max", "continuity_tol", "goal_tol"):
         assert type(params[key]) is float, key
