@@ -122,6 +122,8 @@ void ControllerCore::clear_authority() {
 void ControllerCore::on_activate(const Joints& measured) {
   clear_authority();
   written_since_activation_ = false;
+  torn_since_activation_ = false;
+  torn_ = {};
   last_ = {};
   output_ = measured;
   last_fresh_at_ = {};
@@ -425,9 +427,13 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     case State::kIdle:
       // Before any adoption since activation nothing is written; after a link drop the previous
       // positions are repeated as a revocation.
+      // A torn write since activation counts too, since the HAL may have applied it (#43).
       if (written_since_activation_) {
         want = Want::kPositions;
         target = last_.tx.setpoint.snapshot.position;
+      } else if (torn_since_activation_) {
+        want = Want::kPositions;
+        target = torn_.tx.setpoint.snapshot.position;
       }
       break;
     case State::kFollowing:
@@ -491,7 +497,11 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     sent_point_ = true;
     out.tx = last_;
   } else if (want == Want::kPositions) {
-    const hc::AuthorityId id = adopted_ ? *adopted_ : last_.tx.setpoint.id;
+    // Without an adoption (a revocation), the identity of the last transaction that may have
+    // reached the HAL.
+    const hc::AuthorityId id = adopted_                    ? *adopted_
+                               : written_since_activation_ ? last_.tx.setpoint.id
+                                                           : torn_.tx.setpoint.id;
     // D12: a different position within period/2 of the last fresh transaction repeats it.
     // The first transaction of an adoption is always written fresh, so no setpoint carries a
     // superseded identity or positions from before the adoption.
@@ -534,6 +544,13 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
 }
 
 void ControllerCore::write_failed() {
+  // The HAL may have applied the torn transaction, arm and permit included.
+  // When nothing since activation counts as written, it is kept, so a link drop still revokes it
+  // (#43).
+  if (!before_.since_activation) {
+    torn_ = last_;
+    torn_since_activation_ = true;
+  }
   // Status does not count the torn transaction, whether the HAL refused or applied it (core.hpp).
   last_ = before_.last;
   output_ = before_.output;
