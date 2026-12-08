@@ -21,6 +21,8 @@
   <test_depend>gtest</test_depend>
   <test_depend>drive_core</test_depend>
   <test_depend>class_loader</test_depend>
+  <!-- test_bringup_urdf.cpp runs xacro on robot_bringup's arm_hw.urdf.xacro. -->
+  <test_depend>xacro</test_depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>

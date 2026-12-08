@@ -50,7 +50,7 @@ INTEGRATION_FLOOR=11
 SIM_FLOOR=32
 VCAN_FLOOR=569
 TSAN_FLOOR=33
-TSAN_HAL_FLOOR=158
+TSAN_HAL_FLOOR=171
 
 require_at_least() {
   local label=$1 found=$2 floor=$3
