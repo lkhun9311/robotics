@@ -47,9 +47,12 @@ if(BUILD_TESTING)
   include(GoogleTest)
   # The component tests link the plugin library and drive it directly or through a
   # ResourceManager, over an in-memory drive bus (test/drive_bus_transport.hpp).
-  add_executable(arm_hw_tests test/test_arm_system.cpp test/main.cpp)
+  add_executable(arm_hw_tests test/test_arm_system.cpp test/test_bringup_urdf.cpp test/main.cpp)
   robotics_apply_flags(arm_hw_tests)
   target_link_libraries(arm_hw_tests PRIVATE arm_hw drive_core::drive_core GTest::gtest)
+  # test_bringup_urdf.cpp expands the bringup description from the source tree with xacro.
+  target_compile_definitions(arm_hw_tests PRIVATE
+    ARM_HW_BRINGUP_XACRO="${CMAKE_CURRENT_SOURCE_DIR}/../robot_bringup/config/arm_hw.urdf.xacro")
   gtest_discover_tests(arm_hw_tests DISCOVERY_TIMEOUT 30)
   # The unload test does not link the plugin library: it loads it through class_loader, as
   # pluginlib does.

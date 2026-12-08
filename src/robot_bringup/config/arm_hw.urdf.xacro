@@ -22,6 +22,7 @@
   <xacro:arg name="lease_ms" default="48"/>
   <xacro:arg name="max_feedback_age_ms" default="30"/>
   <xacro:arg name="hal_trace_path" default=""/>
+  <xacro:property name="trace_path" value="$(arg hal_trace_path)"/>
 
   <xacro:macro name="arm_joint" params="name parent child">
     <link name="${child}"/>
@@ -74,7 +75,10 @@
       <param name="bus_period_ms">$(arg bus_period_ms)</param>
       <param name="lease_ms">$(arg lease_ms)</param>
       <param name="max_feedback_age_ms">$(arg max_feedback_age_ms)</param>
-      <param name="hal_trace_path">$(arg hal_trace_path)</param>
+      <!-- Emitted only when set: ros2_control reports an empty <param> as a parser error. -->
+      <xacro:unless value="${trace_path == ''}">
+        <param name="hal_trace_path">$(arg hal_trace_path)</param>
+      </xacro:unless>
     </hardware>
     <!-- Joint order is node order: node_ids[0] drives shoulder_pan_joint. -->
     <xacro:position_joint name="shoulder_pan_joint"/>
