@@ -205,14 +205,19 @@ class Manager {
   std::uint64_t instance() const { return manager_; }
   void close() { conn_.reset(); }
 
-  void send(const mi::ManagerMessage& message) {
+  // Sends one datagram and returns the link's answer; a missing connection reads as closed.
+  mi::IoStatus try_send(const mi::ManagerMessage& message) {
     mi::Header h{};
     h.manager = manager_;
     h.link_session = link_session_;
     h.msg_seq = next_seq_++;
     const std::vector<std::uint8_t> datagram = mi::encode(h, message);
+    if (!conn_) return mi::IoStatus::kClosed;
+    return conn_->send(datagram);
+  }
+  void send(const mi::ManagerMessage& message) {
     ASSERT_TRUE(conn_.has_value());
-    ASSERT_EQ(conn_->send(datagram), mi::IoStatus::kOk);
+    ASSERT_EQ(try_send(message), mi::IoStatus::kOk);
   }
   void hello() {
     next_seq_ = 0;
