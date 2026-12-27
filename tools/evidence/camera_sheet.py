@@ -21,7 +21,6 @@ from common import MEDIA, ROOT  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools" / "sim_checks"))
 from cameras import CAMERAS, studio_spec  # noqa: E402
 from expected import JOINTS, PICK  # noqa: E402
-from kinematics import MUJOCO_VERSION  # noqa: E402
 
 SHEET = MEDIA / "studio-named-cameras.png"
 TILE_W, TILE_H, COLUMNS, LABEL_H = 640, 360, 3, 24
@@ -48,16 +47,18 @@ def stills():
 
 
 def sheet(out):
+    import mujoco
     from matplotlib import font_manager
     from PIL import Image, ImageDraw, ImageFont
 
+    version = mujoco.mj_versionString()
     font = ImageFont.truetype(font_manager.findfont("DejaVu Sans"), 15)
     rows = -(-len(CAMERAS) // COLUMNS)
     img = Image.new("RGB", (COLUMNS * TILE_W, rows * (TILE_H + LABEL_H)), (0, 0, 0))
     draw = ImageDraw.Draw(img)
     for k, (name, frame) in enumerate(stills()):
         x, y = (k % COLUMNS) * TILE_W, (k // COLUMNS) * (TILE_H + LABEL_H)
-        draw.text((x + 8, y + 3), f"{name}   (PICK pose, MuJoCo {MUJOCO_VERSION})", fill=(255, 255, 255), font=font)
+        draw.text((x + 8, y + 3), f"{name}   (PICK pose, MuJoCo {version})", fill=(255, 255, 255), font=font)
         img.paste(Image.fromarray(frame), (x, y + LABEL_H))
     part = out.with_name(f".{out.name}.partial.png")
     img.save(part, optimize=True)
