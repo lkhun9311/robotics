@@ -34,6 +34,10 @@ def run_list(path: str) -> bool:
         killed = r.returncode != 0 and m["expect"] in r.stdout + r.stderr
         all_killed &= killed
         print(f"{'KILLED  ' if killed else 'SURVIVED'} rc={r.returncode} {m['name']}")
+        if not killed:
+            # The tail tells a build error apart from a test that really passed.
+            for line in (r.stdout + r.stderr).splitlines()[-15:]:
+                print(f"    {line}")
     return all_killed
 
 
