@@ -9,6 +9,7 @@ Nothing is printed when every item passes.
 Exits 2 when a list cannot be read, so a broken list is never mistaken for an empty one.
 """
 import json
+import os
 import pathlib
 import sys
 
@@ -19,7 +20,13 @@ def main() -> int:
     if not directory.is_dir():
         print(f"list_open: no acceptance directory at {directory}", file=sys.stderr)
         return 2
-    for path in sorted(directory.glob("*.acceptance.json")):
+    try:
+        # listdir raises on an unreadable directory, where a glob would quietly yield nothing.
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".acceptance.json"))
+    except OSError as exc:
+        print(f"list_open: cannot list {directory}: {exc!r}", file=sys.stderr)
+        return 2
+    for path in (directory / n for n in names):
         try:
             items = json.loads(path.read_text())["items"]
             open_items = [(i["id"], i["text"]) for i in items if i["passes"] is not True]
