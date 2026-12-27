@@ -21,6 +21,10 @@ out=${PUSH_CHECK_OUT:-$(mktemp -d)}
 mkdir -p "$out"
 # The path is made absolute before the cd below, so a relative one cannot point back into the tree.
 out=$(cd "$out" && pwd)
+# An output inside the tree would be copied into itself.
+case "$out/" in
+  "$PWD"/*) echo "FAIL: PUSH_CHECK_OUT=$out is inside the work tree" >&2; exit 1 ;;
+esac
 # A copy left by an earlier run would keep files deleted since, and they could count toward a floor.
 if [ -e "$out/src" ]; then
   echo "FAIL: $out/src exists from an earlier run; give PUSH_CHECK_OUT a fresh directory" >&2
@@ -51,6 +55,10 @@ echo "$summary"
 # A skipped test did not run, so any skip fails, as in run_checks.sh.
 total=$(sed -n 's/^Summary: \([0-9]*\) tests.*/\1/p' <<<"$summary")
 skipped=$(sed -n 's/.* \([0-9]*\) skipped.*/\1/p' <<<"$summary")
+errors=$(sed -n 's/.* \([0-9]*\) errors\{0,1\},.*/\1/p' <<<"$summary")
+failures=$(sed -n 's/.* \([0-9]*\) failures\{0,1\},.*/\1/p' <<<"$summary")
+# colcon test can exit 0 while the results hold errors, so the summary is read as well.
+[ "${errors:-x}" = 0 ] && [ "${failures:-x}" = 0 ] || { echo "FAIL: unit test summary: $summary" >&2; exit 1; }
 [ "${skipped:-0}" -eq 0 ] || { echo "FAIL: $skipped unit tests skipped" >&2; exit 1; }
 [ "${total:-0}" -ge "$(floor GTEST_FLOOR)" ] || { echo "FAIL: ${total:-0} unit tests ran, floor $(floor GTEST_FLOOR)" >&2; exit 1; }
 
