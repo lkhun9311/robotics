@@ -16,7 +16,7 @@ if(NOT EXISTS "${MENAGERIE_UR5E_DIR}/ur5e.xml")
 endif()
 
 install(FILES "${MENAGERIE_UR5E_DIR}/ur5e.xml" "${MENAGERIE_UR5E_DIR}/LICENSE"
-  mjcf/scene_baseline.xml
+  mjcf/scene_baseline.xml mjcf/scene_studio.xml
   DESTINATION share/${PROJECT_NAME}/mjcf)
 install(DIRECTORY "${MENAGERIE_UR5E_DIR}/assets" DESTINATION share/${PROJECT_NAME}/mjcf)
 install(DIRECTORY urdf DESTINATION share/${PROJECT_NAME})

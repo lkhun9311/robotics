@@ -1,0 +1,61 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- A render-only studio around the same ur5e.xml as scene_baseline.xml (#59).
+     The physics stays the baseline's: the collision floor is the baseline floor, hidden in group 3,
+     and every decoration geom has contact turned off and sits in the world body, so no body is added.
+     The table top is drawn flush with that floor at z=0, so the arm reads as mounted on the table. -->
+<mujoco model="ur5e studio">
+  <include file="ur5e.xml"/>
+
+  <visual>
+    <global offwidth="1920" offheight="1080" azimuth="120" elevation="-20"/>
+    <quality shadowsize="8192" offsamples="8"/>
+    <map shadowclip="2.5" shadowscale="0.5" znear="0.01" zfar="30"/>
+    <headlight ambient="0.12 0.12 0.13" diffuse="0.1 0.1 0.1" specular="0 0 0"/>
+    <rgba haze="0.82 0.84 0.86 1"/>
+  </visual>
+
+  <asset>
+    <texture name="studio_sky" type="skybox" builtin="flat" rgb1="0.86 0.87 0.88" rgb2="0.86 0.87 0.88"
+      width="32" height="32"/>
+    <material name="studio_floor" rgba="0.33 0.34 0.36 1" specular="0.05" shininess="0.05"/>
+    <material name="studio_table" rgba="0.62 0.64 0.66 1" specular="0.2" shininess="0.3"/>
+    <material name="studio_frame" rgba="0.16 0.17 0.19 1" specular="0.3" shininess="0.4"/>
+    <material name="studio_plate" rgba="0.24 0.25 0.27 1" specular="0.4" shininess="0.5"/>
+    <material name="studio_backdrop" rgba="0.80 0.81 0.82 1" specular="0" emission="0.45"/>
+  </asset>
+
+  <worldbody>
+    <!-- The baseline floor, unchanged for contact and hidden from the default render groups. -->
+    <geom name="floor" size="0 0 0.05" type="plane" group="3"/>
+
+    <!-- Decoration: a matte floor below the table, the table, its legs, a mounting plate and a backdrop. -->
+    <geom name="studio_floor" type="plane" size="0 0 0.05" pos="0 0 -0.76" material="studio_floor"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_table_top" type="box" size="0.75 0.6 0.02" pos="0.1 -0.1 -0.02" material="studio_table"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_leg_1" type="box" size="0.03 0.03 0.36" pos="0.79 0.44 -0.40" material="studio_frame"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_leg_2" type="box" size="0.03 0.03 0.36" pos="-0.59 0.44 -0.40" material="studio_frame"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_leg_3" type="box" size="0.03 0.03 0.36" pos="0.79 -0.64 -0.40" material="studio_frame"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_leg_4" type="box" size="0.03 0.03 0.36" pos="-0.59 -0.64 -0.40" material="studio_frame"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_mount_plate" type="cylinder" size="0.11 0.004" pos="0 0 -0.003" material="studio_plate"
+      contype="0" conaffinity="0"/>
+    <geom name="studio_backdrop" type="box" size="6 0.01 2.4" pos="-1.9 1.9 0.4" euler="0 0 45"
+      material="studio_backdrop" contype="0" conaffinity="0"/>
+
+    <!-- Key, fill and rim lights; only the key light casts shadows. -->
+    <light name="studio_key" pos="1.6 -1.2 2.8" dir="-0.45 0.35 -1" directional="true" castshadow="true"
+      diffuse="0.75 0.72 0.66" specular="0.3 0.3 0.3"/>
+    <light name="studio_fill" pos="-1.4 -1.6 1.6" dir="0.6 0.7 -0.6" directional="true" castshadow="false"
+      diffuse="0.32 0.35 0.40" specular="0.05 0.05 0.05"/>
+    <light name="studio_rim" pos="-0.8 1.4 2.2" dir="0.3 -0.6 -0.8" directional="true" castshadow="false"
+      diffuse="0.40 0.42 0.46" specular="0.25 0.25 0.25"/>
+
+    <!-- The same overview camera as scene_baseline.xml, so renders of both scenes share a frame. -->
+    <camera name="overview" mode="fixed" pos="1.4 -1.4 1.1" xyaxes="0.707 0.707 0 -0.3 0.3 0.9"
+      resolution="640 480"/>
+  </worldbody>
+</mujoco>

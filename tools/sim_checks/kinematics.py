@@ -16,16 +16,16 @@ MUJOCO_VERSION = "3.12.0"
 INSTALLED_SHARE = REPO / "install" / "release" / "ur5e_description" / "share" / "ur5e_description"
 
 
-def scene_path():
-    """The installed scene_baseline.xml, the file the plugin loads (robot_description's
-    `mujoco_model`)."""
+def scene_path(name="scene_baseline.xml"):
+    """An installed scene; the default is scene_baseline.xml, the file the plugin loads
+    (robot_description's `mujoco_model`)."""
     try:
         from ament_index_python.packages import get_package_share_directory
 
         share = pathlib.Path(get_package_share_directory("ur5e_description"))
     except (ImportError, LookupError):
         share = INSTALLED_SHARE
-    path = share / "mjcf" / "scene_baseline.xml"
+    path = share / "mjcf" / name
     if not path.is_file():
         raise FileNotFoundError(f"installed scene missing: {path} (build the workspace first)")
     return path
