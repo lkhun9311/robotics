@@ -49,3 +49,9 @@ def test_contract_files_are_not_acceptance_lists(tmp_path):
     (tmp_path / "plantd.contract.json").write_text(json.dumps({"items": [{"statement": "s", "verify": "v"}]}))
     r = run(tmp_path)
     assert r.returncode == 0 and r.stdout == ""
+
+
+def test_a_missing_directory_fails_loudly(tmp_path):
+    r = run(tmp_path / "absent")
+    assert r.returncode == 2
+    assert "absent" in r.stderr

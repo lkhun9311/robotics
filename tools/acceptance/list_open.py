@@ -15,6 +15,10 @@ import sys
 
 def main() -> int:
     directory = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).parent
+    # A glob over a missing directory yields nothing, which would read as every item passing.
+    if not directory.is_dir():
+        print(f"list_open: no acceptance directory at {directory}", file=sys.stderr)
+        return 2
     for path in sorted(directory.glob("*.acceptance.json")):
         try:
             items = json.loads(path.read_text())["items"]
