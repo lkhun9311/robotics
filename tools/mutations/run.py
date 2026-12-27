@@ -25,20 +25,35 @@ def tail(r):
     return [f"    {line}" for line in (r.stdout + r.stderr).splitlines()[-15:]]
 
 
+def run(cmd, copy):
+    # A bytecode file left by the unmutated run could stand in for a mutated source of the same size and second.
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    return subprocess.run(cmd, shell=True, cwd=copy, env=env, capture_output=True, text=True)
+
+
 def run_list(path, copy, baseline):
     """True when every mutation is killed, False when one survives, None when the list cannot be used."""
     with open(path) as f:
         mutations = [json.loads(line) for line in f if line.strip()]
+    if not mutations:
+        # A truncated or empty list would otherwise pass without running a test.
+        print(f"BROKEN   {path}: the list holds no mutation")
+        return None
     all_killed = True
     for m in mutations:
         target = os.path.join(copy, m["file"])
+        # A symlink or an absolute path would write through to a file outside the private copy.
+        real = os.path.realpath(target)
+        if os.path.isabs(m["file"]) or os.path.islink(target) or os.path.commonpath([real, copy]) != copy:
+            print(f"BROKEN   {m['name']}: {m['file']} resolves outside the private copy")
+            return None
         with open(target) as f:
             src = f.read()
         if src.count(m["old"]) != 1:
             print(f"BROKEN   {m['name']}: old occurs {src.count(m['old'])} times in {m['file']}")
             return None
         if m["test"] not in baseline:
-            baseline[m["test"]] = subprocess.run(m["test"], shell=True, cwd=copy, capture_output=True, text=True)
+            baseline[m["test"]] = run(m["test"], copy)
         if baseline[m["test"]].returncode != 0:
             print(f"BROKEN   {m['name']}: its test fails without the mutation")
             print("\n".join(tail(baseline[m["test"]])))
@@ -46,7 +61,7 @@ def run_list(path, copy, baseline):
         try:
             with open(target, "w") as f:
                 f.write(src.replace(m["old"], m["new"]))
-            r = subprocess.run(m["test"], shell=True, cwd=copy, capture_output=True, text=True)
+            r = run(m["test"], copy)
         finally:
             with open(target, "w") as f:
                 f.write(src)
@@ -64,7 +79,7 @@ def main() -> int:
         print(__doc__)
         return 2
     with tempfile.TemporaryDirectory(prefix="mutations-") as tmp:
-        copy = os.path.join(tmp, "tree")
+        copy = os.path.realpath(os.path.join(tmp, "tree"))
         shutil.copytree(os.getcwd(), copy, ignore=SKIP, symlinks=True)
         baseline = {}
         results = []

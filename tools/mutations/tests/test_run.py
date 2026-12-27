@@ -57,3 +57,20 @@ def test_the_work_tree_is_never_written(tmp_path):
     assert r.stdout.startswith("KILLED"), r.stdout
     assert not marker.exists()
     assert original.read_text() == "LIMIT = 10\n"
+
+
+def test_an_empty_list_is_refused(tmp_path):
+    root = repo(tmp_path)
+    r = run(root)
+    assert r.returncode == 2
+    assert "no mutation" in r.stdout
+
+
+def test_a_target_outside_the_copy_is_refused(tmp_path):
+    root = repo(tmp_path)
+    (root / "pkg" / "link.py").symlink_to(root / "pkg" / "rule.py")
+    m = dict(mutation("grep -q 'LIMIT = 10' pkg/rule.py || { echo FAILED; exit 1; }"), file="pkg/link.py")
+    r = run(root, m)
+    assert r.returncode == 2
+    assert "outside" in r.stdout
+    assert (root / "pkg" / "rule.py").read_text() == "LIMIT = 10\n"
