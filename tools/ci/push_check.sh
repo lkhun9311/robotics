@@ -18,7 +18,15 @@ done
 python3 -c 'import pytest' 2>/dev/null || { echo "FAIL: pytest is not installed" >&2; exit 1; }
 
 out=${PUSH_CHECK_OUT:-$(mktemp -d)}
-mkdir -p "$out/src"
+mkdir -p "$out"
+# The path is made absolute before the cd below, so a relative one cannot point back into the tree.
+out=$(cd "$out" && pwd)
+# A copy left by an earlier run would keep files deleted since, and they could count toward a floor.
+if [ -e "$out/src" ]; then
+  echo "FAIL: $out/src exists from an earlier run; give PUSH_CHECK_OUT a fresh directory" >&2
+  exit 1
+fi
+mkdir "$out/src"
 # A worktree's .git points outside the mount, so the copy does not use git.
 tar --exclude=./.git --exclude=./build --exclude=./install --exclude=./log --exclude=./artifacts -cf - . |
   tar -xf - -C "$out/src"
