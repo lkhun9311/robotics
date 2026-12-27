@@ -57,5 +57,13 @@
     <!-- The same overview camera as scene_baseline.xml, so renders of both scenes share a frame. -->
     <camera name="overview" mode="fixed" pos="1.4 -1.4 1.1" xyaxes="0.707 0.707 0 -0.3 0.3 0.9"
       resolution="640 480"/>
+    <!-- Named views for the replay and the contact sheet (#60).
+         hero is the free view the replay used before, written as a fixed camera.
+         The wrist camera is added by tools/sim_checks/cameras.py, because wrist_3_link lives in the pinned ur5e.xml. -->
+    <camera name="hero" mode="fixed" pos="-0.5968 1.7223 0.9118"
+      xyaxes="-0.9397 -0.3420 0 0.1391 -0.3822 0.9135"/>
+    <camera name="side" mode="fixed" pos="1.8 0.35 0.45" xyaxes="0 1 0 0.1 0 1"/>
+    <camera name="top" mode="fixed" pos="-0.05 0.2 1.7" xyaxes="1 0 0 0 1 0"/>
+    <camera name="closeup" mode="targetbody" target="wrist_3_link" pos="0.6 0.9 0.5"/>
   </worldbody>
 </mujoco>

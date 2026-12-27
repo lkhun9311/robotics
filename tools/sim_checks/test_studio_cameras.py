@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The studio scene's named cameras (#60)."""
+import os
+import pathlib
+import subprocess
+import sys
+
+import numpy as np
+
+from cameras import CAMERAS, WRIST, studio_spec
+from expected import HOME, JOINTS, PICK
+
+
+def posed(model, q):
+    import mujoco
+
+    data = mujoco.MjData(model)
+    for joint, value in zip(JOINTS, q):
+        data.qpos[model.joint(joint).qposadr[0]] = value
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_camlight(model, data)
+    return data
+
+
+def test_every_named_camera_is_in_the_model():
+    import mujoco
+
+    model = studio_spec().compile()
+    names = {model.camera(i).name for i in range(model.ncam)}
+    assert set(CAMERAS) <= names, set(CAMERAS) - names
+    wrist = model.camera("wrist")
+    assert model.cam_bodyid[wrist.id] == model.body("wrist_3_link").id
+    closeup = model.camera("closeup")
+    assert model.cam_mode[closeup.id] == mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY
+    assert model.cam_targetbodyid[closeup.id] == model.body("wrist_3_link").id
+
+
+def test_the_wrist_camera_rides_the_wrist():
+    model = studio_spec().compile()
+    cam, body = model.camera("wrist").id, model.body("wrist_3_link").id
+    home, pick = posed(model, HOME), posed(model, PICK)
+    assert np.linalg.norm(home.cam_xpos[cam] - pick.cam_xpos[cam]) > 0.1
+    for data in (home, pick):
+        offset = np.linalg.norm(data.cam_xpos[cam] - data.xpos[body])
+        assert abs(offset - np.linalg.norm(WRIST["pos"])) < 1e-9
+
+
+RENDER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import mujoco
+import numpy as np
+from cameras import CAMERAS, studio_spec
+from expected import JOINTS, PICK
+model = studio_spec().compile()
+data = mujoco.MjData(model)
+for joint, value in zip(JOINTS, PICK):
+    data.qpos[model.joint(joint).qposadr[0]] = value
+mujoco.mj_kinematics(model, data)
+mujoco.mj_camlight(model, data)
+with mujoco.Renderer(model, 240, 320) as r:
+    for name in CAMERAS:
+        r.update_scene(data, camera=name)
+        frame = r.render()
+        colors = len(np.unique(frame.reshape(-1, 3), axis=0))
+        print(name, "colors", colors, "std", round(float(frame.std()), 1))
+        assert colors > 10 and frame.std() > 10.0, name
+    # hero is the free view the replay used before #60, written as a fixed camera.
+    free = mujoco.MjvCamera()
+    free.type = mujoco.mjtCamera.mjCAMERA_FREE
+    free.lookat[:] = (-0.05, 0.22, 0.2)
+    free.distance, free.azimuth, free.elevation = 1.75, -70.0, -24.0
+    r.update_scene(data, camera=free)
+    old = r.render().astype(float)
+    r.update_scene(data, camera="hero")
+    diff = float(np.abs(r.render().astype(float) - old).mean())
+    print("hero against the former free view, mean abs diff", round(diff, 3))
+    assert diff < 1.0, diff
+"""
+
+
+def test_each_named_camera_renders_a_varied_frame():
+    # MUJOCO_GL is read when mujoco is imported, so the render runs in its own process.
+    env = dict(os.environ, MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl")
+    here = str(pathlib.Path(__file__).resolve().parent)
+    r = subprocess.run([sys.executable, "-c", RENDER, here], env=env, capture_output=True, text=True, timeout=120)
+    print(r.stdout)
+    assert r.returncode == 0, r.stderr[-2000:]
