@@ -64,6 +64,14 @@ def test_decoration_never_collides():
         assert studio.geom_contype[g] == 0 and studio.geom_conaffinity[g] == 0, name
 
 
+def test_the_overview_camera_matches_the_baseline():
+    base, studio = load("scene_baseline.xml"), load("scene_studio.xml")
+    ib, is_ = base.camera("overview").id, studio.camera("overview").id
+    for field in ("cam_mode", "cam_pos", "cam_quat", "cam_fovy", "cam_resolution", "cam_projection",
+                  "cam_intrinsic", "cam_sensorsize"):
+        assert np.array_equal(getattr(studio, field)[is_], getattr(base, field)[ib]), field
+
+
 RENDER = """
 import sys
 import mujoco
@@ -84,7 +92,8 @@ assert colors > 1000 and frame.std() > 10.0
 
 def test_studio_renders_a_full_hd_frame_offscreen():
     # MUJOCO_GL is read when mujoco is imported, so the render runs in its own process.
-    env = dict(os.environ, MUJOCO_GL="egl")
+    # PyOpenGL refuses a platform that disagrees with MUJOCO_GL, so both are set.
+    env = dict(os.environ, MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl")
     r = subprocess.run([sys.executable, "-c", RENDER, str(scene_path("scene_studio.xml"))],
                        env=env, capture_output=True, text=True, timeout=120)
     print(r.stdout)
