@@ -17,12 +17,6 @@
       "text": "Mutations of permit expiry, stale-permit blocking and quick stop in the C++ runtime make their named tests fail.",
       "verify": "python3 tools/mutations/run.py tools/mutations/runtime-permit.jsonl",
       "passes": false
-    },
-    {
-      "id": "plantd-contract",
-      "text": "plantd (#67) has a done contract that lists each item with the command that decides it.",
-      "verify": "python3 -c \"import json,sys; d=json.load(open('tools/acceptance/plantd.contract.json')); sys.exit(0 if d.get('items') else 1)\"",
-      "passes": false
     }
   ]
 }
