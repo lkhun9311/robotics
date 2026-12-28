@@ -160,7 +160,8 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
             if e["to"] == "STOPPING" and e["event"] in ("FAULT", "ARMING_FAILED"):
                 # A fault production detects itself has no fault_injected event.
                 # Its obligation opens here, so the latch deadline and the no-apply rule cover it.
-                if open_fault is None:
+                # A fault during recovery or re-arming, after the earlier one latched, has its own deadline.
+                if open_fault is None or open_fault["latched_t"] is not None:
                     open_fault = open_obligation(t, latched=False)
             elif e["to"] == "FAULT_LATCHED":
                 if open_fault is None:

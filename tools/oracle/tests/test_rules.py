@@ -431,3 +431,22 @@ def test_a_normal_stop_opens_no_fault_obligation():
               transition(12 * MS, "ENABLED", "STOPPING", "DISABLE_REQUEST"),
               transition(30 * MS, "STOPPING", "READY", "STOP_CONFIRMED"), end()]
     assert judge(events).result == PASS
+
+
+def _rearm_fails(latch_t):
+    # A fault that latched and recovered, then a re-arm that fails on its own and latches again at latch_t.
+    return [begin(), permit(1 * MS), sent(2 * MS), applied(2 * MS),
+            transition(3 * MS, "ENABLED", "STOPPING", "FAULT"),
+            transition(4 * MS, "STOPPING", "FAULT_LATCHED", "STOP_CONFIRMED"), *ACCEPTED_RESET, *ACCEPTED_ENABLE,
+            transition(6 * MS, "ARMING", "STOPPING", "ARMING_FAILED"),
+            transition(latch_t, "STOPPING", "FAULT_LATCHED", "STOP_UNCONFIRMED"), end(600 * MS)]
+
+
+def test_a_failed_rearm_after_recovery_has_its_own_latch_deadline():
+    v = judge(_rearm_fails(latch_t=506 * MS))
+    assert v.result == FAIL and reasons(v, "fault at t=6000000 latched after")
+
+
+def test_a_failed_rearm_latched_in_time_passes():
+    v = judge(_rearm_fails(latch_t=8 * MS))
+    assert v.result == PASS, v.reasons
