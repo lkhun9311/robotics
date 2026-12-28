@@ -1420,4 +1420,27 @@ TEST(FeedbackJoin, OldestSourceTimeIsSnapshotTime) {
   EXPECT_FALSE(f->skewed);
 }
 
+// An armed node that reboots on its own loses power while it may still be moving.
+// Its stop is not proven, so it must not read as never enabled, and deactivate must not succeed.
+TEST(Session, RebootWhileMovingLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  Ramp r = ramp_from_here(l, kA, 1.0);
+  stream(l, r, milliseconds(300));
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 is not moving";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 stopped at once";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
 }  // namespace

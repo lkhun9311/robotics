@@ -1220,6 +1220,10 @@ void VdriveSession::latch(std::optional<Fault> fault, MonoTime now, bool cancell
     } else if (state == DriveState::kQuickStopActive || state == DriveState::kFaultReactionActive ||
                state == DriveState::kFault) {
       begin_stop(i, kAcceptInhibit, now);  // Already stopping on its own: nothing is sent.
+    } else if (n.enable_sent) {
+      // Enabled in this arm but no longer Operation Enabled, for example after its own reboot.
+      // It lost power and may still be coasting, so its stop is not proven.
+      n.stop.status = StopStatus::kUnconfirmed;
     } else {
       n.stop.status = StopStatus::kNotEnabled;  // Never reported as a powered hold.
     }
