@@ -2,12 +2,14 @@
 <!-- A render-only studio around the same ur5e.xml as scene_baseline.xml (#59).
      The physics stays the baseline's: the collision floor is the baseline floor, hidden in group 3,
      and every decoration geom has contact turned off and sits in the world body, so no body is added.
-     The table top is drawn flush with that floor at z=0, so the arm reads as mounted on the table. -->
+     The table top is drawn flush with that floor at z=0, so the arm reads as mounted on the table.
+     The decoration is a robot work cell: a breadboard table, an infeed conveyor, a parts bin, a control cabinet,
+     a safety fence and the hall walls around it. -->
 <mujoco model="ur5e studio">
   <include file="ur5e.xml"/>
 
   <!-- MuJoCo scales znear, zfar and shadowclip by the extent (#81).
-       Computed from every geom, the backdrop would make it 12.9 m: a 129 mm near plane and a 32 m shadow range.
+       Computed from every geom, the hall walls would make it 23.3 m: a 233 mm near plane and a 310 m shadow range.
        Pinned to the work cell, the near plane is 9 mm.
        znear stays at the baseline's 0.01, so the overview camera compiles to the same intrinsics.
        The key light's 8192 shadow map covers 12 m, 1.5 mm per texel against 3.9 mm before.
@@ -18,49 +20,186 @@
     <global offwidth="1920" offheight="1080" azimuth="120" elevation="-20"/>
     <quality shadowsize="8192" offsamples="8"/>
     <map shadowclip="13.33" shadowscale="0.5" znear="0.01" zfar="50"/>
-    <headlight ambient="0.12 0.12 0.13" diffuse="0.1 0.1 0.1" specular="0 0 0"/>
-    <rgba haze="0.82 0.84 0.86 1"/>
+    <headlight ambient="0.14 0.14 0.15" diffuse="0.1 0.1 0.1" specular="0 0 0"/>
+    <rgba haze="0.10 0.11 0.13 1"/>
   </visual>
 
   <asset>
-    <texture name="studio_sky" type="skybox" builtin="flat" rgb1="0.86 0.87 0.88" rgb2="0.86 0.87 0.88"
-      width="32" height="32"/>
-    <material name="studio_floor" rgba="0.33 0.34 0.36 1" specular="0.05" shininess="0.05"/>
-    <material name="studio_table" rgba="0.62 0.64 0.66 1" specular="0.2" shininess="0.3"/>
-    <material name="studio_frame" rgba="0.16 0.17 0.19 1" specular="0.3" shininess="0.4"/>
-    <material name="studio_plate" rgba="0.24 0.25 0.27 1" specular="0.4" shininess="0.5"/>
-    <material name="studio_backdrop" rgba="0.80 0.81 0.82 1" specular="0" emission="0.45"/>
+    <texture name="studio_sky" type="skybox" builtin="gradient" rgb1="0.20 0.21 0.23" rgb2="0.04 0.045 0.05"
+      width="512" height="3072"/>
+    <texture name="studio_tiles" type="2d" builtin="checker" rgb1="0.23 0.24 0.26" rgb2="0.21 0.22 0.24"
+      mark="edge" markrgb="0.30 0.31 0.33" width="512" height="512"/>
+    <texture name="studio_holes" type="2d" builtin="checker" rgb1="0.09 0.09 0.10" rgb2="0.09 0.09 0.10"
+      mark="edge" markrgb="0.16 0.16 0.17" width="64" height="64"/>
+    <texture name="studio_panels" type="2d" builtin="checker" rgb1="0.17 0.18 0.20" rgb2="0.16 0.17 0.19"
+      mark="edge" markrgb="0.11 0.12 0.13" width="256" height="256"/>
+    <material name="studio_floor" texture="studio_tiles" texuniform="true" texrepeat="0.5 0.5" reflectance="0.18"
+      specular="0.3" shininess="0.4"/>
+    <material name="studio_breadboard" texture="studio_holes" texuniform="true" texrepeat="20 20" specular="0.35"
+      shininess="0.5"/>
+    <material name="studio_wall" texture="studio_panels" texuniform="true" texrepeat="0.4 0.4" specular="0"/>
+    <material name="studio_alu" rgba="0.50 0.52 0.55 1" specular="0.5" shininess="0.6"/>
+    <material name="studio_frame" rgba="0.20 0.21 0.23 1" specular="0.4" shininess="0.5"/>
+    <material name="studio_steel" rgba="0.38 0.39 0.41 1" specular="0.5" shininess="0.5"/>
+    <material name="studio_plate" rgba="0.24 0.25 0.27 1" specular="0.5" shininess="0.6"/>
+    <material name="studio_rubber" rgba="0.05 0.05 0.05 1" specular="0.1" shininess="0.1"/>
+    <material name="studio_belt" rgba="0.07 0.075 0.08 1" specular="0.15" shininess="0.2"/>
+    <material name="studio_motor" rgba="0.15 0.25 0.45 1" specular="0.4" shininess="0.4"/>
+    <material name="studio_hazard" rgba="0.80 0.60 0.06 1" specular="0.2" shininess="0.3"/>
+    <material name="studio_safety" rgba="0.85 0.64 0.08 1" specular="0.4" shininess="0.5"/>
+    <material name="studio_mesh" rgba="0.06 0.065 0.07 0.45" specular="0.2" shininess="0.3"/>
+    <material name="studio_cabinet" rgba="0.80 0.81 0.80 1" specular="0.3" shininess="0.4"/>
+    <material name="studio_screen" rgba="0.05 0.25 0.35 1" emission="0.6" specular="0.6" shininess="0.8"/>
+    <material name="studio_pendant" rgba="0.12 0.13 0.15 1" specular="0.3" shininess="0.4"/>
+    <material name="studio_bin" rgba="0.12 0.32 0.62 1" specular="0.3" shininess="0.3"/>
+    <material name="studio_part_a" rgba="0.75 0.76 0.78 1" specular="0.7" shininess="0.7"/>
+    <material name="studio_part_b" rgba="0.85 0.45 0.10 1" specular="0.4" shininess="0.4"/>
+    <material name="studio_lamp_green" rgba="0.15 0.85 0.3 1" emission="1"/>
+    <material name="studio_lamp_amber" rgba="0.95 0.6 0.1 1" emission="0.8"/>
+    <material name="studio_lamp_red" rgba="0.85 0.12 0.1 1" emission="0.8"/>
+    <material name="studio_lamp_amber_off" rgba="0.45 0.30 0.08 0.9" specular="0.5" shininess="0.6"/>
+    <material name="studio_lamp_red_off" rgba="0.40 0.08 0.07 0.9" specular="0.5" shininess="0.6"/>
   </asset>
 
   <worldbody>
     <!-- The baseline floor, unchanged for contact and hidden from the default render groups. -->
     <geom name="floor" size="0 0 0.05" type="plane" group="3"/>
 
-    <!-- Decoration: a matte floor below the table, the table, its legs, a mounting plate and a backdrop. -->
-    <geom name="studio_floor" type="plane" size="0 0 0.05" pos="0 0 -0.76" material="studio_floor"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_table_top" type="box" size="0.75 0.6 0.02" pos="0.1 -0.1 -0.02" material="studio_table"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_leg_1" type="box" size="0.03 0.03 0.36" pos="0.79 0.44 -0.40" material="studio_frame"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_leg_2" type="box" size="0.03 0.03 0.36" pos="-0.59 0.44 -0.40" material="studio_frame"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_leg_3" type="box" size="0.03 0.03 0.36" pos="0.79 -0.64 -0.40" material="studio_frame"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_leg_4" type="box" size="0.03 0.03 0.36" pos="-0.59 -0.64 -0.40" material="studio_frame"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_mount_plate" type="cylinder" size="0.11 0.004" pos="0 0 -0.003" material="studio_plate"
-      contype="0" conaffinity="0"/>
-    <geom name="studio_backdrop" type="box" size="6 0.01 2.4" pos="-1.9 1.9 0.4" euler="0 0 45"
-      material="studio_backdrop" contype="0" conaffinity="0"/>
+    <!-- The cell floor: polished epoxy in 1 m tiles, with a hazard line around the robot's reach. -->
+    <geom name="studio_floor" type="plane" size="0 0 0.05" pos="0 0 -0.76" material="studio_floor" contype="0" conaffinity="0"/>
+    <geom name="studio_line_n" type="box" size="1.205 0.03 0.0015" pos="0.125 1.0 -0.7585000000000001" material="studio_hazard" contype="0" conaffinity="0"/>
+    <geom name="studio_line_s" type="box" size="1.205 0.03 0.0015" pos="0.125 -1.15 -0.7585000000000001" material="studio_hazard" contype="0" conaffinity="0"/>
+    <geom name="studio_line_e" type="box" size="0.03 1.045 0.0015" pos="1.3 -0.075 -0.7585000000000001" material="studio_hazard" contype="0" conaffinity="0"/>
+    <geom name="studio_line_w" type="box" size="0.03 1.045 0.0015" pos="-1.05 -0.075 -0.7585000000000001" material="studio_hazard" contype="0" conaffinity="0"/>
+
+    <!-- The work table: a black breadboard top on an aluminium extrusion frame, flush with the contact floor at z=0. -->
+    <geom name="studio_table_top" type="box" size="0.75 0.6 0.015" pos="0.1 -0.1 -0.015" material="studio_breadboard" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_n" type="box" size="0.79 0.02 0.02" pos="0.1 0.52 -0.02" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_s" type="box" size="0.79 0.02 0.02" pos="0.1 -0.72 -0.02" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_e" type="box" size="0.02 0.6 0.02" pos="0.87 -0.1 -0.02" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_w" type="box" size="0.02 0.6 0.02" pos="-0.67 -0.1 -0.02" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_leg_1" type="box" size="0.02 0.02 0.35" pos="0.85 0.5 -0.39" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_foot_1" type="cylinder" size="0.03 0.015" pos="0.85 0.5 -0.745" material="studio_rubber" contype="0" conaffinity="0"/>
+    <geom name="studio_leg_2" type="box" size="0.02 0.02 0.35" pos="-0.65 0.5 -0.39" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_foot_2" type="cylinder" size="0.03 0.015" pos="-0.65 0.5 -0.745" material="studio_rubber" contype="0" conaffinity="0"/>
+    <geom name="studio_leg_3" type="box" size="0.02 0.02 0.35" pos="0.85 -0.7 -0.39" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_foot_3" type="cylinder" size="0.03 0.015" pos="0.85 -0.7 -0.745" material="studio_rubber" contype="0" conaffinity="0"/>
+    <geom name="studio_leg_4" type="box" size="0.02 0.02 0.35" pos="-0.65 -0.7 -0.39" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_foot_4" type="cylinder" size="0.03 0.015" pos="-0.65 -0.7 -0.745" material="studio_rubber" contype="0" conaffinity="0"/>
+    <geom name="studio_shelf" type="box" size="0.73 0.58 0.01" pos="0.1 -0.1 -0.56" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_shelf_rail_n" type="box" size="0.73 0.02 0.02" pos="0.1 0.50 -0.56" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_shelf_rail_s" type="box" size="0.73 0.02 0.02" pos="0.1 -0.70 -0.56" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_plate" type="cylinder" size="0.11 0.004" pos="0 0 -0.003" material="studio_plate" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_1" type="cylinder" size="0.007 0.0015" pos="0.0823 0.0475 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_2" type="cylinder" size="0.007 0.0015" pos="0.0000 0.0950 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_3" type="cylinder" size="0.007 0.0015" pos="-0.0823 0.0475 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_4" type="cylinder" size="0.007 0.0015" pos="-0.0823 -0.0475 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_5" type="cylinder" size="0.007 0.0015" pos="-0.0000 -0.0950 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_mount_bolt_6" type="cylinder" size="0.007 0.0015" pos="0.0823 -0.0475 0.0025" material="studio_alu" contype="0" conaffinity="0"/>
+
+    <!-- An infeed conveyor along the +x edge of the table, its belt level with the table top. -->
+    <geom name="studio_conveyor_belt" type="box" size="0.14 0.95 0.012" pos="1.1 -0.1 -0.012" material="studio_belt" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_frame_e" type="box" size="0.015 0.97 0.05" pos="1.2550000000000001 -0.1 -0.03" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_frame_w" type="box" size="0.015 0.97 0.05" pos="0.9450000000000001 -0.1 -0.03" material="studio_frame" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_drum_1" type="cylinder" size="0.03 0.145" pos="1.1 -1.05 -0.03" euler="0 90 0" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_drum_2" type="cylinder" size="0.03 0.145" pos="1.1 0.85 -0.03" euler="0 90 0" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_11" type="box" size="0.02 0.02 0.33" pos="0.98 -0.95 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_12" type="box" size="0.02 0.02 0.33" pos="1.22 -0.95 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_21" type="box" size="0.02 0.02 0.33" pos="0.98 -0.1 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_22" type="box" size="0.02 0.02 0.33" pos="1.22 -0.1 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_31" type="box" size="0.02 0.02 0.33" pos="0.98 0.75 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_leg_32" type="box" size="0.02 0.02 0.33" pos="1.22 0.75 -0.43" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_motor" type="box" size="0.05 0.06 0.06" pos="1.3 -1.0 -0.1" material="studio_motor" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_1" type="box" size="0.02 0.02 0.02" pos="1.1 -0.75 0.02" euler="0 0 8" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_2" type="box" size="0.02 0.02 0.02" pos="1.1 -0.45 0.02" euler="0 0 25" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_3" type="box" size="0.02 0.02 0.02" pos="1.1 -0.2 0.02" euler="0 0 42" material="studio_part_a" contype="0" conaffinity="0"/>
+
+    <!-- A parts bin and a fixture plate on the far side of the table, outside the arm's path. -->
+    <geom name="studio_bin_floor" type="box" size="0.13 0.09 0.004" pos="0.55 -0.5 0.004" material="studio_bin" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_n" type="box" size="0.135 0.005 0.05" pos="0.55 -0.41000000000000003 0.05" material="studio_bin" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_s" type="box" size="0.135 0.005 0.05" pos="0.55 -0.59 0.05" material="studio_bin" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_e" type="box" size="0.005 0.09 0.05" pos="0.68 -0.5 0.05" material="studio_bin" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_w" type="box" size="0.005 0.09 0.05" pos="0.42000000000000004 -0.5 0.05" material="studio_bin" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_1" type="box" size="0.02 0.02 0.02" pos="0.490 -0.470 0.028" euler="0 0 5" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_2" type="box" size="0.02 0.02 0.02" pos="0.600 -0.520 0.028" euler="0 0 28" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_3" type="box" size="0.02 0.02 0.02" pos="0.550 -0.460 0.028" euler="0 0 51" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_4" type="box" size="0.02 0.02 0.02" pos="0.620 -0.460 0.028" euler="0 0 74" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_fixture" type="box" size="0.14 0.1 0.006" pos="-0.3 -0.45 0.006" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_fixture_pin_1" type="cylinder" size="0.006 0.012" pos="-0.41 -0.52 0.02" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_fixture_pin_2" type="cylinder" size="0.006 0.012" pos="-0.19 -0.52 0.02" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_fixture_pin_3" type="cylinder" size="0.006 0.012" pos="-0.41 -0.38 0.02" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_fixture_pin_4" type="cylinder" size="0.006 0.012" pos="-0.19 -0.38 0.02" material="studio_alu" contype="0" conaffinity="0"/>
+
+    <!-- The control cabinet behind the table, with a stack light and a teach pendant. -->
+    <geom name="studio_cabinet" type="box" size="0.35 0.22 0.6" pos="1.05 -1.45 -0.16" material="studio_cabinet" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_seam" type="box" size="0.002 0.003 0.56" pos="1.05 -1.229 -0.16" material="studio_rubber" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_handle" type="box" size="0.01 0.012 0.08" pos="1.12 -1.22 -0.05" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_screen" type="box" size="0.1 0.004 0.07" pos="0.9 -1.228 0.2" material="studio_screen" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_1" type="cylinder" size="0.012 0.006" pos="0.83 -1.226 0.06" euler="90 0 0" material="studio_lamp_green" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_2" type="cylinder" size="0.012 0.006" pos="0.88 -1.226 0.06" euler="90 0 0" material="studio_lamp_amber" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_3" type="cylinder" size="0.012 0.006" pos="0.93 -1.226 0.06" euler="90 0 0" material="studio_lamp_red" contype="0" conaffinity="0"/>
+    <geom name="studio_stack_pole" type="cylinder" size="0.012 0.08" pos="1.3 -1.55 0.52" material="studio_alu" contype="0" conaffinity="0"/>
+    <geom name="studio_stack_1" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.63" material="studio_lamp_green" contype="0" conaffinity="0"/>
+    <geom name="studio_stack_2" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.7" material="studio_lamp_amber_off" contype="0" conaffinity="0"/>
+    <geom name="studio_stack_3" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.77" material="studio_lamp_red_off" contype="0" conaffinity="0"/>
+    <geom name="studio_pendant" type="box" size="0.09 0.012 0.06" pos="0.82 -0.69 0.06" euler="-20 0 0" material="studio_pendant" contype="0" conaffinity="0"/>
+    <geom name="studio_pendant_screen" type="box" size="0.065 0.002 0.04" pos="0.82 -0.679 0.065" euler="-20 0 0" material="studio_screen" contype="0" conaffinity="0"/>
+
+    <!-- A safety fence of yellow posts and dark mesh panels around the cell. -->
+    <geom name="studio_post_s1" type="box" size="0.03 0.03 0.950" pos="-2.400 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_s2" type="box" size="0.03 0.03 0.950" pos="-1.150 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_s3" type="box" size="0.03 0.03 0.950" pos="0.100 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_s4" type="box" size="0.03 0.03 0.950" pos="1.350 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_s5" type="box" size="0.03 0.03 0.950" pos="2.600 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_s1" type="box" size="0.590 0.004 0.8" pos="-1.775 -2.3 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_s2" type="box" size="0.590 0.004 0.8" pos="-0.525 -2.3 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_s3" type="box" size="0.590 0.004 0.8" pos="0.725 -2.3 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_s4" type="box" size="0.590 0.004 0.8" pos="1.975 -2.3 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_top_s" type="box" size="2.500 0.02 0.02" pos="0.100 -2.3 1.120" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_n1" type="box" size="0.03 0.03 0.950" pos="-2.400 2.4 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_n2" type="box" size="0.03 0.03 0.950" pos="-1.150 2.4 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_n3" type="box" size="0.03 0.03 0.950" pos="0.100 2.4 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_n4" type="box" size="0.03 0.03 0.950" pos="1.350 2.4 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_n5" type="box" size="0.03 0.03 0.950" pos="2.600 2.4 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_n1" type="box" size="0.590 0.004 0.8" pos="-1.775 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_n2" type="box" size="0.590 0.004 0.8" pos="-0.525 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_n3" type="box" size="0.590 0.004 0.8" pos="0.725 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_n4" type="box" size="0.590 0.004 0.8" pos="1.975 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_top_n" type="box" size="2.500 0.02 0.02" pos="0.100 2.4 1.120" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_w1" type="box" size="0.03 0.03 0.950" pos="-2.4 -2.300 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_w2" type="box" size="0.03 0.03 0.950" pos="-2.4 -1.125 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_w3" type="box" size="0.03 0.03 0.950" pos="-2.4 0.050 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_w4" type="box" size="0.03 0.03 0.950" pos="-2.4 1.225 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_w5" type="box" size="0.03 0.03 0.950" pos="-2.4 2.400 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_w1" type="box" size="0.004 0.552 0.8" pos="-2.4 -1.712 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_w2" type="box" size="0.004 0.552 0.8" pos="-2.4 -0.538 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_w3" type="box" size="0.004 0.552 0.8" pos="-2.4 0.637 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_w4" type="box" size="0.004 0.552 0.8" pos="-2.4 1.812 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_top_w" type="box" size="0.02 2.350 0.02" pos="-2.4 0.050 1.120" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_e1" type="box" size="0.03 0.03 0.950" pos="2.6 -2.300 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_e2" type="box" size="0.03 0.03 0.950" pos="2.6 -1.125 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_e3" type="box" size="0.03 0.03 0.950" pos="2.6 0.050 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_e4" type="box" size="0.03 0.03 0.950" pos="2.6 1.225 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_post_e5" type="box" size="0.03 0.03 0.950" pos="2.6 2.400 0.190" material="studio_safety" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_e1" type="box" size="0.004 0.552 0.8" pos="2.6 -1.712 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_e2" type="box" size="0.004 0.552 0.8" pos="2.6 -0.538 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_e3" type="box" size="0.004 0.552 0.8" pos="2.6 0.637 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_panel_e4" type="box" size="0.004 0.552 0.8" pos="2.6 1.812 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
+    <geom name="studio_rail_top_e" type="box" size="0.02 2.350 0.02" pos="2.6 0.050 1.120" material="studio_safety" contype="0" conaffinity="0"/>
+
+    <!-- The hall around the cell: dark panelled walls well beyond the fence. -->
+    <geom name="studio_wall_s" type="box" size="6 0.05 2.6" pos="0.1 -5 1.0" material="studio_wall" contype="0" conaffinity="0"/>
+    <geom name="studio_wall_n" type="box" size="6 0.05 2.6" pos="0.1 5.2 1.0" material="studio_wall" contype="0" conaffinity="0"/>
+    <geom name="studio_wall_w" type="box" size="0.05 6 2.6" pos="-5 0 1.0" material="studio_wall" contype="0" conaffinity="0"/>
+    <geom name="studio_wall_e" type="box" size="0.05 6 2.6" pos="5.2 0 1.0" material="studio_wall" contype="0" conaffinity="0"/>
 
     <!-- Key, fill and rim lights; only the key light casts shadows. -->
     <light name="studio_key" pos="1.6 -1.2 2.8" dir="-0.45 0.35 -1" directional="true" castshadow="true"
-      diffuse="0.75 0.72 0.66" specular="0.3 0.3 0.3"/>
+      diffuse="0.80 0.77 0.70" specular="0.4 0.4 0.4"/>
     <light name="studio_fill" pos="-1.4 -1.6 1.6" dir="0.6 0.7 -0.6" directional="true" castshadow="false"
-      diffuse="0.32 0.35 0.40" specular="0.05 0.05 0.05"/>
+      diffuse="0.28 0.32 0.40" specular="0.05 0.05 0.05"/>
     <light name="studio_rim" pos="-0.8 1.4 2.2" dir="0.3 -0.6 -0.8" directional="true" castshadow="false"
-      diffuse="0.40 0.42 0.46" specular="0.25 0.25 0.25"/>
+      diffuse="0.45 0.48 0.55" specular="0.35 0.35 0.35"/>
 
     <!-- The same overview camera as scene_baseline.xml, so renders of both scenes share a frame. -->
     <camera name="overview" mode="fixed" pos="1.4 -1.4 1.1" xyaxes="0.707 0.707 0 -0.3 0.3 0.9"

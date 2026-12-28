@@ -113,6 +113,45 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
         (1.0, 0.5, 0, REST_Z)]
 
 
+def scripted_poses(per_segment=40):
+    """Arm commands along SCRIPT with the jaw at its commanded opening, without the dynamics."""
+    q = np.array(block_task.HOME)
+    for target, grip, _ in block_task.SCRIPT:
+        q1 = np.array(block_task.WAYPOINTS[target]) if target else q.copy()
+        for s in np.linspace(0, 1, per_segment):
+            yield q + (q1 - q) * s * s * (3 - 2 * s), grip
+        q = q1
+
+
+def test_no_prop_of_the_work_cell_meets_the_arm_or_the_jaw():
+    # The props have contact turned off, so the physics would not notice the arm passing through one.
+    # This turns contact on for every geom and walks the scripted motion.
+    # It is turned on in the spec, because the compiler leaves geoms without contact out of the world's collision tree.
+    import mujoco
+
+    spec = block_task.build_spec()
+    for geom in spec.geoms:
+        geom.contype, geom.conaffinity = 1, 1
+    model = spec.compile()
+    root = model.body("wrist_3_link").rootid[0]
+    robot = {g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == root}
+    props = {g for g in range(model.ngeom) if model.geom_bodyid[g] == 0} - {model.geom("floor").id, model.geom("zone").id}
+    assert len(props) > 100, len(props)
+    data = mujoco.MjData(model)
+    hits = set()
+    for q, grip in scripted_poses():
+        for joint, value in zip(block_task.JOINTS, q):
+            data.qpos[model.joint(joint).qposadr[0]] = value
+        for name in ("finger_left", "finger_right"):
+            data.qpos[model.joint(name).qposadr[0]] = grip
+        mujoco.mj_forward(model, data)
+        for c in data.contact[:data.ncon]:
+            pair = {c.geom1, c.geom2}
+            if c.dist < -1e-4 and pair & robot and pair & props:
+                hits.add(tuple(sorted(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or str(g) for g in pair)))
+    assert not hits, sorted(hits)
+
+
 def test_judge_passes_a_clean_stream_and_a_quaternion_sign_flip():
     assert judge(stream(GOOD), ZONE, 0, DT).verdict == "PASS"
     s = stream(GOOD)
