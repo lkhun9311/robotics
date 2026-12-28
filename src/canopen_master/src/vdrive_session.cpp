@@ -748,6 +748,7 @@ void VdriveSession::start_activate(MonoTime now) {
   for (std::size_t i = 0; i < kSessionNodes; ++i) {
     NodeState& n = nodes_[i];
     n.activated = false;
+    n.enable_sent = false;  // An enable of an earlier arm says nothing about this activation.
     const std::uint64_t gen = n.stop.gen + 1;  // Answers for the old track are ignored.
     n.stop = StopTrack{};
     n.stop.gen = gen;
@@ -1223,7 +1224,9 @@ void VdriveSession::latch(std::optional<Fault> fault, MonoTime now, bool cancell
     } else if (n.enable_sent) {
       // Enabled in this arm but no longer Operation Enabled, for example after its own reboot.
       // It lost power and may still be coasting, so its stop is not proven.
+      // Set here, not through resolve(), which only ends a stop in progress.
       n.stop.status = StopStatus::kUnconfirmed;
+      faults_.set(Fault::kStopUnconfirmed);
     } else {
       n.stop.status = StopStatus::kNotEnabled;  // Never reported as a powered hold.
     }

@@ -1438,9 +1438,25 @@ TEST(Session, RebootWhileMovingLeavesTheStopUnconfirmed) {
   ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
       << "INCONCLUSIVE: node 1 stopped at once";
   EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
   l.run(milliseconds(300));
   EXPECT_EQ(l.deactivate(), OpState::kFailed);
   EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
+// The enable of an earlier arm does not carry over: after deactivate and a new activate, a latch
+// before the next arm finds nodes that were never enabled in it.
+TEST(Session, AnEarlierArmIsForgottenOnActivate) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  ASSERT_EQ(l.deactivate(), OpState::kSucceeded) << "INCONCLUSIVE: deactivate failed";
+  ASSERT_EQ(l.activate(), OpState::kSucceeded) << "INCONCLUSIVE: activate failed";
+  l.session.inhibit(l.now);
+  l.step();
+  for (std::size_t i = 0; i < kNodes; ++i) {
+    EXPECT_EQ(l.session.feedback().stop[i], StopStatus::kNotEnabled) << i;
+  }
+  EXPECT_FALSE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
 }  // namespace
