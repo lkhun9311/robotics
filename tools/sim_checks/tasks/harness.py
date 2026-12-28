@@ -94,6 +94,7 @@ class Episode:
     error: str | None
     dt: float
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
+    arm: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))  # The arm joint positions per sample.
 
 
 def _model_state(model):
@@ -233,7 +234,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
     mujoco.mj_forward(model, data)
     audit = Audit()
     streams = {name: [] for name in objects}
-    pinch, contacts, grips = [], [], []
+    pinch, contacts, grips, arms = [], [], [], []
     error = None
 
     def sample():
@@ -244,6 +245,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         mujoco.mju_mat2Quat(quat, data.site_xmat[site])
         pinch.append((data.time, *data.site_xpos[site], *quat))
         grips.append(float(data.ctrl[grip_act]))
+        arms.append(data.qpos[arm_q].copy())
         found = []
         for c in data.contact[:data.ncon]:
             if c.geom1 in tracked or c.geom2 in tracked:
@@ -344,7 +346,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             audit.model_changed += 1
         _restore(model, model0, changed)
     return Episode({k: np.array(v) for k, v in streams.items()}, np.array(pinch), contacts, audit, error,
-                   model.opt.timestep, np.array(grips))
+                   model.opt.timestep, np.array(grips), np.array(arms))
 
 
 def _snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged):

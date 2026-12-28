@@ -1,0 +1,1236 @@
+{
+ "task": "sort",
+ "controller": "expert",
+ "split": "test",
+ "n": 120,
+ "passed": 115,
+ "failed": 5,
+ "inconclusive": 0,
+ "rate": 0.9583333333333334,
+ "wilson95": [
+  0.9061591476629647,
+  0.9820732831198906
+ ],
+ "valid": true,
+ "conditions": {
+  "contained": 5,
+  "support": 5
+ },
+ "per_seed": [
+  {
+   "seed": 1628,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1629,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1632,
+   "verdict": "FAIL",
+   "failed": [
+    "contained",
+    "support"
+   ],
+   "metrics": {
+    "sorted": 5
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1633,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1634,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1641,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1645,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1650,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1652,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1653,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1655,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1657,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 61.70000000002944
+  },
+  {
+   "seed": 1662,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1664,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1665,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1666,
+   "verdict": "FAIL",
+   "failed": [
+    "contained",
+    "support"
+   ],
+   "metrics": {
+    "sorted": 5
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1667,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 63.700000000031885
+  },
+  {
+   "seed": 1673,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1680,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1687,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1693,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1695,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1699,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 68.60000000002152
+  },
+  {
+   "seed": 1700,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1702,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1713,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1718,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1720,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1721,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1725,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1730,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1734,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1745,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1752,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1754,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1761,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1762,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1766,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1768,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1772,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1782,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1785,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1790,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1792,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1793,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1796,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1799,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1801,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1805,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1813,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 62.70000000003066
+  },
+  {
+   "seed": 1818,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1819,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1820,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1823,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1829,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1831,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1832,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1834,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1842,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 62.70000000003066
+  },
+  {
+   "seed": 1846,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1853,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1857,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 62.70000000003066
+  },
+  {
+   "seed": 1860,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1863,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1864,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1865,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1868,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 62.70000000003066
+  },
+  {
+   "seed": 1869,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1870,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1871,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1876,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1877,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1878,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1883,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1896,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1899,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1900,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1902,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1903,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1904,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1905,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1910,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 63.700000000031885
+  },
+  {
+   "seed": 1914,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1915,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1916,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1917,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1921,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1923,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1924,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1926,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1927,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1928,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1931,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1932,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1933,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1941,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 63.700000000031885
+  },
+  {
+   "seed": 1943,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1948,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1949,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1950,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1951,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1953,
+   "verdict": "FAIL",
+   "failed": [
+    "contained",
+    "support"
+   ],
+   "metrics": {
+    "sorted": 5
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1959,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1960,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 67.60000000002385
+  },
+  {
+   "seed": 1965,
+   "verdict": "FAIL",
+   "failed": [
+    "contained",
+    "support"
+   ],
+   "metrics": {
+    "sorted": 5
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1968,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1979,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1980,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 1985,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1986,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 63.700000000031885
+  },
+  {
+   "seed": 1992,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1993,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 1997,
+   "verdict": "FAIL",
+   "failed": [
+    "contained",
+    "support"
+   ],
+   "metrics": {
+    "sorted": 5
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 2003,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 2004,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 2006,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  },
+  {
+   "seed": 2010,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 2014,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 2015,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 56.80000000002345
+  },
+  {
+   "seed": 2017,
+   "verdict": "PASS",
+   "failed": [],
+   "metrics": {
+    "sorted": 6
+   },
+   "error": null,
+   "seconds": 57.800000000024674
+  }
+ ]
+}
