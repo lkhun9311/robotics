@@ -15,8 +15,10 @@ Outputs: an H.264 MP4 and a smaller palette GIF from it (encoder output, not byt
 import argparse
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 
 # The render needs an offscreen GL context; the bindings read these when they are first imported.
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -38,6 +40,7 @@ INSET = (360, 270)
 LOOKAT, DISTANCE, ELEVATION = (-0.05, 0.22, 0.18), 1.65, -22.0
 AZIMUTH = (-95.0, -55.0)
 VERDICT_S = 1.5  # The verdict is drawn over the last this many seconds.
+BANNER = (WIDTH - 360, 20, WIDTH - 20, 82)  # Top right, clear of the title box and the inset.
 FONT_DIR = pathlib.Path("/usr/share/fonts/truetype/dejavu")
 
 
@@ -106,54 +109,77 @@ def frames_rgb(model, frames, verdict):
             draw.text((28, 122), "judged from the block's pose alone", font=small, fill=(170, 200, 255))
             if t > end - VERDICT_S:
                 green = verdict.verdict == "PASS"
-                draw.rectangle((WIDTH // 2 - 170, 30, WIDTH // 2 + 170, 92),
-                               fill=(20, 120, 60, 220) if green else (150, 30, 30, 220))
-                draw.text((WIDTH // 2 - 145, 46), f"judge: {verdict.verdict}", font=title, fill=(255, 255, 255))
+                draw.rectangle(BANNER, fill=(30, 160, 75, 255) if green else (170, 35, 35, 255))
+                draw.text((BANNER[0] + 25, BANNER[1] + 16), f"judge: {verdict.verdict}", font=title,
+                          fill=(255, 255, 255))
             yield np.asarray(img)
 
 
-def check_destinations(*paths):
-    """Refuses a destination that is a directory or whose directory is missing, before anything is written.
-
-    Both files are replaced only after both encodes succeed, so a refused destination leaves the old pair as it was.
-    """
-    for path in paths:
+def check_destinations(mp4, gif):
+    """Refuses destinations that are directories, sit in a missing directory or are the same file, before anything
+    is written."""
+    for path in (mp4, gif):
         if path.is_dir() or not path.parent.is_dir():
             raise SystemExit(f"cannot write {path}: it is a directory or its directory is missing")
+    if mp4.resolve() == gif.resolve():
+        raise SystemExit(f"the MP4 and the GIF would both be {mp4}")
+
+
+def publish(part_mp4, part_gif, mp4, gif, spare):
+    """Moves both encoded files into place; if the GIF cannot be moved, puts the old MP4 back so the pair stays
+    from one run."""
+    old_mp4 = spare / "old.mp4"
+    had_mp4 = mp4.exists()
+    if had_mp4:
+        shutil.copy2(mp4, old_mp4)
+    os.replace(part_mp4, mp4)
+    try:
+        os.replace(part_gif, gif)
+    except OSError:
+        if had_mp4:
+            os.replace(old_mp4, mp4)
+        else:
+            mp4.unlink(missing_ok=True)
+        raise
 
 
 def encode(frames, mp4, gif):
-    """Writes the frames to an H.264 MP4, then a palette GIF from the MP4, each through a partial file."""
+    """Writes the frames to an H.264 MP4, then a palette GIF from the MP4, then publishes both.
+
+    The partial files go in fresh private directories beside each destination, so no existing path (a symlink
+    planted at a partial name, say) is ever opened for writing.
+    """
     check_destinations(mp4, gif)
-    part_mp4 = mp4.with_name(f".{mp4.name}.partial.mp4")
-    part_gif = gif.with_name(f".{gif.name}.partial.gif")
-    ffmpeg = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}",
-         "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-movflags", "+faststart",
-         "-map_metadata", "-1", str(part_mp4)], stdin=subprocess.PIPE)
-    count = 0
+    work_mp4 = pathlib.Path(tempfile.mkdtemp(prefix=".partial-", dir=mp4.parent))
+    work_gif = pathlib.Path(tempfile.mkdtemp(prefix=".partial-", dir=gif.parent))
     try:
-        for frame in frames:
-            ffmpeg.stdin.write(frame.tobytes())
-            count += 1
+        part_mp4, part_gif = work_mp4 / "out.mp4", work_gif / "out.gif"
+        ffmpeg = subprocess.Popen(
+            ["ffmpeg", "-n", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}",
+             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-movflags",
+             "+faststart", "-map_metadata", "-1", str(part_mp4)], stdin=subprocess.PIPE)
+        count = 0
+        try:
+            for frame in frames:
+                ffmpeg.stdin.write(frame.tobytes())
+                count += 1
+        finally:
+            ffmpeg.stdin.close()
+            code = ffmpeg.wait()
+        if code != 0:
+            raise SystemExit(f"ffmpeg (mp4) exited {code}")
+        vf = (f"fps={GIF_FPS},scale={GIF_WIDTH}:-1:flags=lanczos,split[a][b];"
+              f"[a]palettegen=max_colors={GIF_COLORS}:stats_mode=diff[p];"
+              "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle")
+        gif_run = subprocess.run(["ffmpeg", "-n", "-loglevel", "error", "-i", str(part_mp4), "-vf", vf,
+                                  "-map_metadata", "-1", "-f", "gif", str(part_gif)])
+        if gif_run.returncode != 0:
+            raise SystemExit(f"ffmpeg (gif) exited {gif_run.returncode}")
+        publish(part_mp4, part_gif, mp4, gif, work_mp4)
+        return count
     finally:
-        ffmpeg.stdin.close()
-        code = ffmpeg.wait()
-    if code != 0:
-        part_mp4.unlink(missing_ok=True)
-        raise SystemExit(f"ffmpeg (mp4) exited {code}")
-    vf = (f"fps={GIF_FPS},scale={GIF_WIDTH}:-1:flags=lanczos,split[a][b];"
-          f"[a]palettegen=max_colors={GIF_COLORS}:stats_mode=diff[p];"
-          "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle")
-    gif_run = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(part_mp4), "-vf", vf,
-                              "-map_metadata", "-1", "-f", "gif", str(part_gif)])
-    if gif_run.returncode != 0:
-        part_mp4.unlink(missing_ok=True)
-        part_gif.unlink(missing_ok=True)
-        raise SystemExit(f"ffmpeg (gif) exited {gif_run.returncode}")
-    os.replace(part_mp4, mp4)
-    os.replace(part_gif, gif)
-    return count
+        shutil.rmtree(work_mp4, ignore_errors=True)
+        shutil.rmtree(work_gif, ignore_errors=True)
 
 
 def main(argv=None):

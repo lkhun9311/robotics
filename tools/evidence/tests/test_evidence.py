@@ -225,6 +225,86 @@ def test_block_task_videos_decode_at_their_size_and_the_gif_fits_the_readme():
         assert gif.n_frames >= 13 * block_task_video.GIF_FPS, gif.n_frames
 
 
+def _banner_is_green(rgb, scale):
+    """Samples the top strip of the verdict banner, above its text."""
+    import numpy as np
+    import block_task_video
+
+    x0, y0, x1, _ = block_task_video.BANNER
+    strip = np.asarray(rgb, dtype=float)[int((y0 + 3) * scale):int((y0 + 13) * scale),
+                                         int((x0 + 10) * scale):int((x1 - 10) * scale)]
+    r, g, b = strip.reshape(-1, 3).mean(axis=0)
+    return g > r + 40 and g > b + 20
+
+
+def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
+    import block_task_video
+    from PIL import Image
+
+    def mp4_frame(where):
+        raw = subprocess.run(["ffmpeg", "-v", "error", *where, "-i", str(block_task_video.MP4), "-frames:v", "1",
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+        w, h = block_task_video.WIDTH, block_task_video.HEIGHT
+        return Image.frombytes("RGB", (w, h), raw[:w * h * 3])
+
+    assert _banner_is_green(mp4_frame(["-sseof", "-0.2"]), 1.0)
+    assert not _banner_is_green(mp4_frame(["-ss", "12.0"]), 1.0)
+    scale = block_task_video.GIF_WIDTH / block_task_video.WIDTH
+    with Image.open(block_task_video.GIF) as gif:
+        gif.seek(gif.n_frames - 1)
+        assert _banner_is_green(gif.convert("RGB"), scale)
+        gif.seek(int(12.0 * block_task_video.GIF_FPS))
+        assert not _banner_is_green(gif.convert("RGB"), scale)
+
+
+def _tiny_frames(n=3):
+    import numpy as np
+    import block_task_video
+
+    return (np.zeros((block_task_video.HEIGHT, block_task_video.WIDTH, 3), np.uint8) for _ in range(n))
+
+
+def test_the_video_tool_never_writes_through_a_link_at_a_partial_name(tmp_path):
+    import block_task_video
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("keep")
+    for name in (".demo.mp4.partial.mp4", ".demo.gif.partial.gif", "out.mp4", "out.gif"):
+        (tmp_path / name).symlink_to(notes)
+    block_task_video.encode(_tiny_frames(), tmp_path / "demo.mp4", tmp_path / "demo.gif")
+    assert notes.read_text() == "keep"
+    assert (tmp_path / "demo.mp4").stat().st_size > 0 and (tmp_path / "demo.gif").stat().st_size > 0
+    assert not list(tmp_path.glob(".partial-*"))
+
+
+def test_the_video_tool_refuses_one_path_for_both_files(tmp_path):
+    import block_task_video
+
+    with pytest.raises(SystemExit, match="both be"):
+        block_task_video.encode(_tiny_frames(), tmp_path / "demo", tmp_path / "demo")
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_failed_gif_move_puts_the_old_mp4_back(tmp_path, monkeypatch):
+    import block_task_video
+
+    mp4, gif = tmp_path / "demo.mp4", tmp_path / "demo.gif"
+    mp4.write_bytes(b"old mp4")
+    gif.write_bytes(b"old gif")
+    real = block_task_video.os.replace
+
+    def replace(src, dst):
+        if str(dst) == str(gif):
+            raise PermissionError("gif")
+        real(src, dst)
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        block_task_video.encode(_tiny_frames(), mp4, gif)
+    assert mp4.read_bytes() == b"old mp4" and gif.read_bytes() == b"old gif"
+    assert not list(tmp_path.glob(".partial-*"))
+
+
 def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():
     import block_task_video
 
