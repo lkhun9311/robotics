@@ -121,3 +121,36 @@ def test_a_copy_inside_the_tree_is_refused_even_through_a_symlink(tmp_path):
     env = dict(os.environ, TMPDIR=str(tmp_path / "tmplink"))
     r = subprocess.run([sys.executable, str(RUNNER), str(lst)], cwd=root, capture_output=True, text=True, env=env)
     assert r.returncode == 2 and "inside the source tree" in r.stdout, (r.returncode, r.stdout, r.stderr)
+
+
+def test_a_marker_split_across_stdout_and_stderr_does_not_kill(tmp_path):
+    root = repo(tmp_path)
+    # Joined, the two streams would read FAILED, but neither stream holds that line.
+    r = run(root, mutation("grep -q 'LIMIT = 10' pkg/rule.py || { printf FAIL; printf 'ED\\n' >&2; exit 1; }"))
+    assert r.stdout.startswith("SURVIVED"), r.stdout
+
+
+def test_a_marker_on_its_own_stderr_line_kills_after_unterminated_stdout(tmp_path):
+    root = repo(tmp_path)
+    # Joined, stdout's last text would glue onto the marker and hide it.
+    r = run(root, mutation("grep -q 'LIMIT = 10' pkg/rule.py || { printf log; echo FAILED >&2; exit 1; }"))
+    assert r.stdout.startswith("KILLED"), r.stdout
+
+
+def test_an_empty_expect_is_refused(tmp_path):
+    root = repo(tmp_path)
+    r = run(root, mutation("grep -q 'LIMIT = 10' pkg/rule.py || { echo ' build error'; exit 1; }", expect=" "))
+    assert r.returncode == 2
+    assert "expect" in r.stdout
+
+
+def test_baseline_copies_are_removed_after_their_test(tmp_path):
+    root = repo(tmp_path)
+    # Each test counts the tree copies alive while it runs; the first test's baseline copy must be gone by the second.
+    count = "ls -d $(dirname $PWD)/tree-* | wc -l > {out}; grep -q 'LIMIT = 10' pkg/rule.py || {{ echo FAILED; exit 1; }}"
+    first, second = tmp_path / "first", tmp_path / "second"
+    a = mutation(count.format(out=first))
+    b = dict(mutation(count.format(out=second) + " #second"), name="second")
+    r = run(root, a, b)
+    assert r.returncode == 0, r.stdout
+    assert int(second.read_text()) == 1

@@ -40,8 +40,10 @@ def fresh_copy(source, tmp):
 
 
 def killed_by(r, expect):
-    return r.returncode != 0 and any(
-        line == expect or line.startswith(expect + " ") for line in (r.stdout + r.stderr).splitlines())
+    # Each stream is split on its own.
+    # Joined, the end of one stream could glue onto the start of the other and make or hide a marker.
+    lines = r.stdout.splitlines() + r.stderr.splitlines()
+    return r.returncode != 0 and any(line == expect or line.startswith(expect + " ") for line in lines)
 
 
 def load(path):
@@ -57,6 +59,9 @@ def load(path):
             missing = [k for k in FIELDS if not isinstance(m, dict) or not isinstance(m.get(k), str)]
             if missing:
                 raise Broken(f"{path} line {number} lacks {', '.join(missing)}")
+            if not m["expect"].strip():
+                # A blank marker would match any output line that starts with a space.
+                raise Broken(f"{path} line {number} has a blank expect")
             mutations.append(m)
     return mutations
 
@@ -90,7 +95,10 @@ def run_list(path, source, tmp, baseline):
         if src.count(m["old"]) != 1:
             raise Broken(f"{m['name']}: old occurs {src.count(m['old'])} times in {m['file']}")
         if m["test"] not in baseline:
-            baseline[m["test"]] = run(m["test"], fresh_copy(source, tmp))
+            # Only the result is kept, so one copy per distinct test does not pile up over a long list.
+            clean = fresh_copy(source, tmp)
+            baseline[m["test"]] = run(m["test"], clean)
+            shutil.rmtree(clean)
         if baseline[m["test"]].returncode != 0:
             raise Broken(f"{m['name']}: its test fails without the mutation\n" + "\n".join(tail(baseline[m["test"]])))
         with open(target, "w") as f:
