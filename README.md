@@ -153,6 +153,11 @@ per step toward the zone, which only the write count catches. The nominal script
 PASS 17 of 18 judged starts, FAIL 1; INCONCLUSIVE 0 of 18 starts, counted apart.
 <!-- end of block task table -->
 
+The failing start sits 14 mm off the pad centre line at right angles to the jaw's travel
+((0.01 x 0.793) + (0.01 x 0.610)), more than the pads' 12 mm half-width. Rotated 20 degrees, the
+block meets the pads at its corners and is squeezed out sideways, about 25 mm, as the jaw closes.
+With 16 mm pads the same start passes and the sweep is 18 of 18 (a probe, not this table).
+
 ## What E1 proves today (logic time, no robot, no ROS)
 
 - A command is applied only while `now < valid_until` as it was sent, and never outlives its
