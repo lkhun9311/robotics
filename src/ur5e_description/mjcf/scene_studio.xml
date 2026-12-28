@@ -6,10 +6,18 @@
 <mujoco model="ur5e studio">
   <include file="ur5e.xml"/>
 
+  <!-- MuJoCo scales znear, zfar and shadowclip by the extent (#81).
+       Computed from every geom, the backdrop would make it 12.9 m: a 129 mm near plane and a 32 m shadow range.
+       Pinned to the work cell, the near plane is 9 mm.
+       znear stays at the baseline's 0.01, so the overview camera compiles to the same intrinsics.
+       The key light's 8192 shadow map covers 12 m, 1.5 mm per texel against 3.9 mm before.
+       A range of a few metres would be sharper still, but it showed shadow acne on the lower floor. -->
+  <statistic extent="0.9" center="0.1 -0.1 0.4"/>
+
   <visual>
     <global offwidth="1920" offheight="1080" azimuth="120" elevation="-20"/>
     <quality shadowsize="8192" offsamples="8"/>
-    <map shadowclip="2.5" shadowscale="0.5" znear="0.01" zfar="30"/>
+    <map shadowclip="13.33" shadowscale="0.5" znear="0.01" zfar="50"/>
     <headlight ambient="0.12 0.12 0.13" diffuse="0.1 0.1 0.1" specular="0 0 0"/>
     <rgba haze="0.82 0.84 0.86 1"/>
   </visual>

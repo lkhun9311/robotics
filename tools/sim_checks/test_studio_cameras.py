@@ -35,6 +35,32 @@ def test_every_named_camera_is_in_the_model():
     assert model.cam_targetbodyid[closeup.id] == model.body("wrist_3_link").id
 
 
+def test_the_near_plane_and_the_shadow_range_follow_the_work_cell():
+    # MuJoCo scales znear and shadowclip by the model extent.
+    # A large decoration such as the backdrop would otherwise push the near plane into close views
+    # and spread the shadow map over metres of empty floor.
+    model = studio_spec().compile()
+    near = model.stat.extent * model.vis.map.znear
+    texel = model.stat.extent * model.vis.map.shadowclip / model.vis.quality.shadowsize
+    assert near <= 0.010, f"near plane {near:.4f} m"
+    assert texel <= 0.002, f"shadow texel {texel * 1000:.1f} mm"
+
+
+def test_the_lower_floor_shows_no_shadow_acne_in_the_hero_view():
+    import mujoco
+
+    model = studio_spec().compile()
+    data = posed(model, PICK)
+    with mujoco.Renderer(model, 1080, 1920) as r:
+        r.update_scene(data, camera="hero")
+        frame = r.render()
+    # The lower floor behind the table, where a short shadow range showed acne as a dotted pattern.
+    # The crop also holds the table's far edge, which alone gives about 0.5.
+    floor = frame[250:480, 0:900].astype(float)
+    grain = float(np.abs(np.diff(floor, axis=1)).mean())
+    assert grain < 0.7, f"mean neighbour difference {grain:.2f} on the lower floor"
+
+
 def test_the_wrist_camera_rides_the_wrist():
     model = studio_spec().compile()
     cam, body = model.camera("wrist").id, model.body("wrist_3_link").id

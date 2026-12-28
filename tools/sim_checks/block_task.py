@@ -105,6 +105,10 @@ def build(start=Start()):
     return spec.compile()
 
 
+# Near the end of the 0.8 s close at PICK (4.3 s to 5.1 s), before the lift: a view of the grasp.
+GRASP_VIEW_S = 5.0
+
+
 @dataclass
 class Run:
     stream: np.ndarray  # (t, x, y, z, qw, qx, qy, qz) per physics step, from t = 0.

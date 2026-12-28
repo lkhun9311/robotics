@@ -53,6 +53,43 @@ def test_readme_block_table_is_what_the_sweep_gives_now():
         "README.md's block task table differs: python3 tools/evidence/block_sweep.py --write-readme")
 
 
+def test_the_wrist_camera_sees_the_whole_cube_at_the_grasp():
+    import mujoco
+
+    model = block_task.build()
+    grasp = {}
+    real_step = mujoco.mj_step
+
+    def step(m, d):
+        real_step(m, d)
+        if "qpos" not in grasp and d.time >= block_task.GRASP_VIEW_S:
+            grasp["qpos"] = d.qpos.copy()
+
+    mujoco.mj_step = step
+    try:
+        block_task.run(model)
+    finally:
+        mujoco.mj_step = real_step
+    data = mujoco.MjData(model)
+    data.qpos[:] = grasp["qpos"]
+    mujoco.mj_forward(model, data)
+    geom = model.body_geomadr[model.body("block").id]
+
+    def cube_pixels():
+        r = mujoco.Renderer(model, 480, 640)
+        r.enable_segmentation_rendering()
+        r.update_scene(data, camera="wrist")
+        seg = r.render()
+        r.close()
+        return int(((seg[..., 0] == geom) & (seg[..., 1] == mujoco.mjtObj.mjOBJ_GEOM)).sum())
+
+    seen = cube_pixels()
+    model.vis.map.znear = 0.001 / model.stat.extent  # A 1 mm near plane cuts nothing at this range.
+    whole = cube_pixels()
+    assert whole > 5000, whole
+    assert seen >= 0.99 * whole, (seen, whole)
+
+
 # Made-up streams for the judge, at 500 Hz.
 DT = 0.002
 ZONE = Zone(0.5, 0.0, 0.06)
