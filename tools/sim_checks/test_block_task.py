@@ -113,18 +113,14 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
         (1.0, 0.5, 0, REST_Z)]
 
 
-def test_a_pose_write_inside_the_observer_is_counted():
-    model = block_task.build()
-    adr = model.joint("block").qposadr[0]
-    calls = []
+def test_the_observer_cannot_change_the_run():
+    def meddle(t, qpos, ctrl):
+        qpos[:] = 0.0
+        ctrl[:] = 0.0
 
-    def nudge(data):
-        calls.append(data.time)
-        if len(calls) == 1000:
-            data.qpos[adr] += 1e-6
-
-    run = block_task.run(model, observe=nudge)
-    assert run.pose_writes == 1
+    plain = block_task.run(block_task.build())
+    meddled = block_task.run(block_task.build(), observe=meddle)
+    assert np.array_equal(plain.stream, meddled.stream) and meddled.pose_writes == 0
 
 
 def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
@@ -134,7 +130,7 @@ def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
     import mujoco
 
     states = []
-    block_task.run(block_task.build(), observe=lambda data: states.append(data.qpos.copy()))
+    block_task.run(block_task.build(), observe=lambda t, qpos, ctrl: states.append(qpos))
     spec = block_task.build_spec()
     for geom in spec.geoms:
         geom.contype, geom.conaffinity = 1, 1
