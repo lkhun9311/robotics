@@ -5,9 +5,11 @@
 Usage: tools/mutations/run.py LIST.jsonl [LIST.jsonl ...]   (run from the repository root)
 Each line is JSON with name, file, old, new, test and expect.
 The text old must occur exactly once in file.
-Every test runs in a private copy of the tree, so the work tree is never written, even while a test runs.
+Every test run, unmutated or mutated, gets a fresh private copy of the tree.
+So the work tree is never written, and files one run leaves behind cannot decide the next.
 Each test must pass without its mutation first, or a failure under the mutation would show nothing.
-A mutation counts as killed only when its test exits non-zero and its output contains expect.
+A mutation counts as killed only when its test exits non-zero and a line of its output is expect,
+or starts with expect followed by a space (gtest appends the time to its FAILED line).
 Exits 0 when every mutation is killed, 1 when one survives, 2 when a list cannot be used.
 """
 import json
@@ -19,6 +21,44 @@ import tempfile
 
 # Build outputs are not sources, and a worktree's .git points outside the tree.
 SKIP = shutil.ignore_patterns(".git", "build", "install", "log", "artifacts", "__pycache__")
+FIELDS = ("name", "file", "old", "new", "test", "expect")
+
+
+class Broken(Exception):
+    """A list that cannot be used."""
+
+
+def fresh_copy(source, tmp):
+    """A new copy of source under tmp, refused when it would land inside source."""
+    copy = os.path.realpath(tempfile.mkdtemp(prefix="tree-", dir=tmp))
+    # Both sides are resolved, so a symlinked temporary directory cannot hide a copy inside the tree.
+    if os.path.commonpath([copy, source]) == source:
+        raise Broken(f"the private copy {copy} is inside the source tree {source}")
+    os.rmdir(copy)
+    shutil.copytree(source, copy, ignore=SKIP, symlinks=True)
+    return copy
+
+
+def killed_by(r, expect):
+    return r.returncode != 0 and any(
+        line == expect or line.startswith(expect + " ") for line in (r.stdout + r.stderr).splitlines())
+
+
+def load(path):
+    mutations = []
+    with open(path) as f:
+        for number, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                m = json.loads(line)
+            except ValueError as exc:
+                raise Broken(f"{path} line {number} is not valid JSON: {exc}") from None
+            missing = [k for k in FIELDS if not isinstance(m, dict) or not isinstance(m.get(k), str)]
+            if missing:
+                raise Broken(f"{path} line {number} lacks {', '.join(missing)}")
+            mutations.append(m)
+    return mutations
 
 
 def tail(r):
@@ -31,46 +71,38 @@ def run(cmd, copy):
     return subprocess.run(cmd, shell=True, cwd=copy, env=env, capture_output=True, text=True)
 
 
-def run_list(path, copy, baseline):
-    """True when every mutation is killed, False when one survives, None when the list cannot be used."""
-    with open(path) as f:
-        mutations = [json.loads(line) for line in f if line.strip()]
+def run_list(path, source, tmp, baseline):
+    """True when every mutation is killed, False when one survives; raises Broken when the list cannot be used."""
+    mutations = load(path)
     if not mutations:
         # A truncated or empty list would otherwise pass without running a test.
-        print(f"BROKEN   {path}: the list holds no mutation")
-        return None
+        raise Broken(f"{path}: the list holds no mutation")
     all_killed = True
     for m in mutations:
+        copy = fresh_copy(source, tmp)
         target = os.path.join(copy, m["file"])
         # A symlink or an absolute path would write through to a file outside the private copy.
         real = os.path.realpath(target)
         if os.path.isabs(m["file"]) or os.path.islink(target) or os.path.commonpath([real, copy]) != copy:
-            print(f"BROKEN   {m['name']}: {m['file']} resolves outside the private copy")
-            return None
+            raise Broken(f"{m['name']}: {m['file']} resolves outside the private copy")
         with open(target) as f:
             src = f.read()
         if src.count(m["old"]) != 1:
-            print(f"BROKEN   {m['name']}: old occurs {src.count(m['old'])} times in {m['file']}")
-            return None
+            raise Broken(f"{m['name']}: old occurs {src.count(m['old'])} times in {m['file']}")
         if m["test"] not in baseline:
-            baseline[m["test"]] = run(m["test"], copy)
+            baseline[m["test"]] = run(m["test"], fresh_copy(source, tmp))
         if baseline[m["test"]].returncode != 0:
-            print(f"BROKEN   {m['name']}: its test fails without the mutation")
-            print("\n".join(tail(baseline[m["test"]])))
-            return None
-        try:
-            with open(target, "w") as f:
-                f.write(src.replace(m["old"], m["new"]))
-            r = run(m["test"], copy)
-        finally:
-            with open(target, "w") as f:
-                f.write(src)
-        killed = r.returncode != 0 and m["expect"] in r.stdout + r.stderr
+            raise Broken(f"{m['name']}: its test fails without the mutation\n" + "\n".join(tail(baseline[m["test"]])))
+        with open(target, "w") as f:
+            f.write(src.replace(m["old"], m["new"]))
+        r = run(m["test"], copy)
+        killed = killed_by(r, m["expect"])
         all_killed &= killed
         print(f"{'KILLED  ' if killed else 'SURVIVED'} rc={r.returncode} {m['name']}")
         if not killed:
             # The tail tells a build error apart from a test that really passed.
             print("\n".join(tail(r)))
+        shutil.rmtree(copy)
     return all_killed
 
 
@@ -78,16 +110,16 @@ def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
         return 2
+    source = os.path.realpath(os.getcwd())
     with tempfile.TemporaryDirectory(prefix="mutations-") as tmp:
-        copy = os.path.realpath(os.path.join(tmp, "tree"))
-        shutil.copytree(os.getcwd(), copy, ignore=SKIP, symlinks=True)
         baseline = {}
         results = []
-        for p in sys.argv[1:]:
-            result = run_list(os.path.abspath(p), copy, baseline)
-            if result is None:
-                return 2
-            results.append(result)
+        try:
+            for p in sys.argv[1:]:
+                results.append(run_list(os.path.abspath(p), source, tmp, baseline))
+        except Broken as exc:
+            print(f"BROKEN   {exc}")
+            return 2
     return 0 if all(results) else 1
 
 
