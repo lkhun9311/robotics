@@ -101,8 +101,8 @@
     <geom name="studio_conveyor_belt" type="box" size="0.14 0.95 0.012" pos="1.1 -0.1 -0.012" material="studio_belt" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_frame_e" type="box" size="0.015 0.97 0.05" pos="1.255 -0.1 -0.03" material="studio_frame" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_frame_w" type="box" size="0.015 0.97 0.05" pos="0.945 -0.1 -0.03" material="studio_frame" contype="0" conaffinity="0"/>
-    <geom name="studio_conveyor_drum_1" type="cylinder" size="0.03 0.145" pos="1.1 -1.05 -0.03" euler="0 90 0" material="studio_steel" contype="0" conaffinity="0"/>
-    <geom name="studio_conveyor_drum_2" type="cylinder" size="0.03 0.145" pos="1.1 0.85 -0.03" euler="0 90 0" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_drum_1" type="cylinder" size="0.03 0.145" pos="1.1 -1.05 -0.03" euler="0 1.5708 0" material="studio_steel" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_drum_2" type="cylinder" size="0.03 0.145" pos="1.1 0.85 -0.03" euler="0 1.5708 0" material="studio_steel" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_leg_11" type="box" size="0.015 0.02 0.34" pos="0.945 -0.95 -0.42" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_leg_12" type="box" size="0.015 0.02 0.34" pos="1.255 -0.95 -0.42" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_leg_21" type="box" size="0.015 0.02 0.34" pos="0.945 -0.1 -0.42" material="studio_alu" contype="0" conaffinity="0"/>
@@ -110,9 +110,9 @@
     <geom name="studio_conveyor_leg_31" type="box" size="0.015 0.02 0.34" pos="0.945 0.75 -0.42" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_leg_32" type="box" size="0.015 0.02 0.34" pos="1.255 0.75 -0.42" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_conveyor_motor" type="box" size="0.05 0.06 0.06" pos="1.3 -1.0 -0.1" material="studio_motor" contype="0" conaffinity="0"/>
-    <geom name="studio_conveyor_part_1" type="box" size="0.02 0.02 0.02" pos="1.1 -0.75 0.02" euler="0 0 8" material="studio_part_a" contype="0" conaffinity="0"/>
-    <geom name="studio_conveyor_part_2" type="box" size="0.02 0.02 0.02" pos="1.1 -0.45 0.02" euler="0 0 25" material="studio_part_b" contype="0" conaffinity="0"/>
-    <geom name="studio_conveyor_part_3" type="box" size="0.02 0.02 0.02" pos="1.1 -0.2 0.02" euler="0 0 42" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_1" type="box" size="0.02 0.02 0.02" pos="1.1 -0.75 0.02" euler="0 0 0.1396" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_2" type="box" size="0.02 0.02 0.02" pos="1.1 -0.45 0.02" euler="0 0 0.4363" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_conveyor_part_3" type="box" size="0.02 0.02 0.02" pos="1.1 -0.2 0.02" euler="0 0 0.7330" material="studio_part_a" contype="0" conaffinity="0"/>
 
     <!-- A parts bin and a fixture plate on the far side of the table, outside the arm's path. -->
     <geom name="studio_bin_floor" type="box" size="0.13 0.09 0.004" pos="0.55 -0.5 0.004" material="studio_bin" contype="0" conaffinity="0"/>
@@ -120,10 +120,10 @@
     <geom name="studio_bin_s" type="box" size="0.135 0.005 0.05" pos="0.55 -0.59 0.05" material="studio_bin" contype="0" conaffinity="0"/>
     <geom name="studio_bin_e" type="box" size="0.005 0.09 0.05" pos="0.68 -0.5 0.05" material="studio_bin" contype="0" conaffinity="0"/>
     <geom name="studio_bin_w" type="box" size="0.005 0.09 0.05" pos="0.42 -0.5 0.05" material="studio_bin" contype="0" conaffinity="0"/>
-    <geom name="studio_bin_part_1" type="box" size="0.02 0.02 0.02" pos="0.490 -0.470 0.028" euler="0 0 5" material="studio_part_a" contype="0" conaffinity="0"/>
-    <geom name="studio_bin_part_2" type="box" size="0.02 0.02 0.02" pos="0.600 -0.520 0.028" euler="0 0 28" material="studio_part_b" contype="0" conaffinity="0"/>
-    <geom name="studio_bin_part_3" type="box" size="0.02 0.02 0.02" pos="0.550 -0.460 0.028" euler="0 0 51" material="studio_part_a" contype="0" conaffinity="0"/>
-    <geom name="studio_bin_part_4" type="box" size="0.02 0.02 0.02" pos="0.620 -0.460 0.028" euler="0 0 74" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_1" type="box" size="0.02 0.02 0.02" pos="0.490 -0.470 0.028" euler="0 0 0.0873" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_2" type="box" size="0.02 0.02 0.02" pos="0.600 -0.520 0.028" euler="0 0 0.4887" material="studio_part_b" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_3" type="box" size="0.02 0.02 0.02" pos="0.550 -0.460 0.028" euler="0 0 0.8901" material="studio_part_a" contype="0" conaffinity="0"/>
+    <geom name="studio_bin_part_4" type="box" size="0.02 0.02 0.02" pos="0.620 -0.460 0.028" euler="0 0 1.2915" material="studio_part_b" contype="0" conaffinity="0"/>
     <geom name="studio_fixture" type="box" size="0.14 0.1 0.006" pos="-0.3 -0.45 0.006" material="studio_steel" contype="0" conaffinity="0"/>
     <geom name="studio_fixture_pin_1" type="cylinder" size="0.006 0.012" pos="-0.41 -0.52 0.02" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_fixture_pin_2" type="cylinder" size="0.006 0.012" pos="-0.19 -0.52 0.02" material="studio_alu" contype="0" conaffinity="0"/>
@@ -135,15 +135,15 @@
     <geom name="studio_cabinet_seam" type="box" size="0.002 0.003 0.56" pos="1.05 -1.229 -0.16" material="studio_rubber" contype="0" conaffinity="0"/>
     <geom name="studio_cabinet_handle" type="box" size="0.01 0.012 0.08" pos="1.12 -1.22 -0.05" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_cabinet_screen" type="box" size="0.1 0.004 0.07" pos="0.9 -1.228 0.2" material="studio_screen" contype="0" conaffinity="0"/>
-    <geom name="studio_cabinet_button_1" type="cylinder" size="0.012 0.006" pos="0.83 -1.226 0.06" euler="90 0 0" material="studio_lamp_green" contype="0" conaffinity="0"/>
-    <geom name="studio_cabinet_button_2" type="cylinder" size="0.012 0.006" pos="0.88 -1.226 0.06" euler="90 0 0" material="studio_lamp_amber" contype="0" conaffinity="0"/>
-    <geom name="studio_cabinet_button_3" type="cylinder" size="0.012 0.006" pos="0.93 -1.226 0.06" euler="90 0 0" material="studio_lamp_red" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_1" type="cylinder" size="0.012 0.006" pos="0.83 -1.226 0.06" euler="1.5708 0 0" material="studio_lamp_green" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_2" type="cylinder" size="0.012 0.006" pos="0.88 -1.226 0.06" euler="1.5708 0 0" material="studio_lamp_amber" contype="0" conaffinity="0"/>
+    <geom name="studio_cabinet_button_3" type="cylinder" size="0.012 0.006" pos="0.93 -1.226 0.06" euler="1.5708 0 0" material="studio_lamp_red" contype="0" conaffinity="0"/>
     <geom name="studio_stack_pole" type="cylinder" size="0.012 0.08" pos="1.3 -1.55 0.52" material="studio_alu" contype="0" conaffinity="0"/>
     <geom name="studio_stack_1" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.63" material="studio_lamp_green" contype="0" conaffinity="0"/>
     <geom name="studio_stack_2" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.7" material="studio_lamp_amber_off" contype="0" conaffinity="0"/>
     <geom name="studio_stack_3" type="cylinder" size="0.03 0.033" pos="1.3 -1.55 0.77" material="studio_lamp_red_off" contype="0" conaffinity="0"/>
-    <geom name="studio_pendant" type="box" size="0.09 0.012 0.06" pos="0.82 -0.69 0.06" euler="-20 0 0" material="studio_pendant" contype="0" conaffinity="0"/>
-    <geom name="studio_pendant_screen" type="box" size="0.065 0.002 0.04" pos="0.82 -0.6768 0.0552" euler="-20 0 0" material="studio_screen" contype="0" conaffinity="0"/>
+    <geom name="studio_pendant" type="box" size="0.09 0.012 0.06" pos="0.82 -0.69 0.06" euler="-0.3491 0 0" material="studio_pendant" contype="0" conaffinity="0"/>
+    <geom name="studio_pendant_screen" type="box" size="0.065 0.002 0.04" pos="0.82 -0.6768 0.0552" euler="-0.3491 0 0" material="studio_screen" contype="0" conaffinity="0"/>
 
     <!-- A safety fence of yellow posts and dark mesh panels around the cell. -->
     <geom name="studio_post_s1" type="box" size="0.03 0.03 0.950" pos="-2.400 -2.3 0.190" material="studio_safety" contype="0" conaffinity="0"/>
@@ -166,21 +166,17 @@
     <geom name="studio_panel_n3" type="box" size="0.590 0.004 0.8" pos="0.725 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_n4" type="box" size="0.590 0.004 0.8" pos="1.975 2.4 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_rail_top_n" type="box" size="2.500 0.02 0.02" pos="0.100 2.4 1.120" material="studio_safety" contype="0" conaffinity="0"/>
-    <geom name="studio_post_w1" type="box" size="0.03 0.03 0.950" pos="-2.4 -2.300 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_w2" type="box" size="0.03 0.03 0.950" pos="-2.4 -1.125 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_w3" type="box" size="0.03 0.03 0.950" pos="-2.4 0.050 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_w4" type="box" size="0.03 0.03 0.950" pos="-2.4 1.225 0.190" material="studio_safety" contype="0" conaffinity="0"/>
-    <geom name="studio_post_w5" type="box" size="0.03 0.03 0.950" pos="-2.4 2.400 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_panel_w1" type="box" size="0.004 0.552 0.8" pos="-2.4 -1.712 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_w2" type="box" size="0.004 0.552 0.8" pos="-2.4 -0.538 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_w3" type="box" size="0.004 0.552 0.8" pos="-2.4 0.637 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_w4" type="box" size="0.004 0.552 0.8" pos="-2.4 1.812 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_rail_top_w" type="box" size="0.02 2.350 0.02" pos="-2.4 0.050 1.120" material="studio_safety" contype="0" conaffinity="0"/>
-    <geom name="studio_post_e1" type="box" size="0.03 0.03 0.950" pos="2.6 -2.300 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_e2" type="box" size="0.03 0.03 0.950" pos="2.6 -1.125 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_e3" type="box" size="0.03 0.03 0.950" pos="2.6 0.050 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_post_e4" type="box" size="0.03 0.03 0.950" pos="2.6 1.225 0.190" material="studio_safety" contype="0" conaffinity="0"/>
-    <geom name="studio_post_e5" type="box" size="0.03 0.03 0.950" pos="2.6 2.400 0.190" material="studio_safety" contype="0" conaffinity="0"/>
     <geom name="studio_panel_e1" type="box" size="0.004 0.552 0.8" pos="2.6 -1.712 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_e2" type="box" size="0.004 0.552 0.8" pos="2.6 -0.538 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
     <geom name="studio_panel_e3" type="box" size="0.004 0.552 0.8" pos="2.6 0.637 0.190" material="studio_mesh" contype="0" conaffinity="0"/>
