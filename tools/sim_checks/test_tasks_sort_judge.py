@@ -38,9 +38,9 @@ def _placed(layout, seconds=1.5, **kwargs):
 
 
 def test_expert_passes_test_seeds_0_to_4():
-    for seed in sort.seeds()["test"][:5]:
+    for seed in sort.seeds()["test_retired"][:5]:
         model, objects = sort.build(seed)
-        episode = harness.run(model, sort.Expert(model), objects=objects, seconds=90)
+        episode = harness.run(model, sort.Expert(), objects=objects, seconds=90)
         verdict = sort_judge.judge(episode)
         assert verdict.verdict == "PASS", (seed, verdict.failed)
         assert verdict.metrics["sorted"] == 6
@@ -114,8 +114,8 @@ class HoldInBin(sort.Expert):
 
 
 def test_a_block_still_held_in_its_bin_fails_on_the_gripper():
-    model, objects = sort.build(sort.seeds()["test"][0])
-    episode = harness.run(model, HoldInBin(model), objects=objects, seconds=30)
+    model, objects = sort.build(sort.seeds()["test_retired"][0])
+    episode = harness.run(model, HoldInBin(), objects=objects, seconds=30)
     verdict = sort_judge.judge(episode)
     assert verdict.verdict == "FAIL" and "gripper" in verdict.failed, verdict.failed
 
@@ -128,11 +128,11 @@ def test_support_needs_a_contact_from_below():
 
 
 def test_unreachable_block_ends_as_fail():
-    model, objects = sort.build(sort.seeds()["test"][0])
+    model, objects = sort.build(sort.seeds()["test_retired"][0])
     adr = {b: model.jnt_qposadr[model.body(b).jntadr[0]] for b in objects}
     # The topmost block rests on others and holds nothing up, so moving it leaves the pile at rest.
     top = max(objects, key=lambda b: model.qpos0[adr[b] + 2])
     model.qpos0[adr[top]:adr[top] + 7] = [1.2, 0.0, sort.BLOCK_HALF, 1, 0, 0, 0]
-    episode = harness.run(model, sort.Expert(model), objects=objects, seconds=90)
+    episode = harness.run(model, sort.Expert(), objects=objects, seconds=90)
     assert episode.error is not None and "IK" in episode.error
     assert sort_judge.judge(episode).verdict == "FAIL"

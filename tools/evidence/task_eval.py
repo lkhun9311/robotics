@@ -28,7 +28,7 @@ Z95 = 1.959963984540054
 @dataclass(frozen=True)
 class Task:
     build: object  # seed -> (model, objects)
-    controllers: dict  # name -> model -> controller
+    controllers: dict  # name -> () -> controller; a controller is built from nothing of the scene
     judge: object  # episode -> verdict with .verdict, .failed, .metrics
     seeds: object  # () -> {"train": [...], "val": [...], "test": [...]}
     seconds: float
@@ -60,7 +60,7 @@ def run_seed(task_name, controller, seed):
     try:
         task = TASKS[task_name]()
         model, objects = task.build(seed)
-        episode = harness.run(model, task.controllers[controller](model), objects=objects, seconds=task.seconds)
+        episode = harness.run(model, task.controllers[controller](), objects=objects, seconds=task.seconds)
         verdict = task.judge(episode)
         return {"seed": seed, "verdict": verdict.verdict, "failed": list(verdict.failed),
                 "metrics": {k: v for k, v in verdict.metrics.items() if k != "blocks"}, "error": episode.error,

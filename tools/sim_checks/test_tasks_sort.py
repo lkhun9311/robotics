@@ -14,7 +14,7 @@ PADS = ("left_pad1", "left_pad2", "right_pad1", "right_pad2")
 @functools.lru_cache(maxsize=None)
 def _episode(seed):
     model, objects = sort.build(seed)
-    expert = sort.Expert(model)
+    expert = sort.Expert()
     return model, harness.run(model, expert, objects=objects, seconds=90), expert
 
 
@@ -43,13 +43,13 @@ def test_seed_rejection_is_deterministic_and_recorded():
 def test_seed_sets_are_disjoint_and_sized():
     sets = sort.seeds()
     assert {k: len(sets[k]) for k in sort.SIZES} == sort.SIZES
-    together = sets["train"] + sets["val"] + sets["test"]
+    together = [s for k in sort.SIZES for s in sets[k]]
     assert len(set(together)) == len(together)
     assert not set(together) & set(sets["rejected"])
 
 
 def test_expert_sorts_every_block_into_its_bin_on_the_first_test_seeds():
-    for seed in sort.seeds()["test"][:5]:
+    for seed in sort.seeds()["test_retired"][:5]:
         _, episode, expert = _episode(seed)
         assert episode.error is None and expert.failed is None and episode.audit.clean()
         for block in sort.BLOCKS:
@@ -59,7 +59,7 @@ def test_expert_sorts_every_block_into_its_bin_on_the_first_test_seeds():
 
 
 def test_expert_grasp_has_both_pads_on_opposite_faces():
-    model, episode, _ = _episode(sort.seeds()["test"][0])
+    model, episode, _ = _episode(sort.seeds()["test_retired"][0])
     for k, contacts in enumerate(episode.contacts):
         held = {}
         for a, b, point, normal in contacts:
@@ -81,7 +81,7 @@ def test_expert_grasp_has_both_pads_on_opposite_faces():
 def test_expert_sweeps_clear_of_neighbours_and_walls():
     """The gripper never touches a bin wall, and a block it brushes without picking it up moves less than 1 cm."""
     worst = 0.0
-    for seed in sort.seeds()["test"][:5]:
+    for seed in sort.seeds()["test_retired"][:5]:
         _, episode, _ = _episode(seed)
         brushed = {}
         for k, contacts in enumerate(episode.contacts):
@@ -118,7 +118,7 @@ def test_expert_sweeps_clear_of_neighbours_and_walls():
 def test_wrist_camera_sees_the_grasped_block(size):
     import mujoco
 
-    model, episode, _ = _episode(sort.seeds()["test"][0])
+    model, episode, _ = _episode(sort.seeds()["test_retired"][0])
     # The first instant the gripper is closed and the block has left its support.
     k = next(i for i in range(len(episode.grip)) if episode.grip[i] == gripper.CLOSED
              and max(episode.stream[b][i, 3] - episode.stream[b][0, 3] for b in sort.BLOCKS) > 0.02)
@@ -141,3 +141,29 @@ def test_wrist_camera_sees_the_grasped_block(size):
         v = height / 2 - focal * local[1] / -local[2]
         assert 0 <= u < width and 0 <= v < height, (u, v)
 
+
+
+def test_the_retired_split_is_the_old_test_split_and_the_new_one_comes_after_it():
+    sets = sort.seeds()
+    assert sets["test_retired"][:3] == [1242, 1243, 1244] and sets["test_retired"][-3:] == [1620, 1624, 1627]
+    assert min(sets["test"]) > 1627
+    assert "test_retired" in sets["note"]
+
+
+def test_the_expert_cannot_see_the_scene():
+    import inspect
+
+    assert not inspect.signature(sort.Expert).parameters
+    model = sort.Expert().model
+    names = {model.body(i).name for i in range(model.nbody)}
+    assert not names & set(sort.BLOCKS) and not any(n.startswith("bin_") for n in names)
+
+
+def test_no_test_reads_the_held_out_split():
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    # Tests read the retired split; the held-out test split is read only by the evaluation.
+    held_out = 'seeds()["' + 'test"]'
+    readers = [p for p in root.rglob("test_*.py") if held_out in p.read_text()]
+    assert not readers

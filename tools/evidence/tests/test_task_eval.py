@@ -37,8 +37,10 @@ def _fake_task(monkeypatch, crash_on):
     from tasks import gripper, sort
 
     class Hold:
-        def __init__(self, model):
-            pass
+        built_with = []
+
+        def __init__(self, *args):
+            Hold.built_with.append(args)
 
         def reset(self, snapshot):
             pass
@@ -48,7 +50,7 @@ def _fake_task(monkeypatch, crash_on):
                 raise RuntimeError("boom")
             return np.array(HOME), gripper.OPEN
 
-    seeds = sort.seeds()["test"][:4]
+    seeds = sort.seeds()["test_retired"][:4]
 
     def build(seed):
         Hold.seed = seed
@@ -60,6 +62,7 @@ def _fake_task(monkeypatch, crash_on):
 
     task = task_eval.Task(build, {"hold": Hold}, judge, lambda: {"test": seeds}, 0.05)
     monkeypatch.setitem(task_eval.TASKS, "fake", lambda: task)
+    _fake_task.hold = Hold
     return seeds
 
 
@@ -94,3 +97,9 @@ def test_readme_sort_table_is_what_the_results_give():
     assert result["n"] == len(json.loads((ROOT / "tools/sim_checks/tasks/seeds/sort.json").read_text())["test"])
     assert len(result["per_seed"]) == result["n"]
     assert task_eval.table(result) in (ROOT / "README.md").read_text()
+
+
+def test_a_controller_is_built_from_nothing_of_the_scene(monkeypatch):
+    seeds = _fake_task(monkeypatch, crash_on=None)
+    task_eval.run_seed("fake", "hold", seeds[0])
+    assert _fake_task.hold.built_with == [()]

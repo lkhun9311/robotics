@@ -30,7 +30,11 @@ SETTLE = 2.0  # s
 SEEDS = pathlib.Path(__file__).with_name("seeds") / "sort.json"
 RULE = ("valid when at least two blocks rest on another block (centre higher than two half-sizes and in contact with a "
         "lower block) and no block touches a bin")
-SIZES = {"train": 300, "val": 50, "test": 120}
+# test_retired was the test split until the expert was tuned after reading three of its failures; test was drawn
+# after the expert was frozen.
+SIZES = {"train": 300, "val": 50, "test_retired": 120, "test": 120}
+NOTE = ("test_retired held the test seeds until 2026-12-28, when the expert was tuned after reading three of its "
+        "failures; test was drawn from the next candidates after the expert was frozen")
 
 
 def colour_of(block):
@@ -65,6 +69,12 @@ def _spec():
 @functools.lru_cache(maxsize=1)
 def _base_model():
     return _spec().compile()
+
+
+@functools.lru_cache(maxsize=1)
+def kinematics():
+    """The arm and gripper alone, for a controller's IK: no block, no bin, nothing a seed sets."""
+    return gripper.task_spec().compile()
 
 
 def _drop_poses(rng):
@@ -138,7 +148,7 @@ def generate_seeds(sizes=SIZES):
     while len(kept) < total:
         (kept if _valid_seed(candidate) else rejected).append(candidate)
         candidate += 1
-    out, i = {"rule": RULE}, 0
+    out, i = {"rule": RULE, "note": NOTE}, 0
     for split, n in sizes.items():
         out[split] = kept[i:i + n]
         i += n
@@ -169,9 +179,10 @@ class Expert:
     END_HOLD_S = 1.0
     RELEASE_DZ = 0.012  # m, block bottom above the bin floor when the jaw opens
 
-    def __init__(self, model):
-        self.model = model
-        self.dt = model.opt.timestep
+    def __init__(self):
+        # Built from nothing of the scene, so the expert knows the blocks only through its snapshots.
+        self.model = kinematics()
+        self.dt = self.model.opt.timestep
 
     def reset(self, snapshot):
         self.plan = []
