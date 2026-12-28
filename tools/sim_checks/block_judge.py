@@ -28,7 +28,10 @@ MAX_TURN = 100.0  # rad/s, the same bound for rotation; a tumbling block stays f
 PRE_S = 0.2  # The stream must start with this long at rest, before anything touches the block.
 # The block sinks a fraction of a millimetre into its contact in the first steps; more than this is not rest.
 PRE_DRIFT = 0.001  # m
-DT_TOL = 1e-6  # s, allowed unevenness of the sample spacing.
+PRE_TURN = 0.01  # rad, the most the block may turn in the lead-in.
+DT_REL_TOL = 1e-6  # Allowed unevenness of the sample spacing, as a fraction of the spacing.
+MAX_DT = 0.01  # s, the coarsest spacing at which the windows above are resolved.
+QUAT_NORM_TOL = 1e-6
 
 CONDITIONS = ("lifted", "held", "in_zone", "settled", "no_pose_write")
 
@@ -62,13 +65,19 @@ def judge(stream, zone, pose_writes):
     t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]
     steps = np.diff(t)
     dt = float(steps[0])
-    if dt <= 0 or np.abs(steps - dt).max() > DT_TOL:
+    if dt <= 0 or np.abs(steps - dt).max() > DT_REL_TOL * dt:
         return Verdict("INCONCLUSIVE", ("uneven_samples",))
+    if dt > MAX_DT:
+        return Verdict("INCONCLUSIVE", ("too_coarse",))
+    if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
+        return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))
     pre, settle = int(round(PRE_S / dt)), int(round(SETTLE_S / dt))
-    if len(s) < pre + settle + int(round(HOLD_S / dt)):
+    if len(s) < pre + 1 + settle + int(round(HOLD_S / dt)):
         return Verdict("INCONCLUSIVE", ("too_short",))
-    rest_z = float(pos[pre - 1, 2])
-    if np.linalg.norm(pos[:pre] - pos[0], axis=1).max() > PRE_DRIFT:
+    # The lead-in is the samples from t0 through t0 + PRE_S, both ends included.
+    rest_z = float(pos[pre, 2])
+    lead_turn = 2.0 * np.arccos(np.clip(np.abs(quat[:pre + 1] @ quat[0]), 0.0, 1.0)).max()
+    if np.linalg.norm(pos[:pre + 1] - pos[0], axis=1).max() > PRE_DRIFT or lead_turn > PRE_TURN:
         return Verdict("INCONCLUSIVE", ("not_at_rest_at_start",))
 
     speed = np.linalg.norm(np.diff(pos, axis=0), axis=1) / dt
@@ -76,14 +85,15 @@ def judge(stream, zone, pose_writes):
     dots = np.clip(np.abs(np.sum(quat[1:] * quat[:-1], axis=1)), 0.0, 1.0)
     turn = 2.0 * np.arccos(dots) / dt
     lifted_mask = pos[:, 2] >= rest_z + LIFT_M
-    longest = int(_runs(lifted_mask).max()) if lifted_mask.any() else 0
+    # A run of k lifted samples spans (k - 1) sample intervals.
+    held_s = (int(_runs(lifted_mask).max()) - 1) * dt if lifted_mask.any() else 0.0
     final = pos[-1]
     dist = float(np.hypot(final[0] - zone.x, final[1] - zone.y))
     tail_speed = float(speed[-settle:].max())
     tail_turn = float(turn[-settle:].max())
     metrics = {
         "max_lift_m": float(pos[:, 2].max() - rest_z),
-        "held_s": longest * dt,
+        "held_s": held_s,
         "final_dist_m": dist,
         "final_dz_m": float(final[2] - rest_z),
         "tail_speed_mps": tail_speed,
@@ -94,7 +104,7 @@ def judge(stream, zone, pose_writes):
     }
     held = {
         "lifted": bool(lifted_mask.any()),
-        "held": longest * dt >= HOLD_S - 1e-9,
+        "held": held_s >= HOLD_S - 1e-9,
         "in_zone": dist <= zone.radius,
         "settled": tail_speed < SETTLE_SPEED and tail_turn < SETTLE_TURN and abs(final[2] - rest_z) <= REST_Z_TOL,
         "no_pose_write": pose_writes == 0 and float(speed.max()) <= MAX_SPEED and float(turn.max()) <= MAX_TURN,

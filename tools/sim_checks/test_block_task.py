@@ -92,6 +92,15 @@ def test_judge_fails_a_hold_interrupted_just_before_half_a_second():
     assert v.verdict == "FAIL" and v.failed == ("held",), v.failed
 
 
+def test_judge_counts_a_hold_from_the_first_to_the_last_lifted_sample():
+    hold = int(round(block_judge.HOLD_S / DT))
+    for samples, held in ((hold, False), (hold + 1, True)):
+        s = stream(GOOD)
+        s[:, 3] = REST_Z
+        s[400:400 + samples, 3] = REST_Z + 0.1
+        assert ("held" not in judge(s, ZONE, 0).failed) is held, samples
+
+
 def test_judge_fails_a_block_spinning_in_place_at_the_end():
     s = stream(GOOD)
     tail = int(round(block_judge.SETTLE_S / DT))
@@ -116,7 +125,9 @@ def test_judge_fails_any_logged_write():
     assert v.verdict == "FAIL" and v.failed == ("no_pose_write",)
 
 
-@pytest.mark.parametrize("case", ["uneven", "nan", "short", "moving_at_start", "malformed"])
+@pytest.mark.parametrize("case", ["uneven", "duplicate_time", "nan", "short", "coarse", "moving_at_start",
+                                  "moved_at_the_end_of_the_lead_in", "turning_at_start", "not_unit_quaternion",
+                                  "malformed"])
 def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
     s = stream(GOOD)
     if case == "uneven":
@@ -127,6 +138,17 @@ def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
         s = s[:100]
     elif case == "moving_at_start":
         s = stream([(0.4, 0.01, 0, REST_Z)] + GOOD[1:])
+    elif case == "duplicate_time":
+        s = np.insert(s, len(s) // 3, s[len(s) // 3], axis=0)
+    elif case == "coarse":
+        s = s[::250]
+    elif case == "moved_at_the_end_of_the_lead_in":
+        s[int(round(block_judge.PRE_S / DT)), 1] += 0.002
+    elif case == "turning_at_start":
+        angle = np.linspace(0.0, 0.1, int(round(block_judge.PRE_S / DT)) + 1)
+        s[:len(angle), 4], s[:len(angle), 7] = np.cos(angle / 2), np.sin(angle / 2)
+    elif case == "not_unit_quaternion":
+        s[:, 4:8] *= 0.5
     elif case == "malformed":
         s = s[:, :7]
     assert judge(s, ZONE, 0).verdict == "INCONCLUSIVE"

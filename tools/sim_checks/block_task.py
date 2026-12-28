@@ -111,7 +111,7 @@ class Run:
     pose_writes: int  # Steps whose starting block pose differed from where the previous step left it.
 
 
-def run(model, fault=Fault(), on_step=None):
+def run(model, fault=Fault()):
     """Runs SCRIPT (changed by fault) and records the block pose after every physics step."""
     import mujoco
 
@@ -162,8 +162,6 @@ def run(model, fault=Fault(), on_step=None):
             mujoco.mj_step(model, data)
             left = data.qpos[adr:adr + 7].copy()
             rows.append((data.time, *left))
-            if on_step is not None:
-                on_step(data)
         q = q1
     return Run(np.array(rows), writes)
 
