@@ -113,6 +113,57 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
         (1.0, 0.5, 0, REST_Z)]
 
 
+def test_the_observer_cannot_change_the_run():
+    def meddle(t, qpos, ctrl):
+        qpos[:] = 0.0
+        ctrl[:] = 0.0
+
+    plain = block_task.run(block_task.build())
+    meddled = block_task.run(block_task.build(), observe=meddle)
+    assert np.array_equal(plain.stream, meddled.stream) and meddled.pose_writes == 0
+
+
+def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
+    # The props have contact turned off, so the physics would not notice the arm or the block passing through one.
+    # The nominal run is simulated as it is, and every 10th step is checked again with contact on for every geom.
+    # It is turned on in the spec, because the compiler leaves geoms without contact out of the world's collision tree.
+    import mujoco
+
+    states = []
+    block_task.run(block_task.build(), observe=lambda t, qpos, ctrl: states.append(qpos))
+    spec = block_task.build_spec()
+    for geom in spec.geoms:
+        geom.contype, geom.conaffinity = 1, 1
+    model = spec.compile()
+    root = model.body("wrist_3_link").rootid[0]
+    moving = {g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] in (root, model.body("block").id)}
+    props = {g for g in range(model.ngeom) if model.geom_bodyid[g] == 0} - {model.geom("floor").id, model.geom("zone").id}
+    assert len(props) > 100 and model.geom("block").id in moving
+    # The drawn table top is flush with the contact floor, so the block's soft contact with that floor shows here too.
+    # That pair is left out only while the top's upper face is exactly at the floor's height.
+    top = model.geom("studio_table_top").id
+    assert model.geom_type[top] == mujoco.mjtGeom.mjGEOM_BOX and not model.geom_quat[top][1:].any()
+    assert abs(model.geom_pos[top][2] + model.geom_size[top][2] - model.geom_pos[model.geom("floor").id][2]) < 1e-9
+    resting = {model.geom("block").id, top}
+    data = mujoco.MjData(model)
+    hits = {}
+    for qpos in states[::10]:
+        data.qpos[:] = qpos
+        mujoco.mj_forward(model, data)
+        for c in data.contact[:data.ncon]:
+            pair = {c.geom1, c.geom2}
+            if pair == resting:
+                continue
+            if c.dist < -DEPTH and pair & moving and pair & props:
+                key = tuple(sorted(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or str(g) for g in pair))
+                hits[key] = min(hits.get(key, 0.0), c.dist)
+    assert not hits, sorted(hits.items())
+
+
+# Deeper than this counts as passing through a prop.
+DEPTH = 1e-4
+
+
 def test_judge_passes_a_clean_stream_and_a_quaternion_sign_flip():
     assert judge(stream(GOOD), ZONE, 0, DT).verdict == "PASS"
     s = stream(GOOD)

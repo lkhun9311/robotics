@@ -64,9 +64,9 @@ with mujoco.Renderer(model, 1080, 1920) as r:
     r.update_scene(data, camera="hero")
     flat = r.render().astype(float)
 # The lower floor behind the table, where a short shadow range showed acne as a dotted pattern.
-# The crop also holds the table's far edge, which alone gives about 0.5.
-floor = lit[250:480, 0:900]
-print(float(np.abs(np.diff(floor, axis=1)).mean()), float(np.abs(lit - flat).mean()))
+# The grain is read from the shadow term alone, lit minus unlit, so the floor tiles and the fence cancel out.
+shade = (lit - flat)[250:480, 0:900]
+print(float(np.abs(np.diff(shade, axis=1)).mean()), float(np.abs(lit - flat).mean()))
 """
 
 
@@ -74,7 +74,8 @@ def test_the_lower_floor_shows_no_shadow_acne_in_the_hero_view():
     import egl
 
     grain, shadow = map(float, egl.run(ACNE).split())
-    assert grain < 0.7, f"mean neighbour difference {grain:.2f} on the lower floor"
+    # The work cell reads about 0.14 here; a shadow range of 5 m in its place reads about 1.4.
+    assert grain < 0.5, f"mean neighbour difference {grain:.2f} in the shadow term on the lower floor"
     # Without this, a key light that casts no shadow at all would pass the grain bound.
     assert shadow > 1.0, f"the key light's shadows change the frame by only {shadow:.2f} per pixel"
 
