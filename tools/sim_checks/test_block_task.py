@@ -101,6 +101,34 @@ def test_judge_counts_a_hold_from_the_first_to_the_last_lifted_sample():
         assert ("held" not in judge(s, ZONE, 0).failed) is held, samples
 
 
+def test_judge_counts_a_lift_of_exactly_the_threshold():
+    s = stream(GOOD)
+    s[:, 3] = np.minimum(s[:, 3], 0.075)  # Written as a literal: 0.025 + 0.05 rounds just above it.
+    v = judge(s, ZONE, 0)
+    assert "lifted" not in v.failed and "held" not in v.failed, v.failed
+
+
+def test_judge_settle_window_spans_the_whole_half_second_at_any_spacing():
+    dt = 0.007  # round(0.5 / 0.007) would give 71 intervals, 0.497s.
+    t = np.arange(0.0, 6.0, dt)
+    s = np.zeros((len(t), 8))
+    s[:, 0], s[:, 4] = t, 1.0
+    s[:, 3] = REST_Z
+    lift = (t > 1.0) & (t < 3.0)
+    s[lift, 3] = REST_Z + 0.1  # A jump, so no_pose_write fails too; only "settled" is asserted.
+    s[t >= 3.0, 1] = ZONE.x
+    last = len(t) - 1
+    k = last - int(np.ceil(0.5 / dt))  # The interval that ends 0.497s before the last sample.
+    s[:k + 1, 1] = np.where(t[:k + 1] >= 3.0, ZONE.x - 0.001, s[:k + 1, 1])
+    assert "settled" in judge(s, ZONE, 0).failed
+
+
+def test_judge_does_not_read_rotation_into_a_constant_near_unit_quaternion():
+    s = stream(GOOD)
+    s[:, 4:8] = (1.0 - 5e-7, 0.0, 0.0, 0.0)
+    assert judge(s, ZONE, 0).verdict == "PASS"
+
+
 def test_judge_fails_a_block_spinning_in_place_at_the_end():
     s = stream(GOOD)
     tail = int(round(block_judge.SETTLE_S / DT))
@@ -127,7 +155,7 @@ def test_judge_fails_any_logged_write():
 
 @pytest.mark.parametrize("case", ["uneven", "duplicate_time", "nan", "short", "coarse", "moving_at_start",
                                   "moved_at_the_end_of_the_lead_in", "turning_at_start", "not_unit_quaternion",
-                                  "malformed"])
+                                  "malformed", "ragged"])
 def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
     s = stream(GOOD)
     if case == "uneven":
@@ -149,6 +177,9 @@ def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
         s[:len(angle), 4], s[:len(angle), 7] = np.cos(angle / 2), np.sin(angle / 2)
     elif case == "not_unit_quaternion":
         s[:, 4:8] *= 0.5
+    elif case == "ragged":
+        s = s.tolist()
+        s[50] = s[50][:7]
     elif case == "malformed":
         s = s[:, :7]
     assert judge(s, ZONE, 0).verdict == "INCONCLUSIVE"

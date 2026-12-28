@@ -57,7 +57,10 @@ def _runs(mask):
 
 
 def judge(stream, zone, pose_writes):
-    s = np.asarray(stream, dtype=float)
+    try:
+        s = np.asarray(stream, dtype=float)
+    except (TypeError, ValueError):  # Ragged rows or values that are not numbers.
+        return Verdict("INCONCLUSIVE", ("malformed",))
     if s.ndim != 2 or s.shape[1] != 8 or len(s) < 3:
         return Verdict("INCONCLUSIVE", ("malformed",))
     if not np.isfinite(s).all():
@@ -71,7 +74,9 @@ def judge(stream, zone, pose_writes):
         return Verdict("INCONCLUSIVE", ("too_coarse",))
     if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
         return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))
-    pre, settle = int(round(PRE_S / dt)), int(round(SETTLE_S / dt))
+    quat = quat / np.linalg.norm(quat, axis=1, keepdims=True)
+    # Windows are rounded up to whole intervals, so each spans at least its stated time.
+    pre, settle = int(np.ceil(PRE_S / dt - 1e-9)), int(np.ceil(SETTLE_S / dt - 1e-9))
     if len(s) < pre + 1 + settle + int(round(HOLD_S / dt)):
         return Verdict("INCONCLUSIVE", ("too_short",))
     # The lead-in is the samples from t0 through t0 + PRE_S, both ends included.
@@ -84,7 +89,8 @@ def judge(stream, zone, pose_writes):
     # q and -q are the same rotation, so the angle between samples uses |dot|.
     dots = np.clip(np.abs(np.sum(quat[1:] * quat[:-1], axis=1)), 0.0, 1.0)
     turn = 2.0 * np.arccos(dots) / dt
-    lifted_mask = pos[:, 2] >= rest_z + LIFT_M
+    # The small allowance keeps a lift of exactly LIFT_M from missing the threshold by rounding.
+    lifted_mask = pos[:, 2] >= rest_z + LIFT_M - 1e-9
     # A run of k lifted samples spans (k - 1) sample intervals.
     held_s = (int(_runs(lifted_mask).max()) - 1) * dt if lifted_mask.any() else 0.0
     final = pos[-1]
