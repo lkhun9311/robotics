@@ -8,6 +8,11 @@ on:
 permissions:
   issues: write
 
+# Runs for one issue go one at a time, so two quick edits cannot both read the old labels and both add an area.
+concurrency:
+  group: issue-area-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   label:
     runs-on: ubuntu-latest
@@ -36,6 +41,7 @@ jobs:
                       [ "$old" = "area/$area" ] || gh issue edit "$ISSUE" -R "$REPO" --remove-label "$old" ;;
                   esac
                 done
+              gh label create "area/$area" -R "$REPO" --color 0E8A16 --force >/dev/null
               gh issue edit "$ISSUE" -R "$REPO" --add-label "area/$area" ;;
             "")
               echo "No area in the body; nothing to label." ;;

@@ -9,6 +9,11 @@ permissions:
   pull-requests: write
   issues: write
 
+# One run per pull request at a time, and a newer event replaces an older one, so two runs never race on the size label.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pr-checks:
     runs-on: ubuntu-latest
@@ -69,8 +74,10 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           CHANGED: ${{ github.event.pull_request.additions }}
           DELETED: ${{ github.event.pull_request.deletions }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
+          set -euo pipefail
+          # The labels are read now, not from the event, so a label another run set is seen.
+          LABELS=$(gh pr view "$PR" -R "$REPO" --json labels --jq '[.labels[].name]')
           # Same thresholds as the Kubernetes size plugin, on added plus deleted lines.
           n=$((CHANGED + DELETED))
           if   [ "$n" -lt 10 ];   then size=XS
@@ -81,5 +88,8 @@ jobs:
           else size=XXL; fi
           jq -r --arg keep "size/$size" '.[] | select(startswith("size/") and . != $keep)' <<<"$LABELS" |
             while IFS= read -r old; do gh pr edit "$PR" -R "$REPO" --remove-label "$old"; done
-          jq -e --arg keep "size/$size" 'index($keep) != null' <<<"$LABELS" >/dev/null ||
+          if ! jq -e --arg keep "size/$size" 'index($keep) != null' <<<"$LABELS" >/dev/null; then
+            # A label must exist before it can be added.
+            gh label create "size/$size" -R "$REPO" --color EDEDED --force >/dev/null
             gh pr edit "$PR" -R "$REPO" --add-label "size/$size"
+          fi

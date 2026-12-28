@@ -2,8 +2,9 @@ name: Needs rebase
 
 # Labels an open pull request `needs-rebase` while it conflicts with its base, and removes the label once it no longer
 # does, as in the gpu-platform-control-plane repository.
-# A push to a base branch can make every PR against it conflict, so the push is what triggers the sweep; a push to the
-# PR itself re-checks that PR.
+# A push to a base branch can make every PR against it conflict, so the push is what triggers the sweep.
+# A push to the PR itself re-checks that PR, except that GitHub runs no pull_request workflow while the PR conflicts;
+# the next base push or the hourly sweep labels that one.
 on:
   push:
     branches: [dev, main]
@@ -18,8 +19,10 @@ permissions:
   pull-requests: write
   issues: write
 
+# A sweep and a single-PR check use different groups, because a pending run in a group replaces the one before it and a
+# single-PR check must never displace a sweep.
 concurrency:
-  group: needs-rebase
+  group: needs-rebase-${{ github.event.pull_request.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
