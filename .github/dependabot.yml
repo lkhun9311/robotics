@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /docker
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: [dependencies, kind/cleanup]
+    commit-message:
+      prefix: chore
+    groups:
+      base-images:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: [dependencies, kind/cleanup]
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]

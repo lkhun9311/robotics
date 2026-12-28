@@ -1,0 +1,33 @@
+name: Issue area label
+
+# The issue forms ask for an area in a dropdown; this turns the answer into the matching area/* label.
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Add the area label from the form
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          # A form renders the dropdown as a "### Area" heading followed by the chosen option.
+          area=$(awk 'f && NF {print; exit} /^### Area/{f=1}' <<<"$BODY" | tr -d '\r' | xargs)
+          case "$area" in
+            ci|runtime|oracle|sim|evidence|upstream)
+              gh issue edit "$ISSUE" -R "$REPO" --add-label "area/$area" ;;
+            "")
+              echo "No area in the body; nothing to label." ;;
+            *)
+              echo "::warning::Unknown area '$area'; no label added." ;;
+          esac
