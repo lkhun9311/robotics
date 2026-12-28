@@ -80,8 +80,9 @@ are `reset_world`, `set_free_joint_state`, `set_pause` and `step_simulation`, an
 free body), so the live run has no object. `record_motion.py --demo pick_place` records the
 MuJoCo joint positions from `/mujoco_actuators_states` of the live run and refuses a recording that
 fails the check's conditions; `tools/evidence/pick_place_replay.py` sets them, frame by frame, on
-the same installed scene with the MuJoCo 3.12.0 Python bindings (the version the plugin links) and
-adds the ball kinematically. The floor plane the arm stands on (z = 0) is the table.
+the installed studio scene (the same `ur5e.xml` and physics, drawn from its `hero` camera) with the
+MuJoCo 3.12.0 Python bindings (the version the plugin links) and adds the ball kinematically. The
+floor plane the arm stands on (z = 0) is the table.
 
 ![Site height during the pick-and-place-shaped demo](docs/media/e2-pick-place-height.svg)
 
@@ -94,6 +95,7 @@ committed recording (100 Hz):
 
     python3 tools/evidence/pick_place_replay.py           # prints the values, redraws the SVG
     python3 tools/evidence/pick_place_replay.py --video   # also renders the MP4 and the GIF
+    python3 tools/evidence/camera_sheet.py                # one still per named studio camera
 
 the largest joint error at its best point in each dwell was 0.0081 to 0.0122 rad; the lowest site
 point from PICK to the release was 0.0870 m, which puts the ball's lowest point 0.0020 m above the

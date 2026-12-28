@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -378,3 +379,41 @@ def test_backend_table_never_reports_a_missing_or_failed_case_as_pass():
     assert backend_table.cell(("FAIL", {"motion_end_ms": "200.000"})) == \
         "FAIL: motion ended 200.000 ms after the reference"
     assert backend_table.cell(("PASS", {})) == "PASS"
+
+
+REPLAY_CAMERA = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+import pick_place_replay as r
+import mujoco
+rec, kin = r.load(), r.Kinematics()
+# The free view the replay used before #60; hero was written to match it.
+free = mujoco.MjvCamera()
+free.type = mujoco.mjtCamera.mjCAMERA_FREE
+free.lookat[:] = (-0.05, 0.22, 0.2)
+free.distance, free.azimuth, free.elevation = 1.75, -70.0, -24.0
+first = {name: next(r.frames(rec, kin, cam))[2].astype(float) for name, cam in
+         (("hero", "hero"), ("top", "top"), ("free", free))}
+hero, top = (float(np.abs(first[n] - first["free"]).mean()) for n in ("hero", "top"))
+print("against the former free view, mean abs diff: hero", round(hero, 3), "top", round(top, 2))
+assert hero < 1.0 and top > 5.0, (hero, top)
+"""
+
+
+def test_the_replay_renders_from_the_camera_it_is_given():
+    # MUJOCO_GL is read when mujoco is imported, so the render runs in its own process.
+    env = dict(os.environ, MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl")
+    here = str(common.ROOT / "tools" / "evidence")
+    r = subprocess.run([sys.executable, "-c", REPLAY_CAMERA, here], env=env, capture_output=True, text=True,
+                       timeout=120)
+    print(r.stdout)
+    assert r.returncode == 0, r.stderr[-2000:]
+
+
+def test_only_the_hero_view_writes_the_committed_replay_files():
+    assert pick_place_replay.video_paths("hero") == (pick_place_replay.MP4, pick_place_replay.GIF)
+    for name in ("overview", "side", "top", "wrist", "closeup"):
+        mp4, gif = pick_place_replay.video_paths(name)
+        assert mp4 != pick_place_replay.MP4 and gif != pick_place_replay.GIF
+        assert name in mp4.name and name in gif.name
