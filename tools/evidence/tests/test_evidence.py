@@ -209,6 +209,13 @@ def test_pick_place_videos_are_committed_and_the_gif_fits_the_readme():
     assert (MEDIA / "e2-baseline.mp4").stat().st_size > 0
 
 
+def test_block_task_videos_are_committed_and_the_gif_fits_the_readme():
+    import block_task_video
+
+    assert block_task_video.MP4.stat().st_size > 0
+    assert 0 < block_task_video.GIF.stat().st_size <= 3 * 1024 * 1024
+
+
 def test_travel_dump_is_what_the_drive_core_test_writes_now(tmp_path):
     """The committed dump is regenerated from the release build of the gtest that pins the
     maximum; the test must pass while writing it."""

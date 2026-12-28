@@ -53,6 +53,21 @@ SCRIPT = (
 )
 
 
+# A label for each row of SCRIPT, for the overlay of the video.
+PHASES = ("rest", "approach", "descend", "settle", "close the jaw", "lift", "carry", "lower", "open the jaw",
+          "retreat", "hold")
+
+
+def phase_at(t):
+    """The PHASES label of the SCRIPT row that runs at t seconds; the last label after the end."""
+    end = 0.0
+    for label, (_, _, seconds) in zip(PHASES, SCRIPT):
+        end += seconds
+        if t < end:
+            return label
+    return PHASES[-1]
+
+
 @dataclass(frozen=True)
 class Start:
     """Where the block starts: an offset from PICK_XY in metres and a yaw in degrees from JAW_YAW_DEG."""
