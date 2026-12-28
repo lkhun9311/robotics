@@ -183,6 +183,9 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     forces, to controls, to any actuator gain or bias, to any simulation option and to any model array up to
     PER_STEP_MAX_BYTES.
     A parameter or constraint changed just before the controller ends the loop is seen when the run ends.
+    What the controller writes into the simulation data while reset() or act() runs is seen when it returns, before the
+    harness writes its own values.
+    The schedule and the command are copied, so a reference the controller kept cannot change them later.
     A change to a larger mesh or BVH array is seen if it lasts sweep_steps(model) steps or is still there at the end.
     A controller exception or a non-finite state ends the episode with error set, never with a raised exception.
     Any model array or simulation option that was changed is put back when the run ends.
@@ -193,10 +196,21 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
             raise RuntimeError("this model is already in a run")
         _ACTIVE.add(id(model))
     try:
-        return _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper)
+        return _run(model, controller, tuple(objects), seconds, _frozen(schedule), observe, privileged, start_q, tamper)
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE.discard(id(model))
+
+
+def _frozen(schedule):
+    # A read-only copy, so a controller that kept a reference to a wrench cannot change the push it gets.
+    forces = []
+    for t0, t1, name, wrench in schedule.forces:
+        w = np.array(wrench, dtype=float)
+        w.setflags(write=False)
+        forces.append((float(t0), float(t1), name, w))
+    cut = None if schedule.torque_cut is None else tuple(float(t) for t in schedule.torque_cut)
+    return Schedule(tuple(forces), cut)
 
 
 def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper):
@@ -253,10 +267,25 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         contacts.append(found)
 
     sample()
-    left_q, left_v, left_t = data.qpos.copy(), data.qvel.copy(), data.time
-    # Equality constraints (the gripper linkage) are data state too, and nothing may switch them.
-    eq0 = data.eq_active.copy()
     last_gain, last_bias = gain0.copy(), bias0.copy()
+
+    def inputs():
+        # Everything in data that the next step reads and only the harness may write.
+        # Equality constraints (the gripper linkage) count as state: nothing may switch them.
+        return {"state": (data.qpos.copy(), data.qvel.copy(), np.array([data.time]), data.eq_active.copy(),
+                          data.mocap_pos.copy(), data.mocap_quat.copy(), data.act.copy()),
+                "ctrl": (data.ctrl.copy(),),
+                "force": (data.xfrc_applied.copy(), data.qfrc_applied.copy())}
+
+    def audit_inputs(want):
+        # Each group that differs from want counts once, in its own counter.
+        now = inputs()
+        moved = {k for k in now if not all(np.array_equal(a, b) for a, b in zip(now[k], want[k]))}
+        audit.state_writes += "state" in moved
+        audit.ctrl_mismatch += "ctrl" in moved
+        audit.force_mismatch += "force" in moved
+
+    left = inputs()
 
     def params_moved():
         return not (np.array_equal(model.actuator_gainprm[arm_act], last_gain)
@@ -264,34 +293,39 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                     and np.array_equal(model.actuator_gainprm[others], other_gain0)
                     and np.array_equal(model.actuator_biasprm[others], other_bias0))
 
-    if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
-        error = "the start state is not finite"
-    else:
-        try:
-            controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
-        except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
-            error = f"controller reset raised {type(exc).__name__}: {exc}"
+    # Read before reset runs controller code, which could change the model.
     dt = model.opt.timestep
-    # Rounded down, so the last sample is never later than seconds.
-    steps = 0 if error else int(np.floor(seconds / model.opt.timestep + 1e-9))
-    # The torque cut and any tampering write the model, so it is restored however the loop ends.
+    # The torque cut and any tampering write the model, so it is restored however the run ends, reset included.
     try:
+        if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+            error = "the start state is not finite"
+        else:
+            try:
+                controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
+            except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
+                error = f"controller reset raised {type(exc).__name__}: {exc}"
+            audit_inputs(left)
+        # Rounded down, so the last sample is never later than seconds.
+        steps = 0 if error else int(np.floor(seconds / dt + 1e-9))
         for step in range(steps):
+            command = None
             try:
                 command = controller.act(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
             except Exception as exc:  # noqa: BLE001 - a controller failure is a scored outcome, not a crash.
                 error = f"controller raised {type(exc).__name__}: {exc}"
-                break
-            if command is None:
-                break
-            try:
-                arm_cmd, grip_cmd = command
-                arm_cmd, grip_cmd = np.asarray(arm_cmd, dtype=float), float(grip_cmd)
-                finite = np.all(np.isfinite(arm_cmd)) and np.isfinite(grip_cmd)
-                if arm_cmd.shape != (len(ARM_ACTUATORS),) or not finite:
-                    raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
-            except Exception as exc:  # noqa: BLE001 - reading the command runs controller code too.
-                error = f"controller returned a malformed command: {type(exc).__name__}: {exc}"
+            if command is not None and error is None:
+                try:
+                    arm_cmd, grip_cmd = command
+                    # Copied, so the controller cannot change the command after the harness has read it.
+                    arm_cmd, grip_cmd = np.array(arm_cmd, dtype=float), float(grip_cmd)
+                    finite = np.all(np.isfinite(arm_cmd)) and np.isfinite(grip_cmd)
+                    if arm_cmd.shape != (len(ARM_ACTUATORS),) or not finite:
+                        raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
+                except Exception as exc:  # noqa: BLE001 - reading the command runs controller code too.
+                    error = f"controller returned a malformed command: {type(exc).__name__}: {exc}"
+            # Whatever the controller wrote into data while it ran is seen here, before the harness writes it again.
+            audit_inputs(left)
+            if error is not None or command is None:
                 break
             # Checked before the harness writes them again, so a change made while the controller ran is not erased.
             if not (np.array_equal(model.actuator_gainprm[arm_act], last_gain)
@@ -308,17 +342,16 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             if tamper is not None:
                 tamper(model, data, step)
             # The audit compares what is about to be simulated with what the schedule and the last step allow.
-            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v) and data.time == left_t
-                    and np.array_equal(data.eq_active, eq0)):
-                audit.state_writes += 1
-            expected_xfrc = np.zeros_like(data.xfrc_applied)
+            want = dict(left)
+            ctrl = left["ctrl"][0].copy()
+            ctrl[arm_act], ctrl[grip_act] = arm_cmd, grip_cmd
+            want["ctrl"] = (ctrl,)
+            xfrc = np.zeros_like(data.xfrc_applied)
             for name, body in obj_body.items():
-                expected_xfrc[body] = schedule.force_at_step(step, dt, name)
+                xfrc[body] = schedule.force_at_step(step, dt, name)
             # The schedule only ever applies body wrenches, so generalized forces must stay zero.
-            if not np.array_equal(data.xfrc_applied, expected_xfrc) or data.qfrc_applied.any():
-                audit.force_mismatch += 1
-            if not (np.array_equal(data.ctrl[arm_act], arm_cmd) and data.ctrl[grip_act] == grip_cmd):
-                audit.ctrl_mismatch += 1
+            want["force"] = (xfrc, np.zeros_like(data.qfrc_applied))
+            audit_inputs(want)
             want_gain, want_bias = (0.0 * gain0, 0.0 * bias0) if cut else (gain0, bias0)
             if not (np.array_equal(model.actuator_gainprm[arm_act], want_gain)
                     and np.array_equal(model.actuator_biasprm[arm_act], want_bias)):
@@ -341,7 +374,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
                 error = "simulation became unstable"
                 break
-            left_q, left_v, left_t = data.qpos.copy(), data.qvel.copy(), data.time
+            left = inputs()
             # Collisions for the new state, so a sample's contacts and poses describe the same instant.
             mujoco.mj_fwdPosition(model, data)
             sample()
@@ -351,8 +384,6 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         # The controller may have changed a parameter or a constraint and then left the loop early.
         if params_moved():
             audit.param_mismatch += 1
-        if not np.array_equal(data.eq_active, eq0):
-            audit.state_writes += 1
         model.actuator_gainprm[arm_act], model.actuator_biasprm[arm_act] = gain0, bias0
         model.actuator_gainprm[others], model.actuator_biasprm[others] = other_gain0, other_bias0
         changed = _differs(model, model0)

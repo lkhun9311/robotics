@@ -434,3 +434,126 @@ def test_an_equality_constraint_disabled_before_the_controller_exits_is_caught()
 
     episode = harness.run(model, Leave(), objects=["cube"], seconds=0.2, tamper=tamper)
     assert episode.audit.state_writes >= 1
+
+
+def test_a_control_written_inside_act_is_caught():
+    model = _scene()
+    seen = {}
+
+    def tamper(model, data, step):
+        seen["data"] = data
+
+    class Write(Hold):
+        def act(self, snapshot):
+            if "data" in seen:
+                seen["data"].ctrl[:] += 0.1
+            return super().act(snapshot)
+
+    episode = harness.run(model, Write(), objects=["cube"], seconds=0.1, tamper=tamper)
+    assert episode.audit.ctrl_mismatch >= 1
+
+
+def test_a_force_written_inside_act_is_caught():
+    model = _scene()
+    seen = {}
+
+    def tamper(model, data, step):
+        seen["data"] = data
+
+    class Push(Hold):
+        def act(self, snapshot):
+            if "data" in seen:
+                seen["data"].qfrc_applied[0] = 1.0
+            return super().act(snapshot)
+
+    episode = harness.run(model, Push(), objects=["cube"], seconds=0.1, tamper=tamper)
+    assert episode.audit.force_mismatch >= 1
+
+
+def test_a_command_array_changed_after_it_was_returned_is_caught():
+    model = _scene()
+    shared = np.array(HOME, dtype=float)
+
+    class Shared(Hold):
+        def act(self, snapshot):
+            return shared, gripper.OPEN
+
+    def tamper(model, data, step):
+        if step == 10:
+            shared[0] += 0.1
+            data.ctrl[model.actuator("shoulder_pan").id] += 0.1
+
+    episode = harness.run(model, Shared(), objects=["cube"], seconds=0.1, tamper=tamper)
+    assert episode.audit.ctrl_mismatch >= 1
+
+
+def test_a_scheduled_wrench_changed_during_the_run_does_not_change_the_push():
+    model = _scene()
+    wrench = np.zeros(6)
+
+    class Change(Hold):
+        def act(self, snapshot):
+            wrench[0] = 50.0
+            return super().act(snapshot)
+
+    schedule = harness.Schedule(forces=((0.0, 0.1, "cube", wrench),))
+    episode = harness.run(model, Change(), objects=["cube"], seconds=0.1, schedule=schedule)
+    still = harness.run(_scene(), Hold(), objects=["cube"], seconds=0.1)
+    assert np.allclose(episode.stream["cube"][:, 1:4], still.stream["cube"][:, 1:4], atol=1e-9)
+
+
+def test_objects_may_be_any_iterable():
+    episode = harness.run(_scene(), Hold(), objects=iter(["cube"]), seconds=0.05)
+    assert len(episode.stream["cube"]) > 1
+
+
+def test_a_timestep_broken_in_reset_is_scored_and_restored():
+    model = _scene()
+    dt = model.opt.timestep
+
+    class Break(Hold):
+        def reset(self, snapshot):
+            super().reset(snapshot)
+            model.opt.timestep = 0.0
+
+    episode = harness.run(model, Break(), objects=["cube"], seconds=0.1)
+    assert episode.audit.model_changed >= 1 and model.opt.timestep == dt
+
+
+def test_another_actuators_control_is_audited():
+    import mujoco
+
+    spec = gripper.task_spec()
+    body = spec.worldbody.add_body(name="cube", pos=[0.3, 0.45, HALF])
+    body.add_freejoint(name="cube")
+    body.add_geom(name="cube", type=mujoco.mjtGeom.mjGEOM_BOX, size=[HALF] * 3, mass=0.05)
+    slider = spec.worldbody.add_body(name="slider", pos=[-0.5, -0.5, 0.05])
+    slider.add_joint(name="slider", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0])
+    slider.add_geom(name="slider", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02] * 3, mass=0.1)
+    spec.add_actuator(name="slider", target="slider", trntype=mujoco.mjtTrn.mjTRN_JOINT)
+    model = spec.compile()
+
+    def tamper(model, data, step):
+        if step == 10:
+            data.ctrl[model.actuator("slider").id] = 1.0
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.1, tamper=tamper)
+    assert episode.audit.ctrl_mismatch >= 1
+
+
+def test_a_state_written_just_before_the_controller_exits_is_caught():
+    model = _scene()
+    seen = {}
+
+    def tamper(model, data, step):
+        seen["data"] = data
+
+    class Leave(Hold):
+        def act(self, snapshot):
+            if "data" in seen and snapshot.t > 0.05:
+                seen["data"].qpos[0] += 0.1
+                return None
+            return super().act(snapshot)
+
+    episode = harness.run(model, Leave(), objects=["cube"], seconds=0.2, tamper=tamper)
+    assert episode.audit.state_writes >= 1
