@@ -141,7 +141,7 @@ def test_the_observer_sees_every_physics_step_of_the_judged_run():
     model = block_task.build()
     adr = model.joint("block").qposadr[0]
     seen = []
-    run = block_task.run(model, observe=lambda data: seen.append((data.time, *data.qpos[adr:adr + 7])))
+    run = block_task.run(model, observe=lambda t, qpos, ctrl: seen.append((t, *qpos[adr:adr + 7])))
     # The stream's first row is the pose before the first step.
     assert np.array_equal(np.array(seen), run.stream[1:])
 

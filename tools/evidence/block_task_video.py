@@ -52,11 +52,10 @@ def record():
     dt = model.opt.timestep
     frames = []
 
-    def observe(data):
-        if data.time >= len(frames) / FPS - 1e-9:
+    def observe(t, qpos, ctrl):
+        if t >= len(frames) / FPS - 1e-9:
             # The step ending at t ran under the SCRIPT row in force at its middle, not the row that starts at t.
-            phase = block_task.phase_at(data.time - dt / 2)
-            frames.append((data.time, phase, data.qpos.copy(), float(data.ctrl[jaw])))
+            frames.append((t, block_task.phase_at(t - dt / 2), qpos, float(ctrl[jaw])))
 
     run = block_task.run(model, observe=observe)
     verdict = block_task.judge(run.stream, block_task.ZONE, run.pose_writes, run.dt)
