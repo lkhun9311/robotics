@@ -305,6 +305,43 @@ def test_a_failed_gif_move_puts_the_old_mp4_back(tmp_path, monkeypatch):
     assert not list(tmp_path.glob(".partial-*"))
 
 
+def test_a_failed_gif_move_keeps_an_mp4_symlink_a_symlink(tmp_path, monkeypatch):
+    import block_task_video
+
+    archive, mp4, gif = tmp_path / "archive.mp4", tmp_path / "demo.mp4", tmp_path / "demo.gif"
+    archive.write_bytes(b"archived")
+    mp4.symlink_to(archive)
+    real = block_task_video.os.replace
+
+    def replace(src, dst):
+        if str(dst) == str(gif):
+            raise PermissionError("gif")
+        real(src, dst)
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        block_task_video.encode(_tiny_frames(), mp4, gif)
+    assert mp4.is_symlink() and mp4.resolve() == archive and archive.read_bytes() == b"archived"
+
+
+def test_a_failed_second_partial_directory_leaves_no_first_one(tmp_path, monkeypatch):
+    import block_task_video
+
+    real = block_task_video.tempfile.mkdtemp
+    calls = []
+
+    def mkdtemp(**kw):
+        calls.append(kw)
+        if len(calls) == 2:
+            raise PermissionError("gif parent")
+        return real(**kw)
+
+    monkeypatch.setattr(block_task_video.tempfile, "mkdtemp", mkdtemp)
+    with pytest.raises(PermissionError):
+        block_task_video.encode(_tiny_frames(), tmp_path / "demo.mp4", tmp_path / "demo.gif")
+    assert not list(tmp_path.iterdir())
+
+
 def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():
     import block_task_video
 

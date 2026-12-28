@@ -129,11 +129,12 @@ def publish(part_mp4, part_gif, mp4, gif, spare):
     """Moves both encoded files into place; if the GIF cannot be moved, puts the old MP4 back so the pair stays
     from one run."""
     old_mp4 = spare / "old.mp4"
-    had_mp4 = mp4.exists()
+    # The old entry itself is moved aside, so a symlink, even a dangling one, comes back as the same symlink.
+    had_mp4 = os.path.lexists(mp4)
     if had_mp4:
-        shutil.copy2(mp4, old_mp4)
-    os.replace(part_mp4, mp4)
+        os.replace(mp4, old_mp4)
     try:
+        os.replace(part_mp4, mp4)
         os.replace(part_gif, gif)
     except OSError:
         if had_mp4:
@@ -148,11 +149,13 @@ def encode(frames, mp4, gif):
 
     The partial files go in fresh private directories beside each destination, so no existing path (a symlink
     planted at a partial name, say) is ever opened for writing.
+    Two runs writing the same pair at once are not supported; the tool is run by hand, one at a time.
     """
     check_destinations(mp4, gif)
     work_mp4 = pathlib.Path(tempfile.mkdtemp(prefix=".partial-", dir=mp4.parent))
-    work_gif = pathlib.Path(tempfile.mkdtemp(prefix=".partial-", dir=gif.parent))
+    work_gif = None
     try:
+        work_gif = pathlib.Path(tempfile.mkdtemp(prefix=".partial-", dir=gif.parent))
         part_mp4, part_gif = work_mp4 / "out.mp4", work_gif / "out.gif"
         ffmpeg = subprocess.Popen(
             ["ffmpeg", "-n", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}",
@@ -179,7 +182,8 @@ def encode(frames, mp4, gif):
         return count
     finally:
         shutil.rmtree(work_mp4, ignore_errors=True)
-        shutil.rmtree(work_gif, ignore_errors=True)
+        if work_gif is not None:
+            shutil.rmtree(work_gif, ignore_errors=True)
 
 
 def main(argv=None):
