@@ -24,8 +24,11 @@ concurrency:
 
 jobs:
   label:
-    # A run started by Dependabot gets a read-only token, so it could not set the label.
-    if: github.actor != 'dependabot[bot]'
+    # A run started by Dependabot or by a fork's pull request gets a read-only token, so it could not set the label.
+    # Those pull requests are checked by the next push to the base branch or by the hourly sweep.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

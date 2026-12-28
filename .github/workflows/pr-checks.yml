@@ -16,23 +16,27 @@ jobs:
       - name: Require a conventional title, a kind label and an issue link
         env:
           TITLE: ${{ github.event.pull_request.title }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BODY: ${{ github.event.pull_request.body }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          LC_ALL: C.UTF-8
         run: |
           status=0
+          # Labels are read as a JSON list, so a label with a space in it stays one label.
+          has_label() { jq -e --arg p "$1" 'any(.[]; startswith($p))' <<<"$LABELS" >/dev/null; }
           # The same form as the commit subjects: a type, a colon and a lowercase subject, with no scope in brackets.
-          if ! grep -qE '^(feat|fix|test|docs|style|chore|refactor): [a-z0-9]' <<<"$TITLE"; then
+          # Any lowercase letter counts, not only ASCII ones.
+          if ! grep -qP '^(feat|fix|test|docs|style|chore|refactor): [\p{Ll}\d]' <<<"$TITLE"; then
             echo "::error::Title must read 'type: lowercase subject' with type feat, fix, test, docs, style, chore or refactor, and no (scope)."
             status=1
           fi
-          if ! grep -qE '(^| )kind/' <<<"$LABELS"; then
+          if ! has_label kind/; then
             echo "::error::Add a kind/* label (bug, feature, cleanup, documentation, test, experiment)."
             status=1
           fi
           # Dependabot's version bumps have no issue to link, and it rewrites its own body on every rebase.
           # Only the issue link is waived for it; the kind label comes from .github/dependabot.yml.
-          if [[ "$AUTHOR" != "dependabot[bot]" ]] && ! grep -qiE '(fixes|closes|resolves|part of) #[0-9]+' <<<"$BODY"; then
+          if [[ "$AUTHOR" != "dependabot[bot]" ]] && ! grep -qiE '(^|[^[:alnum:]_])(fixes|closes|resolves|part of) #[0-9]+' <<<"$BODY"; then
             echo "::error::Link the issue in the description with 'Fixes #N' or 'Part of #N'."
             status=1
           fi
@@ -46,22 +50,26 @@ jobs:
               fi
             done
           fi
-          if grep -qE '(^| )do-not-merge/' <<<"$LABELS"; then
+          if has_label do-not-merge/; then
             echo "::error::A do-not-merge/* label is set."
             status=1
           fi
           exit $status
 
       - name: Set the size label from the diff
-        # A run started by Dependabot gets a read-only token, so it could not set the label.
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        # A run started by Dependabot or from a fork gets a read-only token, so it could not set the label.
+        # The check above still decides the run; only the label is skipped.
+        if: >-
+          github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           CHANGED: ${{ github.event.pull_request.additions }}
           DELETED: ${{ github.event.pull_request.deletions }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           # Same thresholds as the Kubernetes size plugin, on added plus deleted lines.
           n=$((CHANGED + DELETED))
@@ -71,9 +79,7 @@ jobs:
           elif [ "$n" -lt 500 ];  then size=L
           elif [ "$n" -lt 1000 ]; then size=XL
           else size=XXL; fi
-          for old in $LABELS; do
-            if [[ "$old" == size/* && "$old" != "size/$size" ]]; then
-              gh pr edit "$PR" -R "$REPO" --remove-label "$old"
-            fi
-          done
-          grep -qw "size/$size" <<<"$LABELS" || gh pr edit "$PR" -R "$REPO" --add-label "size/$size"
+          jq -r --arg keep "size/$size" '.[] | select(startswith("size/") and . != $keep)' <<<"$LABELS" |
+            while IFS= read -r old; do gh pr edit "$PR" -R "$REPO" --remove-label "$old"; done
+          jq -e --arg keep "size/$size" 'index($keep) != null' <<<"$LABELS" >/dev/null ||
+            gh pr edit "$PR" -R "$REPO" --add-label "size/$size"
