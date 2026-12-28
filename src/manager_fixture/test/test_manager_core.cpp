@@ -575,3 +575,19 @@ TEST(ManagerCore, RevokeStopsRenewal) {
   rig.step();
   EXPECT_EQ(count<mi::Permit>(rig.core.on_status(rig.confirming(30), rig.now)), 0U);
 }
+
+// A revoke before the arming is confirmed withdraws it: no later confirming status issues a permit.
+TEST(ManagerCore, RevokeDuringArmingIssuesNoPermit) {
+  Rig rig;
+  rig.to_arming();
+  rig.step();
+  const auto out = rig.core.revoke(rig.now);
+  ASSERT_EQ(count<mi::Revoke>(out), 1U);
+  EXPECT_EQ(rig.core.state(), rc::RobotState::kStopping);
+  rig.step();
+  EXPECT_EQ(count<mi::Permit>(rig.core.on_status(rig.confirming(10), rig.now)), 0U);
+  EXPECT_TRUE(rig.sink.of_kind("arm_confirmed").empty());
+  EXPECT_TRUE(rig.sink.of_kind("permit_issued").empty());
+  EXPECT_NE(rig.core.state(), rc::RobotState::kEnabled);
+  EXPECT_FALSE(rig.core.failed());
+}

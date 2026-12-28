@@ -85,7 +85,8 @@ class ManagerCore {
   std::vector<Outgoing> arm(runtime_core::MonoTime now);
   // A rest-to-rest plan from the newest status's output to `target` under the armed identity.
   std::vector<Outgoing> send_trajectory(const Joints& target, runtime_core::MonoTime now);
-  // Revoke: renewal stops, and from ENABLED the policy takes kDisableRequest.
+  // Revoke: renewal stops, and from ARMING or ENABLED the policy takes kDisableRequest.
+  // A revoked arming is never confirmed, so no later status issues a permit.
   std::vector<Outgoing> revoke(runtime_core::MonoTime now);
   // The trajectory `trajectory_id` again, exactly as it was first sent (a replay).
   std::vector<Outgoing> resend_trajectory(std::uint64_t trajectory_id, runtime_core::MonoTime now);
