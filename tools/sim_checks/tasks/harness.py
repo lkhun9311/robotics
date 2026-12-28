@@ -6,6 +6,7 @@ A controller gets a read-only Snapshot each physics step and returns actuator co
 The audit records every change of physical state or of the model that no command and no scheduled intervention
 explains, the contact stream of the task objects and the gripper, and the pinch-site pose.
 """
+import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -16,11 +17,13 @@ from expected import HOME, JOINTS
 from . import gripper
 
 ARM_ACTUATORS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
-# Model arrays that shape the dynamics and must not change during a run.
-# The arm actuators' gain and bias are checked separately, against the schedule, because the torque cut changes them.
-WATCHED = ("body_mass", "body_inertia", "geom_friction", "geom_size", "geom_solref", "geom_solimp", "dof_damping",
-           "dof_frictionloss", "dof_armature", "jnt_stiffness", "actuator_gear", "actuator_ctrlrange",
-           "actuator_forcerange", "eq_data")
+# Actuator gain and bias are checked on their own, against the schedule, because the torque cut changes the arm's.
+SCHEDULED = ("actuator_gainprm", "actuator_biasprm")
+# Arrays above this size (the mesh and BVH geometry) are compared when the run ends, not every step.
+PER_STEP_MAX_BYTES = 1 << 20
+# Models inside a run, so a second run cannot take the first one's torque cut as its baseline.
+_ACTIVE = set()
+_ACTIVE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,7 @@ class Audit:
     force_mismatch: int = 0  # Steps whose applied body wrenches or generalized forces differed from the schedule.
     ctrl_mismatch: int = 0  # Steps whose actuator controls differed from what the controller commanded.
     param_mismatch: int = 0  # Steps whose arm actuator gain or bias differed from the schedule.
-    model_changed: int = 0  # Steps where a watched model array differed from its value at the start.
+    model_changed: int = 0  # Steps where any model array or simulation option differed from its value at the start.
     cut_force_max: float = 0.0  # The largest arm actuator force seen during the torque cut, N or N m.
 
     def clean(self):
@@ -75,8 +78,64 @@ class Episode:
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
 
 
-def _watched(model):
-    return {name: getattr(model, name).copy() for name in WATCHED}
+def _model_state(model):
+    """Every array of the model and every simulation option, copied, except the scheduled actuator parameters."""
+    state = {}
+    for name in dir(model):
+        if name.startswith("_") or name in SCHEDULED:
+            continue
+        value = getattr(model, name)
+        if isinstance(value, np.ndarray):
+            state[name] = value.copy()
+    for name in dir(model.opt):
+        if not name.startswith("_") and not callable(getattr(model.opt, name)):
+            state["opt." + name] = np.array(getattr(model.opt, name)).copy()
+    return state
+
+
+def _differs(model, state):
+    """The names whose current value differs from state."""
+    changed = []
+    for name, value in state.items():
+        current = getattr(model.opt, name[4:]) if name.startswith("opt.") else getattr(model, name)
+        if not np.array_equal(np.asarray(current), value):
+            changed.append(name)
+    return changed
+
+
+class _Watch:
+    """Compares the model with its starting state every step, at the cost of one copy of its small arrays.
+
+    The small arrays, every array option and every scalar option are compared every step.
+    The mesh and BVH arrays above PER_STEP_MAX_BYTES are compared only at the end, so a change to them that is undone
+    within the run is not seen.
+    """
+
+    def __init__(self, model, state):
+        self.model = model
+        names = [k for k in state if not k.startswith("opt.") and 0 < state[k].nbytes <= PER_STEP_MAX_BYTES]
+        opt_arrays = [k for k in state if k.startswith("opt.") and isinstance(getattr(model.opt, k[4:]), np.ndarray)]
+        self.scalars = {k[4:]: state[k] for k in state if k.startswith("opt.") and k not in opt_arrays}
+        self.views = [getattr(model, k).reshape(-1).view(np.uint8) for k in names]
+        self.views += [getattr(model.opt, k[4:]).reshape(-1).view(np.uint8) for k in opt_arrays]
+        self.base = np.concatenate(self.views)
+
+    def changed(self):
+        if not np.array_equal(np.concatenate(self.views), self.base):
+            return True
+        return any(getattr(self.model.opt, k) != v for k, v in self.scalars.items())
+
+
+def _restore(model, state, names):
+    for name in names:
+        if name.startswith("opt."):
+            current = getattr(model.opt, name[4:])
+            if isinstance(current, np.ndarray):
+                current[...] = state[name]
+            else:
+                setattr(model.opt, name[4:], type(current)(state[name]))
+        else:
+            getattr(model, name)[...] = state[name]
 
 
 def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=None, privileged=True, start_q=HOME,
@@ -87,7 +146,21 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     tamper(model, data, step) is a test hook that stands for code which should not exist: anything it changes must
     show in the audit.
     A controller exception or a non-finite state ends the episode with error set, never with a raised exception.
+    Any model array or simulation option the hook changes is counted and put back when the run ends.
+    A second run on a model that is already in a run raises RuntimeError.
     """
+    with _ACTIVE_LOCK:
+        if id(model) in _ACTIVE:
+            raise RuntimeError("this model is already in a run")
+        _ACTIVE.add(id(model))
+    try:
+        return _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper)
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE.discard(id(model))
+
+
+def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper):
     import mujoco
 
     bad_state = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
@@ -103,8 +176,10 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     tracked = {g for g in range(model.ngeom)
                if gripper.is_gripper_geom(model, g) or model.body(model.geom_bodyid[g]).name in objects}
     gain0, bias0 = model.actuator_gainprm[arm_act].copy(), model.actuator_biasprm[arm_act].copy()
-    grip_gain0, grip_bias0 = model.actuator_gainprm[grip_act].copy(), model.actuator_biasprm[grip_act].copy()
-    watched0 = _watched(model)
+    others = np.array([a for a in range(model.nu) if a not in set(arm_act.tolist())], dtype=int)
+    other_gain0, other_bias0 = model.actuator_gainprm[others].copy(), model.actuator_biasprm[others].copy()
+    model0 = _model_state(model)
+    watch = _Watch(model, model0)
 
     data.qpos[arm_q] = start_q
     data.ctrl[arm_act] = start_q
@@ -135,8 +210,9 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
         controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
     except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
         error = f"controller reset raised {type(exc).__name__}: {exc}"
-    steps = 0 if error else int(round(seconds / model.opt.timestep))
-    # The torque cut writes the model, so the arm's gain and bias are restored however the loop ends.
+    # Rounded down, so the last sample is never later than seconds.
+    steps = 0 if error else int(np.floor(seconds / model.opt.timestep + 1e-9))
+    # The torque cut and any tampering write the model, so it is restored however the loop ends.
     try:
         for step in range(steps):
             try:
@@ -152,8 +228,8 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
                 finite = np.all(np.isfinite(arm_cmd)) and np.isfinite(grip_cmd)
                 if arm_cmd.shape != (len(ARM_ACTUATORS),) or not finite:
                     raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
-            except (TypeError, ValueError, OverflowError) as exc:
-                error = f"controller returned a malformed command: {exc}"
+            except Exception as exc:  # noqa: BLE001 - reading the command runs controller code too.
+                error = f"controller returned a malformed command: {type(exc).__name__}: {exc}"
                 break
             data.ctrl[arm_act] = arm_cmd
             data.ctrl[grip_act] = grip_cmd
@@ -179,11 +255,11 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
             if not (np.array_equal(model.actuator_gainprm[arm_act], want_gain)
                     and np.array_equal(model.actuator_biasprm[arm_act], want_bias)):
                 audit.param_mismatch += 1
-            # The gripper has no scheduled change, so its gain and bias must keep their starting values.
-            elif not (np.array_equal(model.actuator_gainprm[grip_act], grip_gain0)
-                      and np.array_equal(model.actuator_biasprm[grip_act], grip_bias0)):
+            # No other actuator has a scheduled change, so its gain and bias must keep their starting values.
+            elif not (np.array_equal(model.actuator_gainprm[others], other_gain0)
+                      and np.array_equal(model.actuator_biasprm[others], other_bias0)):
                 audit.param_mismatch += 1
-            if any(not np.array_equal(getattr(model, k), v) for k, v in watched0.items()):
+            if watch.changed():
                 audit.model_changed += 1
             resets = [data.warning[w].number for w in bad_state]
             mujoco.mj_step(model, data)
@@ -205,6 +281,12 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
                 observe(data.time, data.qpos.copy(), data.ctrl.copy())
     finally:
         model.actuator_gainprm[arm_act], model.actuator_biasprm[arm_act] = gain0, bias0
+        model.actuator_gainprm[others], model.actuator_biasprm[others] = other_gain0, other_bias0
+        changed = _differs(model, model0)
+        # A change to the large arrays shows only here, so it is counted once.
+        if changed and not audit.model_changed:
+            audit.model_changed += 1
+        _restore(model, model0, changed)
     return Episode({k: np.array(v) for k, v in streams.items()}, np.array(pinch), contacts, audit, error,
                    model.opt.timestep, np.array(grips))
 

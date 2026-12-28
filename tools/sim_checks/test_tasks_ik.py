@@ -51,3 +51,18 @@ def test_unreachable_target_raises(model):
     with pytest.raises(ik.Unreachable) as caught:
         ik.solve(model, np.array([1.5, 0.0, 0.05]), ik.top_down(0.0), HOME)
     assert caught.value.residual > 0.5
+
+
+def test_the_last_update_is_checked_before_giving_up(model):
+    import mujoco
+
+    data = mujoco.MjData(model)
+    adrs = [model.jnt_qposadr[model.joint(j).id] for j in JOINTS]
+    data.qpos[adrs] = HOME
+    mujoco.mj_kinematics(model, data)
+    site = model.site(gripper.PINCH_SITE).id
+    pos, mat = data.site_xpos[site].copy(), data.site_xmat[site].reshape(3, 3).copy()
+    start = np.array(HOME, dtype=float)
+    start[0] += 0.001
+    q = ik.solve(model, pos, mat, start, iters=1)
+    assert np.abs(np.array(q) - np.array(HOME)).max() < 1e-3

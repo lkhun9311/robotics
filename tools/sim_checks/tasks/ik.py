@@ -55,7 +55,8 @@ def solve(model, target_pos, target_mat, q0, *, tol=1e-4, iters=200, damping=1e-
     q = np.clip(np.array(q0, dtype=float), lo, hi)
     jacp, jacr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
     residual = np.inf
-    for _ in range(iters):
+    # One pass more than iters, so the last update is checked before giving up.
+    for i in range(iters + 1):
         data.qpos[adrs] = q
         mujoco.mj_kinematics(model, data)
         mujoco.mj_comPos(model, data)
@@ -64,6 +65,8 @@ def solve(model, target_pos, target_mat, q0, *, tol=1e-4, iters=200, damping=1e-
         residual = np.linalg.norm(err[:3]) + np.linalg.norm(err[3:])
         if residual < tol:
             return q
+        if i == iters:
+            break
         mujoco.mj_jacSite(model, data, jacp, jacr, site)
         jac = np.vstack([jacp[:, dofs], jacr[:, dofs]])
         step = jac.T @ np.linalg.solve(jac @ jac.T + damping * np.eye(6), err)

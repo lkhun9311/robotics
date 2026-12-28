@@ -213,3 +213,95 @@ def test_a_reset_from_a_bad_velocity_ends_the_episode():
 
     episode = harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=fling)
     assert episode.error is not None and "unstable" in episode.error
+
+
+@pytest.mark.parametrize("change", ("gravity", "timestep", "contype", "damping_ratio"))
+def test_any_model_or_option_change_is_caught_and_undone(change):
+    model = _scene(z=0.2)
+    gravity, contype = model.opt.gravity.copy(), model.geom_contype.copy()
+
+    def alter(model, data, step):
+        if step == 0:
+            if change == "gravity":
+                model.opt.gravity[:] = 0.0
+            elif change == "timestep":
+                model.opt.timestep *= 0.5
+            elif change == "contype":
+                model.geom_contype[model.geom("cube").id] = 0
+            else:
+                model.tendon_damping[:] = 1.0 if model.ntendon else 0.0
+                model.dof_damping[model.body("cube").jntadr[0]] += 1.0
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.1, tamper=alter)
+    assert episode.audit.model_changed >= 1
+    assert np.array_equal(model.opt.gravity, gravity) and np.array_equal(model.geom_contype, contype)
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.1).audit.clean()
+
+
+def test_a_change_that_is_undone_within_the_run_is_still_caught():
+    model = _scene(z=0.2)
+
+    def flicker(model, data, step):
+        model.opt.gravity[2] = 0.0 if step == 10 else -9.81
+
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.1, tamper=flicker).audit.model_changed >= 1
+
+
+class Lazy(Hold):
+    """Returns a command whose parts fail only when they are read."""
+
+    def __init__(self, kind):
+        self.kind = kind
+
+    def act(self, snapshot):
+        if snapshot.t < 0.05:
+            return super().act(snapshot)
+        if self.kind == "generator":
+            def parts():
+                yield np.array(HOME)
+                raise RuntimeError("lost")
+            return parts()
+
+        class Grip:
+            def __float__(self):
+                raise RuntimeError("lost")
+        return np.array(HOME), Grip()
+
+
+@pytest.mark.parametrize("kind", ("generator", "float"))
+def test_a_command_that_raises_when_read_is_scored(kind):
+    episode = harness.run(_scene(), Lazy(kind), objects=["cube"], seconds=0.1)
+    assert episode.error is not None and "command" in episode.error
+
+
+def test_the_run_never_passes_its_time_limit():
+    model = _scene()
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.003)
+    assert episode.stream["cube"][-1, 0] <= 0.003 + 1e-12
+
+
+def test_a_nested_run_on_the_same_model_is_refused():
+    model = _scene()
+    seen = []
+
+    def nested(model, data, step):
+        if step == 0:
+            with pytest.raises(RuntimeError, match="already"):
+                harness.run(model, Hold(), objects=["cube"], seconds=0.01)
+            seen.append(True)
+
+    harness.run(model, Hold(), objects=["cube"], seconds=0.01, tamper=nested)
+    assert seen == [True]
+
+
+def test_a_mesh_change_is_caught_when_the_run_ends():
+    model = _scene()
+    vert = model.mesh_vert.copy()
+
+    def stretch(model, data, step):
+        if step == 5:
+            model.mesh_vert[0] += 0.01
+
+    assert model.mesh_vert.nbytes > harness.PER_STEP_MAX_BYTES
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.02, tamper=stretch).audit.model_changed == 1
+    assert np.array_equal(model.mesh_vert, vert)
