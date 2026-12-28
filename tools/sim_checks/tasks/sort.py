@@ -166,6 +166,8 @@ class Expert:
     JAW_REACH = 0.047  # m, open pad centre from the pinch axis
     CLOSE_S, OPEN_S = 0.8, 0.5
     RETRIES = 2
+    END_HOLD_S = 1.0
+    RELEASE_DZ = 0.012  # m, block bottom above the bin floor when the jaw opens
 
     def __init__(self, model):
         self.model = model
@@ -179,17 +181,26 @@ class Expert:
         self.failed = None
         self.tries = {}
         self.current = None
+        self.finished = False
 
     def act(self, snapshot):
         if not self.plan:
-            if len(self.done) == len(BLOCKS) or self.failed:
-                return None
-            try:
-                self._plan_next(snapshot)
-            except ik.Unreachable as exc:
-                # Raised on to the harness, which records it as the episode's error.
-                self.failed = str(exc)
-                raise
+            if len(self.done) == len(BLOCKS):
+                if self.finished:
+                    return None
+                # Lift clear and hold, so the last block settles and is judged untouched.
+                self.finished = True
+                self.q = np.array(snapshot.q)
+                here = self._pinch(self.q)
+                self._move([here[0], here[1], max(here[2], 0.18)], ik.top_down(0.0), 0.8, gripper.OPEN)
+                self._hold(self.END_HOLD_S, gripper.OPEN)
+            else:
+                try:
+                    self._plan_next(snapshot)
+                except ik.Unreachable as exc:
+                    # Raised on to the harness, which records it as the episode's error.
+                    self.failed = str(exc)
+                    raise
         step = self.plan.pop(0)
         if step == "check":
             self._check(snapshot)
@@ -263,7 +274,7 @@ class Expert:
         bx, by = BINS[colour]
         slot = self.placed[colour]
         self.placed[colour] += 1
-        drop = np.array([bx + (-0.03 if slot == 0 else 0.03), by, BIN_FLOOR + BLOCK_HALF + 0.012])
+        drop = np.array([bx + (-0.03 if slot == 0 else 0.03), by, BIN_FLOOR + BLOCK_HALF + self.RELEASE_DZ])
         # Slots lie along x, so the jaw opens along y, toward the bin walls and away from the other block.
         place_mat = ik.top_down(np.pi / 2)
         self.q = np.array(snapshot.q)

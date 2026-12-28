@@ -110,6 +110,7 @@ class HoldInBin(sort.Expert):
         self.q = self.plan[-1][0]
         self._hold(2.0, gripper.CLOSED)
         self.done = set(sort.BLOCKS)
+        self.finished = True
 
 
 def test_a_block_still_held_in_its_bin_fails_on_the_gripper():
