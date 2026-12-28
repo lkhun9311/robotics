@@ -77,6 +77,11 @@ class Fault:
 
 
 def build(start=Start()):
+    return build_spec(start).compile()
+
+
+def build_spec(start=Start()):
+    """The block scene as an MjSpec, before it is compiled."""
     import mujoco
 
     spec = studio_spec()
@@ -102,7 +107,7 @@ def build(start=Start()):
                    friction=[1.0, 0.02, 0.001], rgba=[0.85, 0.15, 0.12, 1])
     spec.worldbody.add_geom(name="zone", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[ZONE.radius, 0.0005, 0],
                             pos=[ZONE.x, ZONE.y, 0.0005], contype=0, conaffinity=0, rgba=[0.1, 0.7, 0.4, 0.5])
-    return spec.compile()
+    return spec
 
 
 # Near the end of the 0.8 s close at PICK (4.3 s to 5.1 s), before the lift: a view of the grasp.
