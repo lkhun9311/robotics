@@ -137,6 +137,15 @@ def test_each_phase_label_names_its_script_row():
     assert block_task.phase_at(starts[-1] + 1.0) == block_task.PHASES[-1]
 
 
+def test_the_block_rises_under_lift_and_falls_under_lower():
+    run = block_task.run(block_task.build())
+    t, z = run.stream[:, 0], run.stream[:, 3]
+    phases = np.array([block_task.phase_at(x - run.dt / 2) for x in t[1:]])
+    rise = np.diff(z)
+    assert rise[phases == "lift"].sum() > 0.1
+    assert rise[phases == "lower"].sum() < -0.1
+
+
 def test_the_observer_sees_every_physics_step_of_the_judged_run():
     model = block_task.build()
     adr = model.joint("block").qposadr[0]

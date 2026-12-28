@@ -72,6 +72,12 @@ def font(name, size):
     return ImageFont.truetype(str(path), size) if path.exists() else ImageFont.load_default()
 
 
+def draw_banner(draw, verdict, title):
+    """Draws the opaque verdict banner, green for PASS and red otherwise."""
+    draw.rectangle(BANNER, fill=(30, 160, 75, 255) if verdict == "PASS" else (170, 35, 35, 255))
+    draw.text((BANNER[0] + 25, BANNER[1] + 16), f"judge: {verdict}", font=title, fill=(255, 255, 255))
+
+
 def frames_rgb(model, frames, verdict):
     """Yields each frame as an RGB image of WIDTH x HEIGHT with the inset and the overlay drawn."""
     import mujoco
@@ -108,10 +114,7 @@ def frames_rgb(model, frames, verdict):
             draw.text((28, 92), f"block lift {1000 * lift:6.1f} mm   jaw {state}", font=body, fill=(230, 230, 230))
             draw.text((28, 122), "judged from the block's pose alone", font=small, fill=(170, 200, 255))
             if t > end - VERDICT_S:
-                green = verdict.verdict == "PASS"
-                draw.rectangle(BANNER, fill=(30, 160, 75, 255) if green else (170, 35, 35, 255))
-                draw.text((BANNER[0] + 25, BANNER[1] + 16), f"judge: {verdict.verdict}", font=title,
-                          fill=(255, 255, 255))
+                draw_banner(draw, verdict.verdict, title)
             yield np.asarray(img)
 
 
@@ -136,7 +139,8 @@ def publish(part_mp4, part_gif, mp4, gif, spare):
     try:
         os.replace(part_mp4, mp4)
         os.replace(part_gif, gif)
-    except OSError:
+    except BaseException:
+        # An interrupt as well as an error puts the old MP4 back before the private directory is removed.
         if had_mp4:
             os.replace(old_mp4, mp4)
         else:

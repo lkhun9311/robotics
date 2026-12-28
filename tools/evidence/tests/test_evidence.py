@@ -237,6 +237,25 @@ def _banner_is_green(rgb, scale):
     return g > r + 40 and g > b + 20
 
 
+def _banner_reads(rgb):
+    """Names the verdict whose drawn banner the frame's banner region is closest to."""
+    import numpy as np
+    import block_task_video
+    from PIL import Image, ImageDraw
+
+    x0, y0, x1, y1 = block_task_video.BANNER
+    seen = np.asarray(rgb, dtype=float)[y0:y1, x0:x1]
+    title = block_task_video.font("DejaVuSans-Bold.ttf", 26)
+    error = {}
+    for verdict in ("PASS", "FAIL", "INCONCLUSIVE"):
+        img = Image.new("RGB", (block_task_video.WIDTH, block_task_video.HEIGHT))
+        block_task_video.draw_banner(ImageDraw.Draw(img, "RGBA"), verdict, title)
+        drawn = np.asarray(img, dtype=float)[y0:y1, x0:x1]
+        # Text pixels are compared on brightness alone, so a FAIL drawn on a green fill still reads as FAIL.
+        error[verdict] = np.abs(seen.min(axis=2) - drawn.min(axis=2)).mean()
+    return min(error, key=error.get)
+
+
 def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
     import block_task_video
     from PIL import Image
@@ -247,7 +266,9 @@ def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
         w, h = block_task_video.WIDTH, block_task_video.HEIGHT
         return Image.frombytes("RGB", (w, h), raw[:w * h * 3])
 
-    assert _banner_is_green(mp4_frame(["-sseof", "-0.2"]), 1.0)
+    last = mp4_frame(["-sseof", "-0.2"])
+    assert _banner_is_green(last, 1.0)
+    assert _banner_reads(last) == "PASS"
     assert not _banner_is_green(mp4_frame(["-ss", "12.0"]), 1.0)
     scale = block_task_video.GIF_WIDTH / block_task_video.WIDTH
     with Image.open(block_task_video.GIF) as gif:
@@ -340,6 +361,37 @@ def test_a_failed_second_partial_directory_leaves_no_first_one(tmp_path, monkeyp
     with pytest.raises(PermissionError):
         block_task_video.encode(_tiny_frames(), tmp_path / "demo.mp4", tmp_path / "demo.gif")
     assert not list(tmp_path.iterdir())
+
+
+def test_the_banner_reader_reads_the_text_not_the_colour():
+    import block_task_video
+    from PIL import Image, ImageDraw
+
+    title = block_task_video.font("DejaVuSans-Bold.ttf", 26)
+    img = Image.new("RGB", (block_task_video.WIDTH, block_task_video.HEIGHT))
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rectangle(block_task_video.BANNER, fill=(30, 160, 75, 255))
+    x0, y0 = block_task_video.BANNER[:2]
+    draw.text((x0 + 25, y0 + 16), "judge: FAIL", font=title, fill=(255, 255, 255))
+    assert _banner_is_green(img, 1.0) and _banner_reads(img) == "FAIL"
+
+
+def test_an_interrupt_during_the_gif_move_puts_the_old_mp4_back(tmp_path, monkeypatch):
+    import block_task_video
+
+    mp4, gif = tmp_path / "demo.mp4", tmp_path / "demo.gif"
+    mp4.write_bytes(b"old mp4")
+    real = block_task_video.os.replace
+
+    def replace(src, dst):
+        if str(dst) == str(gif):
+            raise KeyboardInterrupt
+        real(src, dst)
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        block_task_video.encode(_tiny_frames(), mp4, gif)
+    assert mp4.read_bytes() == b"old mp4"
 
 
 def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():
