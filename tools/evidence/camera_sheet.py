@@ -11,6 +11,7 @@ import argparse
 import os
 import pathlib
 import sys
+import tempfile
 
 # The render needs an offscreen GL context; the bindings read these when they are first imported.
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -60,9 +61,15 @@ def sheet(out):
         x, y = (k % COLUMNS) * TILE_W, (k // COLUMNS) * (TILE_H + LABEL_H)
         draw.text((x + 8, y + 3), f"{name}   (PICK pose, MuJoCo {version})", fill=(255, 255, 255), font=font)
         img.paste(Image.fromarray(frame), (x, y + LABEL_H))
-    part = out.with_name(f".{out.name}.partial.png")
-    img.save(part, optimize=True)
-    os.replace(part, out)
+    # A partial file of its own per run, so two runs to the same output never share one.
+    fd, name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial.png", dir=out.parent)
+    os.close(fd)
+    part = pathlib.Path(name)
+    try:
+        img.save(part, format="PNG", optimize=True)
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def main(argv=None):

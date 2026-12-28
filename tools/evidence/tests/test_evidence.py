@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -378,3 +379,26 @@ def test_backend_table_never_reports_a_missing_or_failed_case_as_pass():
     assert backend_table.cell(("FAIL", {"motion_end_ms": "200.000"})) == \
         "FAIL: motion ended 200.000 ms after the reference"
     assert backend_table.cell(("PASS", {})) == "PASS"
+
+
+REPLAY_CAMERA = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+import pick_place_replay as r
+rec, kin = r.load(), r.Kinematics()
+first = {name: next(r.frames(rec, kin, name))[2] for name in ("hero", "top")}
+diff = float(np.abs(first["hero"].astype(float) - first["top"].astype(float)).mean())
+print("hero against top, mean abs diff", round(diff, 2))
+assert diff > 5.0, diff
+"""
+
+
+def test_the_replay_renders_from_the_camera_it_is_given():
+    # MUJOCO_GL is read when mujoco is imported, so the render runs in its own process.
+    env = dict(os.environ, MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl")
+    here = str(common.ROOT / "tools" / "evidence")
+    r = subprocess.run([sys.executable, "-c", REPLAY_CAMERA, here], env=env, capture_output=True, text=True,
+                       timeout=120)
+    print(r.stdout)
+    assert r.returncode == 0, r.stderr[-2000:]
