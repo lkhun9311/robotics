@@ -8,7 +8,7 @@ A slow write is smooth and cannot be told from motion in the stream, so the harn
 the stream check still catches a jump that the log missed.
 
 PASS needs every condition in CONDITIONS.
-The harness also gives the physics timestep, and every sample interval must equal it.
+The harness also gives the physics timestep, and every sample interval must match it to DT_REL_TOL.
 So samples missing at a regular stride are caught, not read as a coarser but even stream.
 INCONCLUSIVE means the stream cannot be judged: samples missing or uneven, values not finite or masked,
 too short, or the block not at rest before the motion starts.
