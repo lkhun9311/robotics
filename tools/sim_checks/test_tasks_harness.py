@@ -305,3 +305,76 @@ def test_a_mesh_change_is_caught_when_the_run_ends():
     assert model.mesh_vert.nbytes > harness.PER_STEP_MAX_BYTES
     assert harness.run(model, Hold(), objects=["cube"], seconds=0.02, tamper=stretch).audit.model_changed == 1
     assert np.array_equal(model.mesh_vert, vert)
+
+
+def test_a_time_jump_is_caught():
+    def jump(model, data, step):
+        if step == 0:
+            data.time += 1.0
+
+    assert harness.run(_scene(), Hold(), objects=["cube"], seconds=0.1, tamper=jump).audit.state_writes >= 1
+
+
+class Idle(Hold):
+    def act(self, snapshot):
+        return None
+
+
+def test_a_start_that_is_not_finite_is_an_error():
+    start = np.array(HOME, dtype=float)
+    start[0] = np.nan
+    episode = harness.run(_scene(), Idle(), objects=["cube"], seconds=0.1, start_q=start)
+    assert episode.error is not None and "start" in episode.error
+
+
+def test_a_torque_cut_lasts_exactly_its_steps():
+    model = _scene()
+    elbow = model.actuator("elbow").id
+    zero = []
+
+    def watch(model, data, step):
+        zero.append(model.actuator_gainprm[elbow, 0] == 0.0)
+
+    harness.run(model, Hold(), objects=["cube"], seconds=3.1, schedule=harness.Schedule(torque_cut=(1.0, 3.0)),
+                tamper=watch)
+    assert sum(zero) == 1000
+
+
+def test_a_gain_restored_inside_act_is_caught():
+    model = _scene()
+    elbow = model.actuator("elbow").id
+    gain = model.actuator_gainprm[elbow].copy()
+
+    class Restore(Hold):
+        def act(self, snapshot):
+            if 0.12 < snapshot.t < 0.14:
+                model.actuator_gainprm[elbow] = gain
+            return super().act(snapshot)
+
+    episode = harness.run(model, Restore(), objects=["cube"], seconds=0.2,
+                          schedule=harness.Schedule(torque_cut=(0.1, 0.2)))
+    assert episode.audit.param_mismatch >= 1
+
+
+def test_contacts_of_an_object_child_body_are_sampled():
+    import mujoco
+
+    spec = gripper.task_spec()
+    body = spec.worldbody.add_body(name="tray", pos=[0.3, 0.45, 0.1])
+    body.add_freejoint(name="tray")
+    child = body.add_body(name="tray_base", pos=[0, 0, 0])
+    child.add_geom(name="tray_base", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.03, 0.03, 0.01], mass=0.05)
+    episode = harness.run(spec.compile(), Hold(), objects=["tray"], seconds=0.5)
+    assert any("tray_base" in (a, b) for sample in episode.contacts for a, b, _, _ in sample)
+
+
+def test_a_large_array_changed_for_one_sweep_is_caught():
+    model = _scene()
+    steps = harness.sweep_steps(model)
+    vert = model.mesh_vert.copy()
+
+    def flicker(model, data, step):
+        model.mesh_vert[0] = vert[0] + (0.01 if 5 <= step < 5 + steps else 0.0)
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=(steps + 20) * model.opt.timestep, tamper=flicker)
+    assert episode.audit.model_changed >= 1 and np.array_equal(model.mesh_vert, vert)

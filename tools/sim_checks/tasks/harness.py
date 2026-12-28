@@ -19,8 +19,9 @@ from . import gripper
 ARM_ACTUATORS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
 # Actuator gain and bias are checked on their own, against the schedule, because the torque cut changes the arm's.
 SCHEDULED = ("actuator_gainprm", "actuator_biasprm")
-# Arrays above this size (the mesh and BVH geometry) are compared when the run ends, not every step.
+# Arrays above this size (the mesh and BVH geometry) are compared a slice per step, round robin, and in full at the end.
 PER_STEP_MAX_BYTES = 1 << 20
+LARGE_SLICE_BYTES = 1 << 19
 # Models inside a run, so a second run cannot take the first one's torque cut as its baseline.
 _ACTIVE = set()
 _ACTIVE_LOCK = threading.Lock()
@@ -52,13 +53,30 @@ class Schedule:
     def cut(self, t):
         return self.torque_cut is not None and self.torque_cut[0] <= t < self.torque_cut[1]
 
+    def force_at_step(self, step, dt, body):
+        """force_on for physics step step, counted in whole steps so float time cannot add or drop one."""
+        total = np.zeros(6)
+        for t0, t1, name, wrench in self.forces:
+            if name == body and _step_of(t0, dt) <= step < _step_of(t1, dt):
+                total += np.asarray(wrench, dtype=float)
+        return total
+
+    def cut_at_step(self, step, dt):
+        """cut for physics step step, counted in whole steps."""
+        return self.torque_cut is not None and _step_of(self.torque_cut[0], dt) <= step < _step_of(self.torque_cut[1], dt)
+
+
+def _step_of(t, dt):
+    """The first physics step that starts at or after time t."""
+    return int(np.ceil(t / dt - 1e-9))
+
 
 @dataclass
 class Audit:
-    state_writes: int = 0  # Steps whose starting qpos or qvel differed from where the previous step left them.
+    state_writes: int = 0  # Steps whose starting qpos, qvel or time differed from where the previous step left them.
     force_mismatch: int = 0  # Steps whose applied body wrenches or generalized forces differed from the schedule.
     ctrl_mismatch: int = 0  # Steps whose actuator controls differed from what the controller commanded.
-    param_mismatch: int = 0  # Steps whose arm actuator gain or bias differed from the schedule.
+    param_mismatch: int = 0  # Steps whose actuator gain or bias differed from the schedule or from the last step's.
     model_changed: int = 0  # Steps where any model array or simulation option differed from its value at the start.
     cut_force_max: float = 0.0  # The largest arm actuator force seen during the torque cut, N or N m.
 
@@ -107,23 +125,40 @@ class _Watch:
     """Compares the model with its starting state every step, at the cost of one copy of its small arrays.
 
     The small arrays, every array option and every scalar option are compared every step.
-    The mesh and BVH arrays above PER_STEP_MAX_BYTES are compared only at the end, so a change to them that is undone
-    within the run is not seen.
+    The mesh and BVH arrays above PER_STEP_MAX_BYTES are compared one LARGE_SLICE_BYTES slice per step, round robin,
+    so a change to them is seen if it lasts sweep_steps(model) steps or is still there when the run ends.
     """
 
     def __init__(self, model, state):
         self.model = model
         names = [k for k in state if not k.startswith("opt.") and 0 < state[k].nbytes <= PER_STEP_MAX_BYTES]
+        large = [k for k in state if not k.startswith("opt.") and state[k].nbytes > PER_STEP_MAX_BYTES]
         opt_arrays = [k for k in state if k.startswith("opt.") and isinstance(getattr(model.opt, k[4:]), np.ndarray)]
         self.scalars = {k[4:]: state[k] for k in state if k.startswith("opt.") and k not in opt_arrays}
         self.views = [getattr(model, k).reshape(-1).view(np.uint8) for k in names]
         self.views += [getattr(model.opt, k[4:]).reshape(-1).view(np.uint8) for k in opt_arrays]
         self.base = np.concatenate(self.views)
+        self.slices = []
+        for k in large:
+            view, base = getattr(model, k).reshape(-1).view(np.uint8), state[k].reshape(-1).view(np.uint8)
+            for i in range(0, view.size, LARGE_SLICE_BYTES):
+                self.slices.append((view[i:i + LARGE_SLICE_BYTES], base[i:i + LARGE_SLICE_BYTES]))
+        self.next = 0
 
     def changed(self):
+        if self.slices:
+            view, base = self.slices[self.next]
+            self.next = (self.next + 1) % len(self.slices)
+            if not np.array_equal(view, base):
+                return True
         if not np.array_equal(np.concatenate(self.views), self.base):
             return True
         return any(getattr(self.model.opt, k) != v for k, v in self.scalars.items())
+
+
+def sweep_steps(model):
+    """How many steps the round-robin check takes to cover every large array once."""
+    return max(1, len(_Watch(model, _model_state(model)).slices))
 
 
 def _restore(model, state, names):
@@ -143,10 +178,12 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     """Runs controller for at most seconds and returns the Episode.
 
     objects names the free-jointed bodies the judge reads.
-    tamper(model, data, step) is a test hook that stands for code which should not exist: anything it changes must
-    show in the audit.
+    tamper(model, data, step) is a test hook that stands for code which should not exist.
+    The audit sees, at the step where it happens: a change to qpos, qvel or time, to applied forces, to controls, to any
+    actuator gain or bias, to any simulation option and to any model array up to PER_STEP_MAX_BYTES.
+    A change to a larger mesh or BVH array is seen if it lasts sweep_steps(model) steps or is still there at the end.
     A controller exception or a non-finite state ends the episode with error set, never with a raised exception.
-    Any model array or simulation option the hook changes is counted and put back when the run ends.
+    Any model array or simulation option that was changed is put back when the run ends.
     A second run on a model that is already in a run raises RuntimeError.
     """
     with _ACTIVE_LOCK:
@@ -173,8 +210,17 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
     obj_q = {name: model.jnt_qposadr[model.body(name).jntadr[0]] for name in objects}
     obj_body = {name: model.body(name).id for name in objects}
     site = model.site(gripper.PINCH_SITE).id
-    tracked = {g for g in range(model.ngeom)
-               if gripper.is_gripper_geom(model, g) or model.body(model.geom_bodyid[g]).name in objects}
+    object_ids = {model.body(name).id for name in objects}
+
+    def in_object(body):
+        # A geom belongs to an object when the object body is the geom's body or one of its ancestors.
+        while body:
+            if body in object_ids:
+                return True
+            body = model.body_parentid[body]
+        return False
+
+    tracked = {g for g in range(model.ngeom) if gripper.is_gripper_geom(model, g) or in_object(model.geom_bodyid[g])}
     gain0, bias0 = model.actuator_gainprm[arm_act].copy(), model.actuator_biasprm[arm_act].copy()
     others = np.array([a for a in range(model.nu) if a not in set(arm_act.tolist())], dtype=int)
     other_gain0, other_bias0 = model.actuator_gainprm[others].copy(), model.actuator_biasprm[others].copy()
@@ -205,11 +251,16 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         contacts.append(found)
 
     sample()
-    left_q, left_v = data.qpos.copy(), data.qvel.copy()
-    try:
-        controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
-    except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
-        error = f"controller reset raised {type(exc).__name__}: {exc}"
+    left_q, left_v, left_t = data.qpos.copy(), data.qvel.copy(), data.time
+    if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+        error = "the start state is not finite"
+    else:
+        try:
+            controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
+        except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
+            error = f"controller reset raised {type(exc).__name__}: {exc}"
+    dt = model.opt.timestep
+    last_gain, last_bias = gain0.copy(), bias0.copy()
     # Rounded down, so the last sample is never later than seconds.
     steps = 0 if error else int(np.floor(seconds / model.opt.timestep + 1e-9))
     # The torque cut and any tampering write the model, so it is restored however the loop ends.
@@ -231,21 +282,26 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             except Exception as exc:  # noqa: BLE001 - reading the command runs controller code too.
                 error = f"controller returned a malformed command: {type(exc).__name__}: {exc}"
                 break
+            # Checked before the harness writes them again, so a change made while the controller ran is not erased.
+            if not (np.array_equal(model.actuator_gainprm[arm_act], last_gain)
+                    and np.array_equal(model.actuator_biasprm[arm_act], last_bias)):
+                audit.param_mismatch += 1
             data.ctrl[arm_act] = arm_cmd
             data.ctrl[grip_act] = grip_cmd
-            cut = schedule.cut(data.time)
+            cut = schedule.cut_at_step(step, dt)
             model.actuator_gainprm[arm_act] = 0.0 if cut else gain0
             model.actuator_biasprm[arm_act] = 0.0 if cut else bias0
+            last_gain, last_bias = model.actuator_gainprm[arm_act].copy(), model.actuator_biasprm[arm_act].copy()
             for name, body in obj_body.items():
-                data.xfrc_applied[body] = schedule.force_on(data.time, name)
+                data.xfrc_applied[body] = schedule.force_at_step(step, dt, name)
             if tamper is not None:
                 tamper(model, data, step)
             # The audit compares what is about to be simulated with what the schedule and the last step allow.
-            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v)):
+            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v) and data.time == left_t):
                 audit.state_writes += 1
             expected_xfrc = np.zeros_like(data.xfrc_applied)
             for name, body in obj_body.items():
-                expected_xfrc[body] = schedule.force_on(data.time, name)
+                expected_xfrc[body] = schedule.force_at_step(step, dt, name)
             # The schedule only ever applies body wrenches, so generalized forces must stay zero.
             if not np.array_equal(data.xfrc_applied, expected_xfrc) or data.qfrc_applied.any():
                 audit.force_mismatch += 1
@@ -273,7 +329,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
                 error = "simulation became unstable"
                 break
-            left_q, left_v = data.qpos.copy(), data.qvel.copy()
+            left_q, left_v, left_t = data.qpos.copy(), data.qvel.copy(), data.time
             # Collisions for the new state, so a sample's contacts and poses describe the same instant.
             mujoco.mj_fwdPosition(model, data)
             sample()
