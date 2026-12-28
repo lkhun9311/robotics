@@ -116,10 +116,11 @@ runtime's motion-permit claim.
 
 `tools/sim_checks/block_judge.py` reads only the block's pose at every physics step, plus the
 harness's count of writes to that pose. PASS needs: lifted 0.05 m above its rest height, held
-there for 0.5 s at a stretch, finally within 0.06 m of the zone centre, at rest over the last
-0.5 s at its rest height, and no pose write (none logged, and no jump faster than 5 m/s or
-100 rad/s). A stream with missing or uneven samples, non-finite values, too few samples or a block
-moving before the run starts is INCONCLUSIVE, never PASS or FAIL.
+there for 0.5 s at a stretch, finally within 0.06 m of the zone centre, settled (below 5 mm/s
+and 0.05 rad/s over the last 0.5 s, and its final height within 2 mm of its rest height), and no
+pose write (none logged, and no jump faster than 5 m/s or
+100 rad/s). A stream with missing or uneven samples, non-finite values, too few samples or a block that
+moves more than 1 mm in the first 0.2 s is INCONCLUSIVE, never PASS or FAIL.
 
 Negative controls, each a simulation check that must FAIL on the named condition: the jaw never
 closes; it closes 0.08 m beside the block; it opens 0.3 s into the carry; arm and jaw stop 1.0 s
