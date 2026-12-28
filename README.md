@@ -4,6 +4,11 @@
 
 A simulation-based robot system runtime, built in stages.
 
+![A UR5e in a work cell picks a free cube by contact, carries it to the zone and sets it down; the overlay shows the phase, the block's lift and the judge's verdict](docs/media/block-task-in-the-work-cell.gif)
+
+The [block task](#block-task-a-grasp-judged-from-the-blocks-pose-71) in MuJoCo physics: the jaw moves the block by contact, and the verdict is the pose-only judge's on this same run
+([MP4, 1280x720](docs/media/block-task-in-the-work-cell.mp4), made by `tools/evidence/block_task_video.py`).
+
 - **Done (E0, E1, E2):** a pinned ROS 2 Jazzy toolchain with CI, a cyclictest baseline, a
   ROS-free C++ core of command and permit contracts, checked by an independent judge in
   logic time, and the UR5e in MuJoCo under the stock JointTrajectoryController (no permit or
@@ -108,6 +113,7 @@ fits in 3 MB; the MP4 and GIF are encoder output and are not compared byte for b
 ### Block task: a grasp judged from the block's pose (#71)
 
 The ball above is drawn; here a block is moved by contact.
+The video at the top of this page is the nominal start of this task, rendered from the run the judge reads.
 `tools/sim_checks/block_task.py` puts a free 0.05 m cube (0.1 kg) under the PICK tool position of
 the studio scene, adds a parallel jaw (two slide fingers, 15 N each) on the `attachment_site` frame,
 and drives the arm's own position actuators through the same E2 waypoints while the jaw closes at

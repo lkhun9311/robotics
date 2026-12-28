@@ -123,6 +123,38 @@ def test_the_observer_cannot_change_the_run():
     assert np.array_equal(plain.stream, meddled.stream) and meddled.pose_writes == 0
 
 
+def test_each_phase_label_names_its_script_row():
+    assert len(block_task.PHASES) == len(block_task.SCRIPT)
+    starts = np.cumsum([0.0] + [seconds for _, _, seconds in block_task.SCRIPT])
+    for i, (label, (target, grip, _)) in enumerate(zip(block_task.PHASES, block_task.SCRIPT)):
+        assert block_task.phase_at(starts[i]) == label
+        assert block_task.phase_at(starts[i + 1] - 1e-6) == label
+        previous = block_task.SCRIPT[i - 1][1] if i else block_task.OPEN
+        if label == "close the jaw":
+            assert (target, previous, grip) == (None, block_task.OPEN, block_task.CLOSED)
+        if label == "open the jaw":
+            assert (target, previous, grip) == (None, block_task.CLOSED, block_task.OPEN)
+    assert block_task.phase_at(starts[-1] + 1.0) == block_task.PHASES[-1]
+
+
+def test_the_block_rises_under_lift_and_falls_under_lower():
+    run = block_task.run(block_task.build())
+    t, z = run.stream[:, 0], run.stream[:, 3]
+    phases = np.array([block_task.phase_at(x - run.dt / 2) for x in t[1:]])
+    rise = np.diff(z)
+    assert rise[phases == "lift"].sum() > 0.1
+    assert rise[phases == "lower"].sum() < -0.1
+
+
+def test_the_observer_sees_every_physics_step_of_the_judged_run():
+    model = block_task.build()
+    adr = model.joint("block").qposadr[0]
+    seen = []
+    run = block_task.run(model, observe=lambda t, qpos, ctrl: seen.append((t, *qpos[adr:adr + 7])))
+    # The stream's first row is the pose before the first step.
+    assert np.array_equal(np.array(seen), run.stream[1:])
+
+
 def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
     # The props have contact turned off, so the physics would not notice the arm or the block passing through one.
     # The nominal run is simulated as it is, and every 10th step is checked again with contact on for every geom.
