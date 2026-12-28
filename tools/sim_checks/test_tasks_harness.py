@@ -378,3 +378,59 @@ def test_a_large_array_changed_for_one_sweep_is_caught():
 
     episode = harness.run(model, Hold(), objects=["cube"], seconds=(steps + 20) * model.opt.timestep, tamper=flicker)
     assert episode.audit.model_changed >= 1 and np.array_equal(model.mesh_vert, vert)
+
+
+@pytest.mark.parametrize("exit_by", ["none", "raise", "malformed", "reset"])
+def test_a_gain_changed_just_before_the_controller_exits_is_caught(exit_by):
+    model = _scene()
+    elbow = model.actuator("elbow").id
+
+    class Leave(Hold):
+        def reset(self, snapshot):
+            super().reset(snapshot)
+            if exit_by == "reset":
+                model.actuator_gainprm[elbow, 0] *= 2
+                raise RuntimeError("stop")
+
+        def act(self, snapshot):
+            if snapshot.t < 0.05:
+                return super().act(snapshot)
+            model.actuator_gainprm[elbow, 0] *= 2
+            if exit_by == "raise":
+                raise RuntimeError("stop")
+            return None if exit_by == "none" else ([0.0], 0.0)
+
+    episode = harness.run(model, Leave(), objects=["cube"], seconds=0.2)
+    assert episode.audit.param_mismatch >= 1
+
+
+def test_a_disabled_equality_constraint_is_caught():
+    model = _scene()
+    assert model.neq and model.eq_active0.any(), "INCONCLUSIVE: the scene has no active equality constraint"
+    k = int(np.flatnonzero(model.eq_active0)[0])
+
+    def tamper(model, data, step):
+        if step == 20:
+            data.eq_active[k] = 0
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.1, tamper=tamper)
+    assert episode.audit.state_writes >= 1
+
+
+def test_an_equality_constraint_disabled_before_the_controller_exits_is_caught():
+    model = _scene()
+    k = int(np.flatnonzero(model.eq_active0)[0])
+    seen = {}
+
+    def tamper(model, data, step):
+        seen["data"] = data
+
+    class Leave(Hold):
+        def act(self, snapshot):
+            if "data" in seen and snapshot.t > 0.05:
+                seen["data"].eq_active[k] = 0
+                return None
+            return super().act(snapshot)
+
+    episode = harness.run(model, Leave(), objects=["cube"], seconds=0.2, tamper=tamper)
+    assert episode.audit.state_writes >= 1

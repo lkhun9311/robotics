@@ -73,7 +73,7 @@ def _step_of(t, dt):
 
 @dataclass
 class Audit:
-    state_writes: int = 0  # Steps whose starting qpos, qvel or time differed from where the previous step left them.
+    state_writes: int = 0  # Steps whose starting qpos, qvel, time or active equality constraints were written.
     force_mismatch: int = 0  # Steps whose applied body wrenches or generalized forces differed from the schedule.
     ctrl_mismatch: int = 0  # Steps whose actuator controls differed from what the controller commanded.
     param_mismatch: int = 0  # Steps whose actuator gain or bias differed from the schedule or from the last step's.
@@ -179,8 +179,10 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
 
     objects names the free-jointed bodies the judge reads.
     tamper(model, data, step) is a test hook that stands for code which should not exist.
-    The audit sees, at the step where it happens: a change to qpos, qvel or time, to applied forces, to controls, to any
-    actuator gain or bias, to any simulation option and to any model array up to PER_STEP_MAX_BYTES.
+    The audit sees, at the step where it happens: a change to qpos, qvel, time or active equality constraints, to applied
+    forces, to controls, to any actuator gain or bias, to any simulation option and to any model array up to
+    PER_STEP_MAX_BYTES.
+    A parameter or constraint changed just before the controller ends the loop is seen when the run ends.
     A change to a larger mesh or BVH array is seen if it lasts sweep_steps(model) steps or is still there at the end.
     A controller exception or a non-finite state ends the episode with error set, never with a raised exception.
     Any model array or simulation option that was changed is put back when the run ends.
@@ -252,6 +254,16 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
 
     sample()
     left_q, left_v, left_t = data.qpos.copy(), data.qvel.copy(), data.time
+    # Equality constraints (the gripper linkage) are data state too, and nothing may switch them.
+    eq0 = data.eq_active.copy()
+    last_gain, last_bias = gain0.copy(), bias0.copy()
+
+    def params_moved():
+        return not (np.array_equal(model.actuator_gainprm[arm_act], last_gain)
+                    and np.array_equal(model.actuator_biasprm[arm_act], last_bias)
+                    and np.array_equal(model.actuator_gainprm[others], other_gain0)
+                    and np.array_equal(model.actuator_biasprm[others], other_bias0))
+
     if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
         error = "the start state is not finite"
     else:
@@ -260,7 +272,6 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
             error = f"controller reset raised {type(exc).__name__}: {exc}"
     dt = model.opt.timestep
-    last_gain, last_bias = gain0.copy(), bias0.copy()
     # Rounded down, so the last sample is never later than seconds.
     steps = 0 if error else int(np.floor(seconds / model.opt.timestep + 1e-9))
     # The torque cut and any tampering write the model, so it is restored however the loop ends.
@@ -297,7 +308,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             if tamper is not None:
                 tamper(model, data, step)
             # The audit compares what is about to be simulated with what the schedule and the last step allow.
-            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v) and data.time == left_t):
+            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v) and data.time == left_t
+                    and np.array_equal(data.eq_active, eq0)):
                 audit.state_writes += 1
             expected_xfrc = np.zeros_like(data.xfrc_applied)
             for name, body in obj_body.items():
@@ -336,6 +348,11 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             if observe is not None:
                 observe(data.time, data.qpos.copy(), data.ctrl.copy())
     finally:
+        # The controller may have changed a parameter or a constraint and then left the loop early.
+        if params_moved():
+            audit.param_mismatch += 1
+        if not np.array_equal(data.eq_active, eq0):
+            audit.state_writes += 1
         model.actuator_gainprm[arm_act], model.actuator_biasprm[arm_act] = gain0, bias0
         model.actuator_gainprm[others], model.actuator_biasprm[others] = other_gain0, other_bias0
         changed = _differs(model, model0)
