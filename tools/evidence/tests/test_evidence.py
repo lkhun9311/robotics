@@ -209,11 +209,30 @@ def test_pick_place_videos_are_committed_and_the_gif_fits_the_readme():
     assert (MEDIA / "e2-baseline.mp4").stat().st_size > 0
 
 
-def test_block_task_videos_are_committed_and_the_gif_fits_the_readme():
+def test_block_task_videos_decode_at_their_size_and_the_gif_fits_the_readme():
+    import block_task_video
+    from PIL import Image
+
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                            "stream=width,height,nb_read_frames", "-of", "csv=p=0", str(block_task_video.MP4)],
+                           capture_output=True, text=True, check=True)
+    width, height, frames = map(int, probe.stdout.strip().split(","))
+    assert (width, height) == (block_task_video.WIDTH, block_task_video.HEIGHT)
+    assert frames >= 13 * block_task_video.FPS, frames
+    assert 0 < block_task_video.GIF.stat().st_size <= 3 * 1024 * 1024
+    with Image.open(block_task_video.GIF) as gif:
+        assert gif.size[0] == block_task_video.GIF_WIDTH
+        assert gif.n_frames >= 13 * block_task_video.GIF_FPS, gif.n_frames
+
+
+def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():
     import block_task_video
 
-    assert block_task_video.MP4.stat().st_size > 0
-    assert 0 < block_task_video.GIF.stat().st_size <= 3 * 1024 * 1024
+    _, frames, verdict = block_task_video.record()
+    assert verdict.verdict == "PASS"
+    closed = {"close the jaw", "lift", "carry", "lower"}
+    for t, phase, _, jaw in frames:
+        assert (phase in closed) == (jaw < block_task_video.block_task.OPEN / 2), (t, phase, jaw)
 
 
 def test_travel_dump_is_what_the_drive_core_test_writes_now(tmp_path):

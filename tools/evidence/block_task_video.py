@@ -42,14 +42,21 @@ FONT_DIR = pathlib.Path("/usr/share/fonts/truetype/dejavu")
 
 
 def record():
-    """Simulates the nominal start and returns (model, frames, verdict); a frame is (t, qpos, jaw command)."""
+    """Simulates the nominal start and returns (model, frames, verdict).
+
+    A frame is (t, phase, qpos, jaw command): the state after the step that ends at t, and the phase and jaw command
+    that step ran under.
+    """
     model = block_task.build()
     jaw = model.actuator("finger_left").id
+    dt = model.opt.timestep
     frames = []
 
     def observe(data):
         if data.time >= len(frames) / FPS - 1e-9:
-            frames.append((data.time, data.qpos.copy(), float(data.ctrl[jaw])))
+            # The step ending at t ran under the SCRIPT row in force at its middle, not the row that starts at t.
+            phase = block_task.phase_at(data.time - dt / 2)
+            frames.append((data.time, phase, data.qpos.copy(), float(data.ctrl[jaw])))
 
     run = block_task.run(model, observe=observe)
     verdict = block_task.judge(run.stream, block_task.ZONE, run.pose_writes, run.dt)
@@ -77,7 +84,7 @@ def frames_rgb(model, frames, verdict):
     cam.lookat[:], cam.distance, cam.elevation = LOOKAT, DISTANCE, ELEVATION
     end = frames[-1][0]
     with mujoco.Renderer(model, HEIGHT, WIDTH) as main, mujoco.Renderer(model, INSET[1], INSET[0]) as wrist:
-        for t, qpos, jaw in frames:
+        for t, phase, qpos, jaw in frames:
             data.qpos[:] = qpos
             mujoco.mj_forward(model, data)
             u = t / end
@@ -94,7 +101,7 @@ def frames_rgb(model, frames, verdict):
             lift = qpos[adr + 2] - block_task.BLOCK_HALF
             draw.rectangle((14, 14, 500, 150), fill=(0, 0, 0, 160))
             draw.text((28, 22), "UR5e block task, MuJoCo physics", font=title, fill=(255, 255, 255))
-            draw.text((28, 62), f"t {t:5.2f} s   {block_task.phase_at(t)}", font=body, fill=(230, 230, 230))
+            draw.text((28, 62), f"t {t:5.2f} s   {phase}", font=body, fill=(230, 230, 230))
             state = "closed" if jaw < block_task.OPEN / 2 else "open"
             draw.text((28, 92), f"block lift {1000 * lift:6.1f} mm   jaw {state}", font=body, fill=(230, 230, 230))
             draw.text((28, 122), "judged from the block's pose alone", font=small, fill=(170, 200, 255))
@@ -106,8 +113,19 @@ def frames_rgb(model, frames, verdict):
             yield np.asarray(img)
 
 
+def check_destinations(*paths):
+    """Refuses a destination that is a directory or whose directory is missing, before anything is written.
+
+    Both files are replaced only after both encodes succeed, so a refused destination leaves the old pair as it was.
+    """
+    for path in paths:
+        if path.is_dir() or not path.parent.is_dir():
+            raise SystemExit(f"cannot write {path}: it is a directory or its directory is missing")
+
+
 def encode(frames, mp4, gif):
     """Writes the frames to an H.264 MP4, then a palette GIF from the MP4, each through a partial file."""
+    check_destinations(mp4, gif)
     part_mp4 = mp4.with_name(f".{mp4.name}.partial.mp4")
     part_gif = gif.with_name(f".{gif.name}.partial.gif")
     ffmpeg = subprocess.Popen(
