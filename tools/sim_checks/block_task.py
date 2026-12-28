@@ -124,7 +124,8 @@ class Run:
 def run(model, fault=Fault(), observe=None):
     """Runs SCRIPT (changed by fault) and records the block pose after every physics step.
 
-    observe, if given, is called with the MjData after every physics step, for checks and renders of the same run.
+    observe, if given, is called after every physics step with copies of the time, qpos and ctrl, for checks and
+    renders of the same run; it gets no handle on the simulation, so it cannot change the run.
     """
     import mujoco
 
@@ -174,10 +175,9 @@ def run(model, fault=Fault(), observe=None):
                 writes += 1
             mujoco.mj_step(model, data)
             left = data.qpos[adr:adr + 7].copy()
-            # The observer runs after the snapshot, so a write it makes is counted at the next step like any other.
-            if observe is not None:
-                observe(data)
             rows.append((data.time, *left))
+            if observe is not None:
+                observe(data.time, data.qpos.copy(), data.ctrl.copy())
         q = q1
     return Run(np.array(rows), writes, dt)
 
