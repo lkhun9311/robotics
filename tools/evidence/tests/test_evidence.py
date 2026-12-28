@@ -409,3 +409,11 @@ def test_the_replay_renders_from_the_camera_it_is_given():
                        timeout=120)
     print(r.stdout)
     assert r.returncode == 0, r.stderr[-2000:]
+
+
+def test_only_the_hero_view_writes_the_committed_replay_files():
+    assert pick_place_replay.video_paths("hero") == (pick_place_replay.MP4, pick_place_replay.GIF)
+    for name in ("overview", "side", "top", "wrist", "closeup"):
+        mp4, gif = pick_place_replay.video_paths(name)
+        assert mp4 != pick_place_replay.MP4 and gif != pick_place_replay.GIF
+        assert name in mp4.name and name in gif.name

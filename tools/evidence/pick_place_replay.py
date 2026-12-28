@@ -254,6 +254,13 @@ def render_video(rec, kin, mp4, gif, frames_dir=None, camera=CAMERA):
     os.replace(part_gif, gif)
 
 
+def video_paths(camera):
+    """The committed MP4 and GIF are the hero view; any other camera writes files named after it beside them."""
+    if camera == CAMERA:
+        return MP4, GIF
+    return MP4.with_name(f"{VIDEO_STEM}-{camera}.mp4"), GIF.with_name(f"{VIDEO_STEM}-{camera}.gif")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--in", dest="src", default=str(RECORDING))
@@ -279,8 +286,9 @@ def main(argv=None):
     draw_svg(rec, args.svg, kin)
     print(f"wrote {args.svg}")
     if args.video:
-        render_video(rec, kin, MP4, GIF, args.frames_dir, args.camera)
-        print(f"wrote {MP4} and {GIF} (MuJoCo {MUJOCO_VERSION})")
+        mp4, gif = video_paths(args.camera)
+        render_video(rec, kin, mp4, gif, args.frames_dir, args.camera)
+        print(f"wrote {mp4} and {gif} (MuJoCo {MUJOCO_VERSION})")
     return 0
 
 

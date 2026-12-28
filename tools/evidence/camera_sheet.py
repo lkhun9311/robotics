@@ -65,6 +65,8 @@ def sheet(out):
     fd, name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial.png", dir=out.parent)
     os.close(fd)
     part = pathlib.Path(name)
+    # mkstemp makes the file owner-only; the sheet is a published image.
+    part.chmod(0o644)
     try:
         img.save(part, format="PNG", optimize=True)
         os.replace(part, out)
