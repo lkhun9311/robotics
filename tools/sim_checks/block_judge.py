@@ -8,8 +8,10 @@ A slow write is smooth and cannot be told from motion in the stream, so the harn
 the stream check still catches a jump that the log missed.
 
 PASS needs every condition in CONDITIONS.
-INCONCLUSIVE means the stream cannot be judged: samples missing or uneven, values not finite, too short,
-or the block not at rest before the motion starts.
+The harness also gives the physics timestep, and every sample interval must equal it.
+So samples missing at a regular stride are caught, not read as a coarser but even stream.
+INCONCLUSIVE means the stream cannot be judged: samples missing or uneven, values not finite or masked,
+too short, or the block not at rest before the motion starts.
 FAIL names each condition that did not hold.
 """
 from dataclasses import dataclass, field
@@ -51,14 +53,15 @@ class Verdict:
 
 
 def _runs(mask):
-    """Lengths, in samples, of the runs of True in mask."""
+    """(first, last) sample indices of each run of True in mask."""
     edges = np.diff(np.concatenate(([0], mask.astype(int), [0])))
-    return np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+    return zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1)
 
 
-def judge(stream, zone, pose_writes):
+def judge(stream, zone, pose_writes, sample_dt):
     try:
-        s = np.asarray(stream, dtype=float)
+        # A masked value becomes NaN, so it reads as missing instead of as the value under the mask.
+        s = np.ma.filled(np.ma.asarray(stream, dtype=float), np.nan)
     except (TypeError, ValueError):  # Ragged rows or values that are not numbers.
         return Verdict("INCONCLUSIVE", ("malformed",))
     if s.ndim != 2 or s.shape[1] != 8 or len(s) < 3:
@@ -67,11 +70,11 @@ def judge(stream, zone, pose_writes):
         return Verdict("INCONCLUSIVE", ("not_finite",))
     t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]
     steps = np.diff(t)
-    dt = float(steps[0])
-    if dt <= 0 or np.abs(steps - dt).max() > DT_REL_TOL * dt:
-        return Verdict("INCONCLUSIVE", ("uneven_samples",))
-    if dt > MAX_DT:
+    dt = float(sample_dt)
+    if not dt > 0 or dt > MAX_DT:
         return Verdict("INCONCLUSIVE", ("too_coarse",))
+    if np.abs(steps - dt).max() > DT_REL_TOL * dt:
+        return Verdict("INCONCLUSIVE", ("uneven_samples",))
     if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
         return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))
     quat = quat / np.linalg.norm(quat, axis=1, keepdims=True)
@@ -85,14 +88,15 @@ def judge(stream, zone, pose_writes):
     if np.linalg.norm(pos[:pre + 1] - pos[0], axis=1).max() > PRE_DRIFT or lead_turn > PRE_TURN:
         return Verdict("INCONCLUSIVE", ("not_at_rest_at_start",))
 
-    speed = np.linalg.norm(np.diff(pos, axis=0), axis=1) / dt
+    # Each step is divided by its own interval, so a longer first interval cannot slow the rest.
+    speed = np.linalg.norm(np.diff(pos, axis=0), axis=1) / steps
     # q and -q are the same rotation, so the angle between samples uses |dot|.
     dots = np.clip(np.abs(np.sum(quat[1:] * quat[:-1], axis=1)), 0.0, 1.0)
-    turn = 2.0 * np.arccos(dots) / dt
+    turn = 2.0 * np.arccos(dots) / steps
     # The small allowance keeps a lift of exactly LIFT_M from missing the threshold by rounding.
     lifted_mask = pos[:, 2] >= rest_z + LIFT_M - 1e-9
-    # A run of k lifted samples spans (k - 1) sample intervals.
-    held_s = (int(_runs(lifted_mask).max()) - 1) * dt if lifted_mask.any() else 0.0
+    # A run is held from its first lifted sample's time to its last one's.
+    held_s = max((float(t[b] - t[a]) for a, b in _runs(lifted_mask)), default=0.0)
     final = pos[-1]
     dist = float(np.hypot(final[0] - zone.x, final[1] - zone.y))
     tail_speed = float(speed[-settle:].max())

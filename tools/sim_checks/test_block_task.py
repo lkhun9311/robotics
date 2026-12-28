@@ -77,10 +77,10 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
 
 
 def test_judge_passes_a_clean_stream_and_a_quaternion_sign_flip():
-    assert judge(stream(GOOD), ZONE, 0).verdict == "PASS"
+    assert judge(stream(GOOD), ZONE, 0, DT).verdict == "PASS"
     s = stream(GOOD)
     s[len(s) // 2:, 4:8] *= -1  # q and -q are the same orientation.
-    assert judge(s, ZONE, 0).verdict == "PASS"
+    assert judge(s, ZONE, 0, DT).verdict == "PASS"
 
 
 def test_judge_fails_a_hold_interrupted_just_before_half_a_second():
@@ -88,7 +88,7 @@ def test_judge_fails_a_hold_interrupted_just_before_half_a_second():
     low = REST_Z + 0.01
     path = [(0.4, 0, 0, REST_Z), (0.1, 0, 0, 0.2), (0.3, 0, 0, 0.2), (0.1, 0, 0, low), (1.0, 0.5, 0, low),
             (0.1, 0.5, 0, 0.2), (0.3, 0.5, 0, 0.2), (0.1, 0.5, 0, REST_Z), (1.0, 0.5, 0, REST_Z)]
-    v = judge(stream(path), ZONE, 0)
+    v = judge(stream(path), ZONE, 0, DT)
     assert v.verdict == "FAIL" and v.failed == ("held",), v.failed
 
 
@@ -98,13 +98,13 @@ def test_judge_counts_a_hold_from_the_first_to_the_last_lifted_sample():
         s = stream(GOOD)
         s[:, 3] = REST_Z
         s[400:400 + samples, 3] = REST_Z + 0.1
-        assert ("held" not in judge(s, ZONE, 0).failed) is held, samples
+        assert ("held" not in judge(s, ZONE, 0, DT).failed) is held, samples
 
 
 def test_judge_counts_a_lift_of_exactly_the_threshold():
     s = stream(GOOD)
     s[:, 3] = np.minimum(s[:, 3], 0.075)  # Written as a literal: 0.025 + 0.05 rounds just above it.
-    v = judge(s, ZONE, 0)
+    v = judge(s, ZONE, 0, DT)
     assert "lifted" not in v.failed and "held" not in v.failed, v.failed
 
 
@@ -120,13 +120,13 @@ def test_judge_settle_window_spans_the_whole_half_second_at_any_spacing():
     last = len(t) - 1
     k = last - int(np.ceil(0.5 / dt))  # The interval that ends 0.497s before the last sample.
     s[:k + 1, 1] = np.where(t[:k + 1] >= 3.0, ZONE.x - 0.001, s[:k + 1, 1])
-    assert "settled" in judge(s, ZONE, 0).failed
+    assert "settled" in judge(s, ZONE, 0, dt).failed
 
 
 def test_judge_does_not_read_rotation_into_a_constant_near_unit_quaternion():
     s = stream(GOOD)
     s[:, 4:8] = (1.0 - 5e-7, 0.0, 0.0, 0.0)
-    assert judge(s, ZONE, 0).verdict == "PASS"
+    assert judge(s, ZONE, 0, DT).verdict == "PASS"
 
 
 def test_judge_fails_a_block_spinning_in_place_at_the_end():
@@ -134,7 +134,7 @@ def test_judge_fails_a_block_spinning_in_place_at_the_end():
     tail = int(round(block_judge.SETTLE_S / DT))
     angle = np.linspace(0.0, 1.0, tail)  # 2 rad/s about z.
     s[-tail:, 4], s[-tail:, 7] = np.cos(angle / 2), np.sin(angle / 2)
-    v = judge(s, ZONE, 0)
+    v = judge(s, ZONE, 0, DT)
     assert v.verdict == "FAIL" and v.failed == ("settled",), v.failed
 
 
@@ -142,20 +142,20 @@ def test_judge_accepts_a_fast_physical_impact_but_not_a_jump():
     s = stream(GOOD)
     k = len(s) // 2
     s[k:, 3] -= 3.0 * DT  # One 3 m/s step, as a dropped block can make.
-    assert "no_pose_write" not in judge(s, ZONE, 0).failed
+    assert "no_pose_write" not in judge(s, ZONE, 0, DT).failed
     s = stream(GOOD)
     s[k:, 1] += 0.05  # 25 m/s in one sample.
-    assert "no_pose_write" in judge(s, ZONE, 0).failed
+    assert "no_pose_write" in judge(s, ZONE, 0, DT).failed
 
 
 def test_judge_fails_any_logged_write():
-    v = judge(stream(GOOD), ZONE, 1)
+    v = judge(stream(GOOD), ZONE, 1, DT)
     assert v.verdict == "FAIL" and v.failed == ("no_pose_write",)
 
 
 @pytest.mark.parametrize("case", ["uneven", "duplicate_time", "nan", "short", "coarse", "moving_at_start",
                                   "moved_at_the_end_of_the_lead_in", "turning_at_start", "not_unit_quaternion",
-                                  "malformed", "ragged"])
+                                  "malformed", "ragged", "every_other_sample", "masked"])
 def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
     s = stream(GOOD)
     if case == "uneven":
@@ -182,4 +182,27 @@ def test_judge_is_inconclusive_when_the_stream_cannot_be_judged(case):
         s[50] = s[50][:7]
     elif case == "malformed":
         s = s[:, :7]
-    assert judge(s, ZONE, 0).verdict == "INCONCLUSIVE"
+    elif case == "every_other_sample":
+        # Evenly spaced at 4 ms, but every other 2 ms physics step is missing.
+        s = s[::2]
+    elif case == "masked":
+        s = np.ma.masked_array(s)
+        s[10, 2] = np.ma.masked
+    assert judge(s, ZONE, 0, DT).verdict == "INCONCLUSIVE"
+
+
+def test_hold_time_is_measured_from_the_lifted_samples_timestamps():
+    s = stream([(2.0, 0, 0, REST_Z)])
+    s[1:, 0] -= 1e-9  # The first interval is 1 ns short; every later interval is exact.
+    s[400:651, 3] = REST_Z + block_judge.LIFT_M  # 250 intervals: exactly HOLD_S by the timestamps.
+    v = judge(s, ZONE, 0, DT)
+    assert v.verdict != "INCONCLUSIVE", v.failed
+    assert "held" not in v.failed, v.metrics
+
+
+def test_speed_is_measured_over_each_interval_not_the_first():
+    s = stream(GOOD)
+    s[1:, 0] += 1e-9  # A 1 ns longer first interval must not slow every later step.
+    s[900:, 2] += block_judge.MAX_SPEED * DT + 1e-9  # One step just faster than MAX_SPEED.
+    v = judge(s, ZONE, 0, DT)
+    assert "no_pose_write" in v.failed, v.metrics

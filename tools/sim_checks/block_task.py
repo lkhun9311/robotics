@@ -109,6 +109,7 @@ def build(start=Start()):
 class Run:
     stream: np.ndarray  # (t, x, y, z, qw, qx, qy, qz) per physics step, from t = 0.
     pose_writes: int  # Steps whose starting block pose differed from where the previous step left it.
+    dt: float  # The physics timestep, which is the interval between samples.
 
 
 def run(model, fault=Fault()):
@@ -163,13 +164,13 @@ def run(model, fault=Fault()):
             left = data.qpos[adr:adr + 7].copy()
             rows.append((data.time, *left))
         q = q1
-    return Run(np.array(rows), writes)
+    return Run(np.array(rows), writes, dt)
 
 
 def attempt(start=Start(), fault=Fault()):
     """Builds, runs and judges one attempt."""
     result = run(build(start), fault)
-    return judge(result.stream, ZONE, result.pose_writes)
+    return judge(result.stream, ZONE, result.pose_writes, result.dt)
 
 
 CONTROLS = {
