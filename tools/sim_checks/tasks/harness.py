@@ -90,6 +90,8 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     """
     import mujoco
 
+    bad_state = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
+                 mujoco.mjtWarning.mjWARN_BADQACC)
     data = mujoco.MjData(model)
     arm_q = np.array([model.jnt_qposadr[model.joint(j).id] for j in JOINTS])
     arm_v = np.array([model.jnt_dofadr[model.joint(j).id] for j in JOINTS])
@@ -150,7 +152,7 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
                 finite = np.all(np.isfinite(arm_cmd)) and np.isfinite(grip_cmd)
                 if arm_cmd.shape != (len(ARM_ACTUATORS),) or not finite:
                     raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 error = f"controller returned a malformed command: {exc}"
                 break
             data.ctrl[arm_act] = arm_cmd
@@ -183,10 +185,11 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
                 audit.param_mismatch += 1
             if any(not np.array_equal(getattr(model, k), v) for k, v in watched0.items()):
                 audit.model_changed += 1
-            resets = data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number
+            resets = [data.warning[w].number for w in bad_state]
             mujoco.mj_step(model, data)
-            # MuJoCo resets the data to a finite state when it meets a bad acceleration, so finiteness alone misses it.
-            if data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number != resets:
+            # MuJoCo resets the data to a finite state when it meets a bad position, velocity or acceleration,
+            # so finiteness alone misses it.
+            if [data.warning[w].number for w in bad_state] != resets:
                 error = "simulation became unstable (MuJoCo reset the state)"
                 break
             if cut:

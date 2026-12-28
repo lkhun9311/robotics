@@ -189,7 +189,7 @@ def test_a_gripper_parameter_change_is_caught():
     assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=weaker).audit.param_mismatch >= 1
 
 
-@pytest.mark.parametrize("command", ((np.zeros(5), gripper.OPEN), (np.array(HOME),), "go"))
+@pytest.mark.parametrize("command", ((np.zeros(5), gripper.OPEN), (np.array(HOME),), "go", (np.array(HOME), 10**400)))
 def test_a_malformed_command_is_scored_and_the_model_is_restored(command):
     model = _scene()
     gain = model.actuator_gainprm.copy()
@@ -201,3 +201,15 @@ def test_a_malformed_command_is_scored_and_the_model_is_restored(command):
     episode = harness.run(model, Bad(), objects=["cube"], seconds=0.3, schedule=harness.Schedule(torque_cut=(0.1, 0.3)))
     assert episode.error is not None and "command" in episode.error
     assert np.array_equal(model.actuator_gainprm, gain)
+
+
+def test_a_reset_from_a_bad_velocity_ends_the_episode():
+    model = _scene()
+    adr = model.jnt_dofadr[model.body("cube").jntadr[0]]
+
+    def fling(model, data, step):
+        if step == 50:
+            data.qvel[adr] = 1e12
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=fling)
+    assert episode.error is not None and "unstable" in episode.error
