@@ -105,6 +105,61 @@ waypoints and passes the check's conditions, that the plot draws MuJoCo's site h
 sample, that the ball rests, rides only between the two dwells and rests again, and that the GIF
 fits in 3 MB; the MP4 and GIF are encoder output and are not compared byte for byte.
 
+### Block task: a grasp judged from the block's pose (#71)
+
+The ball above is drawn; here a block is moved by contact.
+`tools/sim_checks/block_task.py` puts a free 0.05 m cube (0.1 kg) under the PICK tool position of
+the studio scene, adds a parallel jaw (two slide fingers, 15 N each) on the `attachment_site` frame,
+and drives the arm's own position actuators through the same E2 waypoints while the jaw closes at
+PICK and opens at PLACE. The jaw is driven by this Python harness only; it is not part of the
+runtime's motion-permit claim.
+
+`tools/sim_checks/block_judge.py` reads only the block's pose at every physics step, plus the
+harness's count of writes to that pose. PASS needs: lifted 0.05 m above its rest height, held
+there for 0.5 s at a stretch, finally within 0.06 m of the zone centre, settled (below 5 mm/s
+and 0.05 rad/s over the last 0.5 s, and its final height within 2 mm of its rest height), and no
+pose write (none logged, and no jump faster than 5 m/s or
+100 rad/s). Every sample interval must match the physics timestep, which the harness passes in, to one
+part per million. A
+stream with missing or uneven samples, non-finite or masked values, too few samples or a block that
+moves more than 1 mm in the first 0.2 s is INCONCLUSIVE, never PASS or FAIL.
+
+Negative controls, each a simulation check that must FAIL on the named condition: the jaw never
+closes; it closes 0.08 m beside the block; it opens 0.3 s into the carry; arm and jaw stop 1.0 s
+into the carry; it never opens at PLACE; one 0.05 m write mid-carry; and a slow write of 0.01 mm
+per step toward the zone, which only the write count catches. The nominal script from 18 starts
+(offsets of -0.01, 0 and 0.01 m on each axis, block yaw 0 or 20 degrees from square to the pads):
+
+<!-- block task table: python3 tools/evidence/block_sweep.py --write-readme -->
+| start (dx, dy m; yaw deg) | verdict | failed | lift m | final distance m |
+|---|---|---|---|---|
+| -0.01, -0.01; 0 | PASS | - | 0.195 | 0.0015 |
+| -0.01, +0.00; 0 | PASS | - | 0.196 | 0.0015 |
+| -0.01, +0.01; 0 | PASS | - | 0.196 | 0.0053 |
+| +0.00, -0.01; 0 | PASS | - | 0.196 | 0.0028 |
+| +0.00, +0.00; 0 | PASS | - | 0.196 | 0.0058 |
+| +0.00, +0.01; 0 | PASS | - | 0.195 | 0.0088 |
+| +0.01, -0.01; 0 | PASS | - | 0.196 | 0.0069 |
+| +0.01, +0.00; 0 | PASS | - | 0.195 | 0.0096 |
+| +0.01, +0.01; 0 | PASS | - | 0.194 | 0.0118 |
+| -0.01, -0.01; 20 | PASS | - | 0.195 | 0.0016 |
+| -0.01, +0.00; 20 | PASS | - | 0.196 | 0.0009 |
+| -0.01, +0.01; 20 | PASS | - | 0.196 | 0.0044 |
+| +0.00, -0.01; 20 | PASS | - | 0.196 | 0.0036 |
+| +0.00, +0.00; 20 | PASS | - | 0.196 | 0.0062 |
+| +0.00, +0.01; 20 | PASS | - | 0.195 | 0.0105 |
+| +0.01, -0.01; 20 | PASS | - | 0.195 | 0.0091 |
+| +0.01, +0.00; 20 | PASS | - | 0.194 | 0.0115 |
+| +0.01, +0.01; 20 | FAIL | lifted, held, in_zone | 0.009 | 0.8056 |
+
+PASS 17 of 18 judged starts, FAIL 1; INCONCLUSIVE 0 of 18 starts, counted apart.
+<!-- end of block task table -->
+
+The failing start sits 14 mm off the pad centre line at right angles to the jaw's travel
+((0.01 x 0.793) + (0.01 x 0.610)), more than the pads' 12 mm half-width. Rotated 20 degrees, the
+block meets the pads at its corners and is squeezed out sideways, about 25 mm, as the jaw closes.
+With 16 mm pads the same start passes and the sweep is 18 of 18 (a probe, not this table).
+
 ## What E1 proves today (logic time, no robot, no ROS)
 
 - A command is applied only while `now < valid_until` as it was sent, and never outlives its
