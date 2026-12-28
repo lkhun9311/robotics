@@ -113,43 +113,41 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
         (1.0, 0.5, 0, REST_Z)]
 
 
-def scripted_poses(per_segment=40):
-    """Arm commands along SCRIPT with the jaw at its commanded opening, without the dynamics."""
-    q = np.array(block_task.HOME)
-    for target, grip, _ in block_task.SCRIPT:
-        q1 = np.array(block_task.WAYPOINTS[target]) if target else q.copy()
-        for s in np.linspace(0, 1, per_segment):
-            yield q + (q1 - q) * s * s * (3 - 2 * s), grip
-        q = q1
-
-
-def test_no_prop_of_the_work_cell_meets_the_arm_or_the_jaw():
-    # The props have contact turned off, so the physics would not notice the arm passing through one.
-    # This turns contact on for every geom and walks the scripted motion.
+def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
+    # The props have contact turned off, so the physics would not notice the arm or the block passing through one.
+    # The nominal run is simulated as it is, and every 10th step is checked again with contact on for every geom.
     # It is turned on in the spec, because the compiler leaves geoms without contact out of the world's collision tree.
     import mujoco
 
+    states = []
+    block_task.run(block_task.build(), observe=lambda data: states.append(data.qpos.copy()))
     spec = block_task.build_spec()
     for geom in spec.geoms:
         geom.contype, geom.conaffinity = 1, 1
     model = spec.compile()
     root = model.body("wrist_3_link").rootid[0]
-    robot = {g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == root}
+    moving = {g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] in (root, model.body("block").id)}
     props = {g for g in range(model.ngeom) if model.geom_bodyid[g] == 0} - {model.geom("floor").id, model.geom("zone").id}
-    assert len(props) > 100, len(props)
+    assert len(props) > 100 and model.geom("block").id in moving
+    # The drawn table top is flush with the contact floor, so the block's soft contact with that floor shows here too.
+    resting = {model.geom("block").id, model.geom("studio_table_top").id}
     data = mujoco.MjData(model)
-    hits = set()
-    for q, grip in scripted_poses():
-        for joint, value in zip(block_task.JOINTS, q):
-            data.qpos[model.joint(joint).qposadr[0]] = value
-        for name in ("finger_left", "finger_right"):
-            data.qpos[model.joint(name).qposadr[0]] = grip
+    hits = {}
+    for qpos in states[::10]:
+        data.qpos[:] = qpos
         mujoco.mj_forward(model, data)
         for c in data.contact[:data.ncon]:
             pair = {c.geom1, c.geom2}
-            if c.dist < -1e-4 and pair & robot and pair & props:
-                hits.add(tuple(sorted(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or str(g) for g in pair)))
-    assert not hits, sorted(hits)
+            if pair == resting:
+                continue
+            if c.dist < -DEPTH and pair & moving and pair & props:
+                key = tuple(sorted(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or str(g) for g in pair))
+                hits[key] = min(hits.get(key, 0.0), c.dist)
+    assert not hits, sorted(hits.items())
+
+
+# Deeper than this counts as passing through a prop.
+DEPTH = 1e-4
 
 
 def test_judge_passes_a_clean_stream_and_a_quaternion_sign_flip():
