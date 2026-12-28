@@ -395,3 +395,39 @@ def test_another_manager_reusing_a_closed_session_fails():
 def test_another_manager_with_fresh_identifiers_passes():
     v = judge(_after_manager_restart(session=2, generation=2))
     assert v.result == PASS, v.reasons
+
+
+def _detected_fault(latch_t, applied_t=13 * MS, event="FAULT", frm="ENABLED"):
+    # Production detects the fault itself, so no fault_injected event precedes the transition.
+    body = sorted([sent(applied_t - 1, valid_until=40 * MS), applied(applied_t, valid_until=40 * MS),
+                   transition(12 * MS, frm, "STOPPING", event),
+                   transition(latch_t, "STOPPING", "FAULT_LATCHED", "STOP_UNCONFIRMED")],
+                  key=lambda e: e["t_ns"])
+    return [begin(), permit(1 * MS), *body, end(600 * MS)]
+
+
+def test_a_detected_fault_must_latch_by_the_deadline():
+    v = judge(_detected_fault(latch_t=512 * MS))
+    assert v.result == FAIL and reasons(v, "latched after")
+
+
+def test_an_apply_after_a_detected_fault_fails():
+    v = judge(_detected_fault(latch_t=14 * MS))
+    assert v.result == FAIL and reasons(v, "applied while latched")
+
+
+def test_a_failed_arming_opens_the_fault_obligation():
+    v = judge(_detected_fault(latch_t=512 * MS, applied_t=10 * MS, event="ARMING_FAILED", frm="ARMING"))
+    assert v.result == FAIL and reasons(v, "latched after")
+
+
+def test_a_detected_fault_latched_in_time_passes():
+    v = judge(_detected_fault(latch_t=14 * MS, applied_t=11 * MS))
+    assert v.result == PASS, v.reasons
+
+
+def test_a_normal_stop_opens_no_fault_obligation():
+    events = [begin(), permit(1 * MS), sent(10 * MS), applied(10 * MS),
+              transition(12 * MS, "ENABLED", "STOPPING", "DISABLE_REQUEST"),
+              transition(30 * MS, "STOPPING", "READY", "STOP_CONFIRMED"), end()]
+    assert judge(events).result == PASS
