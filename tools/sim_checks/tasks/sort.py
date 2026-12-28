@@ -187,8 +187,9 @@ class Expert:
             try:
                 self._plan_next(snapshot)
             except ik.Unreachable as exc:
+                # Raised on to the harness, which records it as the episode's error.
                 self.failed = str(exc)
-                return None
+                raise
         step = self.plan.pop(0)
         if step == "check":
             self._check(snapshot)
