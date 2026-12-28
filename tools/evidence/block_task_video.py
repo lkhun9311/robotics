@@ -40,7 +40,7 @@ INSET = (360, 270)
 LOOKAT, DISTANCE, ELEVATION = (-0.05, 0.22, 0.18), 1.65, -22.0
 AZIMUTH = (-95.0, -55.0)
 VERDICT_S = 1.5  # The verdict is drawn over the last this many seconds.
-BANNER = (WIDTH - 360, 20, WIDTH - 20, 82)  # Top right, clear of the title box and the inset.
+BANNER = (WIDTH - 400, 20, WIDTH - 20, 82)  # Top right, clear of the title box and the inset.
 FONT_DIR = pathlib.Path("/usr/share/fonts/truetype/dejavu")
 
 
@@ -129,22 +129,25 @@ def check_destinations(mp4, gif):
 
 
 def publish(part_mp4, part_gif, mp4, gif, spare):
-    """Moves both encoded files into place; if the GIF cannot be moved, puts the old MP4 back so the pair stays
-    from one run."""
-    old_mp4 = spare / "old.mp4"
-    # The old entry itself is moved aside, so a symlink, even a dangling one, comes back as the same symlink.
-    had_mp4 = os.path.lexists(mp4)
-    if had_mp4:
-        os.replace(mp4, old_mp4)
+    """Moves both encoded files into place, or on any error or interrupt puts both old entries back as they were.
+
+    The old entries are moved aside (a symlink stays a symlink) inside the guarded block, and the rollback decides from
+    what is on disk rather than from how far the moves got, so an interrupt between any two steps is undone.
+    """
+    pairs = ((mp4, spare / "old.mp4"), (gif, spare / "old.gif"))
+    had = {path: os.path.lexists(path) for path, _ in pairs}
     try:
+        for path, old in pairs:
+            if had[path]:
+                os.replace(path, old)
         os.replace(part_mp4, mp4)
         os.replace(part_gif, gif)
     except BaseException:
-        # An interrupt as well as an error puts the old MP4 back before the private directory is removed.
-        if had_mp4:
-            os.replace(old_mp4, mp4)
-        else:
-            mp4.unlink(missing_ok=True)
+        for path, old in pairs:
+            if os.path.lexists(old):
+                os.replace(old, path)
+            elif not had[path]:
+                path.unlink(missing_ok=True)
         raise
 
 

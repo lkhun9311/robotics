@@ -2,6 +2,7 @@
 """The committed E3b evidence is what the committed scripts make from the committed inputs."""
 import json
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -237,23 +238,34 @@ def _banner_is_green(rgb, scale):
     return g > r + 40 and g > b + 20
 
 
-def _banner_reads(rgb):
-    """Names the verdict whose drawn banner the frame's banner region is closest to."""
+def _banner_reads(rgb, scale=1.0):
+    """Names the verdict whose drawn word, scaled like the frame, best overlaps the white text in the frame's banner.
+
+    Only the word after "judge: " is compared, and only as a mask of near-white pixels, so the fill colour plays no
+    part.
+    """
     import numpy as np
     import block_task_video
     from PIL import Image, ImageDraw
 
-    x0, y0, x1, y1 = block_task_video.BANNER
-    seen = np.asarray(rgb, dtype=float)[y0:y1, x0:x1]
     title = block_task_video.font("DejaVuSans-Bold.ttf", 26)
-    error = {}
+    x0, y0, x1, y1 = block_task_video.BANNER
+    word_x = x0 + 25 + ImageDraw.Draw(Image.new("RGB", (1, 1))).textlength("judge: ", font=title)
+    box = [int(round(v * scale)) for v in (word_x, y0, x1, y1)]
+    size = (int(round(block_task_video.WIDTH * scale)), int(round(block_task_video.HEIGHT * scale)))
+
+    def mask(img):
+        region = np.asarray(img, dtype=float)[box[1]:box[3], box[0]:box[2]]
+        return region.min(axis=2) > 170
+
+    seen = mask(rgb)
+    overlap = {}
     for verdict in ("PASS", "FAIL", "INCONCLUSIVE"):
         img = Image.new("RGB", (block_task_video.WIDTH, block_task_video.HEIGHT))
         block_task_video.draw_banner(ImageDraw.Draw(img, "RGBA"), verdict, title)
-        drawn = np.asarray(img, dtype=float)[y0:y1, x0:x1]
-        # Text pixels are compared on brightness alone, so a FAIL drawn on a green fill still reads as FAIL.
-        error[verdict] = np.abs(seen.min(axis=2) - drawn.min(axis=2)).mean()
-    return min(error, key=error.get)
+        drawn = mask(img.resize(size, Image.LANCZOS))
+        overlap[verdict] = (seen & drawn).sum() / max((seen | drawn).sum(), 1)
+    return max(overlap, key=overlap.get)
 
 
 def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
@@ -274,6 +286,7 @@ def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
     with Image.open(block_task_video.GIF) as gif:
         gif.seek(gif.n_frames - 1)
         assert _banner_is_green(gif.convert("RGB"), scale)
+        assert _banner_reads(gif.convert("RGB"), scale) == "PASS"
         gif.seek(int(12.0 * block_task_video.GIF_FPS))
         assert not _banner_is_green(gif.convert("RGB"), scale)
 
@@ -315,7 +328,7 @@ def test_a_failed_gif_move_puts_the_old_mp4_back(tmp_path, monkeypatch):
     real = block_task_video.os.replace
 
     def replace(src, dst):
-        if str(dst) == str(gif):
+        if pathlib.Path(src).name == "out.gif":
             raise PermissionError("gif")
         real(src, dst)
 
@@ -335,7 +348,7 @@ def test_a_failed_gif_move_keeps_an_mp4_symlink_a_symlink(tmp_path, monkeypatch)
     real = block_task_video.os.replace
 
     def replace(src, dst):
-        if str(dst) == str(gif):
+        if pathlib.Path(src).name == "out.gif":
             raise PermissionError("gif")
         real(src, dst)
 
@@ -374,6 +387,9 @@ def test_the_banner_reader_reads_the_text_not_the_colour():
     x0, y0 = block_task_video.BANNER[:2]
     draw.text((x0 + 25, y0 + 16), "judge: FAIL", font=title, fill=(255, 255, 255))
     assert _banner_is_green(img, 1.0) and _banner_reads(img) == "FAIL"
+    scale = block_task_video.GIF_WIDTH / block_task_video.WIDTH
+    small = img.resize((block_task_video.GIF_WIDTH, round(block_task_video.HEIGHT * scale)), Image.LANCZOS)
+    assert _banner_is_green(small, scale) and _banner_reads(small, scale) == "FAIL"
 
 
 def test_an_interrupt_during_the_gif_move_puts_the_old_mp4_back(tmp_path, monkeypatch):
@@ -392,6 +408,41 @@ def test_an_interrupt_during_the_gif_move_puts_the_old_mp4_back(tmp_path, monkey
     with pytest.raises(KeyboardInterrupt):
         block_task_video.encode(_tiny_frames(), mp4, gif)
     assert mp4.read_bytes() == b"old mp4"
+
+
+def test_every_verdict_fits_inside_the_banner_and_the_frame():
+    import block_task_video
+    from PIL import Image, ImageDraw
+
+    title = block_task_video.font("DejaVuSans-Bold.ttf", 26)
+    draw = ImageDraw.Draw(Image.new("RGB", (block_task_video.WIDTH, block_task_video.HEIGHT)))
+    x0, y0, x1, y1 = block_task_video.BANNER
+    for verdict in ("PASS", "FAIL", "INCONCLUSIVE"):
+        left, top, right, bottom = draw.textbbox((x0 + 25, y0 + 16), f"judge: {verdict}", font=title)
+        assert x0 < left and right < x1 <= block_task_video.WIDTH and y0 < top and bottom < y1, verdict
+
+
+@pytest.mark.parametrize("stop_after", ["old.mp4", "old.gif", "demo.mp4", "demo.gif"])
+def test_an_interrupt_after_any_move_puts_both_old_files_back(tmp_path, monkeypatch, stop_after):
+    import block_task_video
+
+    mp4, gif = tmp_path / "demo.mp4", tmp_path / "demo.gif"
+    mp4.write_bytes(b"old mp4")
+    gif.write_bytes(b"old gif")
+    real = block_task_video.os.replace
+    armed = [True]
+
+    def replace(src, dst):
+        real(src, dst)
+        if armed[0] and pathlib.Path(dst).name == stop_after:
+            armed[0] = False
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        block_task_video.encode(_tiny_frames(), mp4, gif)
+    assert mp4.read_bytes() == b"old mp4" and gif.read_bytes() == b"old gif"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["demo.gif", "demo.mp4"]
 
 
 def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():
