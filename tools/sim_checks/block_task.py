@@ -121,8 +121,11 @@ class Run:
     dt: float  # The physics timestep, which is the interval between samples.
 
 
-def run(model, fault=Fault()):
-    """Runs SCRIPT (changed by fault) and records the block pose after every physics step."""
+def run(model, fault=Fault(), observe=None):
+    """Runs SCRIPT (changed by fault) and records the block pose after every physics step.
+
+    observe, if given, is called with the MjData after every physics step, for checks and renders of the same run.
+    """
     import mujoco
 
     data = mujoco.MjData(model)
@@ -170,6 +173,8 @@ def run(model, fault=Fault()):
             if not np.array_equal(data.qpos[adr:adr + 7], left):
                 writes += 1
             mujoco.mj_step(model, data)
+            if observe is not None:
+                observe(data)
             left = data.qpos[adr:adr + 7].copy()
             rows.append((data.time, *left))
         q = q1
