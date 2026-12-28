@@ -46,19 +46,37 @@ def test_the_near_plane_and_the_shadow_range_follow_the_work_cell():
     assert texel <= 0.002, f"shadow texel {texel * 1000:.1f} mm"
 
 
-def test_the_lower_floor_shows_no_shadow_acne_in_the_hero_view():
-    import mujoco
+ACNE = """
+import mujoco
+import numpy as np
+from cameras import studio_spec
+from expected import JOINTS, PICK
+model = studio_spec().compile()
+data = mujoco.MjData(model)
+for joint, value in zip(JOINTS, PICK):
+    data.qpos[model.joint(joint).qposadr[0]] = value
+mujoco.mj_forward(model, data)
+key = model.light("studio_key").id
+with mujoco.Renderer(model, 1080, 1920) as r:
+    r.update_scene(data, camera="hero")
+    lit = r.render().astype(float)
+    model.light_castshadow[key] = 0
+    r.update_scene(data, camera="hero")
+    flat = r.render().astype(float)
+# The lower floor behind the table, where a short shadow range showed acne as a dotted pattern.
+# The crop also holds the table's far edge, which alone gives about 0.5.
+floor = lit[250:480, 0:900]
+print(float(np.abs(np.diff(floor, axis=1)).mean()), float(np.abs(lit - flat).mean()))
+"""
 
-    model = studio_spec().compile()
-    data = posed(model, PICK)
-    with mujoco.Renderer(model, 1080, 1920) as r:
-        r.update_scene(data, camera="hero")
-        frame = r.render()
-    # The lower floor behind the table, where a short shadow range showed acne as a dotted pattern.
-    # The crop also holds the table's far edge, which alone gives about 0.5.
-    floor = frame[250:480, 0:900].astype(float)
-    grain = float(np.abs(np.diff(floor, axis=1)).mean())
+
+def test_the_lower_floor_shows_no_shadow_acne_in_the_hero_view():
+    import egl
+
+    grain, shadow = map(float, egl.run(ACNE).split())
     assert grain < 0.7, f"mean neighbour difference {grain:.2f} on the lower floor"
+    # Without this, a key light that casts no shadow at all would pass the grain bound.
+    assert shadow > 1.0, f"the key light's shadows change the frame by only {shadow:.2f} per pixel"
 
 
 def test_the_wrist_camera_rides_the_wrist():
