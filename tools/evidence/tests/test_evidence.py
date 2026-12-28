@@ -386,11 +386,18 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import numpy as np
 import pick_place_replay as r
+import mujoco
 rec, kin = r.load(), r.Kinematics()
-first = {name: next(r.frames(rec, kin, name))[2] for name in ("hero", "top")}
-diff = float(np.abs(first["hero"].astype(float) - first["top"].astype(float)).mean())
-print("hero against top, mean abs diff", round(diff, 2))
-assert diff > 5.0, diff
+# The free view the replay used before #60; hero was written to match it.
+free = mujoco.MjvCamera()
+free.type = mujoco.mjtCamera.mjCAMERA_FREE
+free.lookat[:] = (-0.05, 0.22, 0.2)
+free.distance, free.azimuth, free.elevation = 1.75, -70.0, -24.0
+first = {name: next(r.frames(rec, kin, cam))[2].astype(float) for name, cam in
+         (("hero", "hero"), ("top", "top"), ("free", free))}
+hero, top = (float(np.abs(first[n] - first["free"]).mean()) for n in ("hero", "top"))
+print("against the former free view, mean abs diff: hero", round(hero, 3), "top", round(top, 2))
+assert hero < 1.0 and top > 5.0, (hero, top)
 """
 
 

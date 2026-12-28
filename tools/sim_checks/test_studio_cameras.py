@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from cameras import CAMERAS, WRIST, studio_spec
+from cameras import CAMERAS, TOOL_POINT, WRIST, studio_spec
 from expected import HOME, JOINTS, PICK
 
 
@@ -43,6 +43,19 @@ def test_the_wrist_camera_rides_the_wrist():
     for data in (home, pick):
         offset = np.linalg.norm(data.cam_xpos[cam] - data.xpos[body])
         assert abs(offset - np.linalg.norm(WRIST["pos"])) < 1e-9
+
+
+def test_the_wrist_camera_keeps_the_tool_point_in_view():
+    model = studio_spec().compile()
+    cam, body = model.camera("wrist").id, model.body("wrist_3_link").id
+    half = np.radians(WRIST["fovy"]) / 2
+    for q in (HOME, PICK):
+        data = posed(model, q)
+        point = data.xpos[body] + data.xmat[body].reshape(3, 3) @ np.array(TOOL_POINT)
+        axis = -data.cam_xmat[cam].reshape(3, 3)[:, 2]  # A camera looks along its -z.
+        ray = point - data.cam_xpos[cam]
+        angle = np.arccos(np.dot(axis, ray) / np.linalg.norm(ray))
+        assert angle < half / 4, np.degrees(angle)
 
 
 RENDER = """

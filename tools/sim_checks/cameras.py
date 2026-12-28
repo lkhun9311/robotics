@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Named cameras of the studio scene (#60).
 
-scene_studio.xml declares hero, side, top and closeup.
+scene_studio.xml declares overview, hero, side, top and closeup.
 The wrist camera is added here, because its parent wrist_3_link is defined in the pinned ur5e.xml.
 """
 from kinematics import scene_path
 
-CAMERAS = ("hero", "side", "top", "wrist", "closeup")
-# Behind and above the tool flange (attachment_site sits at y=0.1 in wrist_3_link), tilted 25 degrees down
-# from the tool axis, so it sees the work surface ahead of the tool rather than its own shadow below it.
-# The flange itself is out of frame.
-WRIST = {"pos": [0.0, 0.04, 0.1], "xyaxes": [1.0, 0.0, 0.0, 0.0, 0.423, 0.906], "fovy": 75.0}
+CAMERAS = ("overview", "hero", "side", "top", "wrist", "closeup")
+# Where a grasped object sits: on the tool axis (+y of wrist_3_link), 0.045 m beyond attachment_site at y=0.1.
+TOOL_POINT = (0.0, 0.145, 0.0)
+# Behind and above the flange, aimed at TOOL_POINT, so the object in the jaw stays in view through the carry.
+WRIST = {"pos": [0.0, 0.04, 0.1], "xyaxes": [1.0, 0.0, 0.0, 0.0, 0.690, 0.724], "fovy": 75.0}
 
 
 def studio_spec():
