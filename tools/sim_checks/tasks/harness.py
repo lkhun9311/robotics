@@ -53,13 +53,15 @@ class Schedule:
 @dataclass
 class Audit:
     state_writes: int = 0  # Steps whose starting qpos or qvel differed from where the previous step left them.
-    xfrc_mismatch: int = 0  # Steps whose applied forces differed from the schedule.
+    force_mismatch: int = 0  # Steps whose applied body wrenches or generalized forces differed from the schedule.
+    ctrl_mismatch: int = 0  # Steps whose actuator controls differed from what the controller commanded.
     param_mismatch: int = 0  # Steps whose arm actuator gain or bias differed from the schedule.
     model_changed: int = 0  # Steps where a watched model array differed from its value at the start.
     cut_force_max: float = 0.0  # The largest arm actuator force seen during the torque cut, N or N m.
 
     def clean(self):
-        return not (self.state_writes or self.xfrc_mismatch or self.param_mismatch or self.model_changed)
+        return not (self.state_writes or self.force_mismatch or self.ctrl_mismatch or self.param_mismatch
+                    or self.model_changed)
 
 
 @dataclass
@@ -126,8 +128,11 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
 
     sample()
     left_q, left_v = data.qpos.copy(), data.qvel.copy()
-    controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
-    steps = int(round(seconds / model.opt.timestep))
+    try:
+        controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
+    except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
+        error = f"controller reset raised {type(exc).__name__}: {exc}"
+    steps = 0 if error else int(round(seconds / model.opt.timestep))
     for step in range(steps):
         try:
             command = controller.act(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
@@ -152,15 +157,23 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
         expected_xfrc = np.zeros_like(data.xfrc_applied)
         for name, body in obj_body.items():
             expected_xfrc[body] = schedule.force_on(data.time, name)
-        if not np.array_equal(data.xfrc_applied, expected_xfrc):
-            audit.xfrc_mismatch += 1
+        # The schedule only ever applies body wrenches, so generalized forces must stay zero.
+        if not np.array_equal(data.xfrc_applied, expected_xfrc) or data.qfrc_applied.any():
+            audit.force_mismatch += 1
+        if not (np.array_equal(data.ctrl[arm_act], arm_cmd) and data.ctrl[grip_act] == grip_cmd):
+            audit.ctrl_mismatch += 1
         want_gain, want_bias = (0.0 * gain0, 0.0 * bias0) if cut else (gain0, bias0)
         if not (np.array_equal(model.actuator_gainprm[arm_act], want_gain)
                 and np.array_equal(model.actuator_biasprm[arm_act], want_bias)):
             audit.param_mismatch += 1
         if any(not np.array_equal(getattr(model, k), v) for k, v in watched0.items()):
             audit.model_changed += 1
+        resets = data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number
         mujoco.mj_step(model, data)
+        # MuJoCo resets the data to a finite state when it meets a bad acceleration, so finiteness alone misses it.
+        if data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number != resets:
+            error = "simulation became unstable (MuJoCo reset the state)"
+            break
         if cut:
             audit.cut_force_max = max(audit.cut_force_max, float(np.abs(data.actuator_force[arm_act]).max()))
         if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):

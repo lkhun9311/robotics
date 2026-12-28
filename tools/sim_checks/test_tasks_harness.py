@@ -88,7 +88,7 @@ def test_unscheduled_force_and_parameter_change_are_caught():
         if step == 51:
             model.body_mass[body] /= 2
 
-    assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=push).audit.xfrc_mismatch >= 1
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=push).audit.force_mismatch >= 1
     assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=retune).audit.param_mismatch >= 1
     assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=heavier).audit.model_changed >= 1
 
@@ -135,3 +135,42 @@ def test_straight_descent_stays_on_its_line():
     assert len(path) == round(1.0 / model.opt.timestep)
     with pytest.raises(ik.Unreachable):
         motion.segment(model, above, (np.array([1.4, 0.0, 0.1]), ik.top_down(0.0)), 1.0, straight=True)
+
+
+def test_a_controller_that_fails_in_reset_is_scored_not_raised():
+    class BadReset(Hold):
+        def reset(self, snapshot):
+            raise ValueError("no plan")
+
+    episode = harness.run(_scene(), BadReset(), objects=["cube"], seconds=0.2)
+    assert episode.error is not None and "no plan" in episode.error
+
+
+def test_generalized_forces_and_overwritten_commands_are_caught():
+    model = _scene()
+    dof = model.jnt_dofadr[model.joint("elbow_joint").id]
+    arm = model.actuator("elbow").id
+
+    def torque(model, data, step):
+        if step == 50:
+            data.qfrc_applied[dof] = 1.0
+
+    def override(model, data, step):
+        if step == 50:
+            data.ctrl[arm] += 0.1
+
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=torque).audit.force_mismatch >= 1
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=override).audit.ctrl_mismatch >= 1
+
+
+def test_mujocos_automatic_reset_ends_the_episode():
+    model = _scene()
+    adr = model.jnt_dofadr[model.body("cube").jntadr[0]]
+
+    def blow_up(model, data, step):
+        if step == 50:
+            data.qfrc_applied[adr + 2] = 1e30
+
+    episode = harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=blow_up)
+    assert episode.error is not None and "unstable" in episode.error
+    assert len(episode.stream["cube"]) <= 52
