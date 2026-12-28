@@ -265,7 +265,9 @@ def _banner_reads(rgb, scale=1.0):
         block_task_video.draw_banner(ImageDraw.Draw(img, "RGBA"), verdict, title)
         drawn = mask(img.resize(size, Image.LANCZOS))
         overlap[verdict] = (seen & drawn).sum() / max((seen | drawn).sum(), 1)
-    return max(overlap, key=overlap.get)
+    best = max(overlap, key=overlap.get)
+    # A banner with no word, or a word unlike every verdict, reads as nothing.
+    return best if overlap[best] > 0.5 else None
 
 
 def test_both_block_task_videos_end_on_the_judges_verdict_and_open_without_it():
@@ -443,6 +445,60 @@ def test_an_interrupt_after_any_move_puts_both_old_files_back(tmp_path, monkeypa
         block_task_video.encode(_tiny_frames(), mp4, gif)
     assert mp4.read_bytes() == b"old mp4" and gif.read_bytes() == b"old gif"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["demo.gif", "demo.mp4"]
+
+
+def test_a_blank_green_banner_reads_as_no_verdict():
+    import block_task_video
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (block_task_video.WIDTH, block_task_video.HEIGHT))
+    ImageDraw.Draw(img).rectangle(block_task_video.BANNER, fill=(30, 160, 75))
+    assert _banner_is_green(img, 1.0) and _banner_reads(img) is None
+
+
+def test_a_failed_rollback_keeps_the_old_videos(tmp_path, monkeypatch):
+    import block_task_video
+
+    mp4, gif = tmp_path / "demo.mp4", tmp_path / "demo.gif"
+    mp4.write_bytes(b"old mp4")
+    gif.write_bytes(b"old gif")
+    real = block_task_video.os.replace
+
+    def replace(src, dst):
+        if pathlib.Path(src).name in ("out.gif", "old.mp4") and pathlib.Path(dst).name.startswith("demo"):
+            raise PermissionError(src)
+        real(src, dst)
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        block_task_video.encode(_tiny_frames(), mp4, gif)
+    assert gif.read_bytes() == b"old gif"
+    kept = list(tmp_path.glob(".partial-*/old.mp4"))
+    assert len(kept) == 1 and kept[0].read_bytes() == b"old mp4"
+
+
+def test_each_old_video_is_backed_up_beside_itself(tmp_path, monkeypatch):
+    import block_task_video
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    mp4, gif = tmp_path / "a" / "demo.mp4", tmp_path / "b" / "demo.gif"
+    mp4.write_bytes(b"old mp4")
+    gif.write_bytes(b"old gif")
+    real = block_task_video.os.replace
+    moves = []
+
+    def replace(src, dst):
+        src, dst = pathlib.Path(src), pathlib.Path(dst)
+        if dst.name.startswith("old."):
+            moves.append((src.parent, dst.parent.parent))
+        real(src, dst)
+
+    monkeypatch.setattr(block_task_video.os, "replace", replace)
+    block_task_video.encode(_tiny_frames(), mp4, gif)
+    # a and b stand in for two filesystems: each old file must be moved aside within its own directory.
+    assert (tmp_path / "a", tmp_path / "a") in moves and (tmp_path / "b", tmp_path / "b") in moves
+    assert mp4.read_bytes() != b"old mp4" and gif.read_bytes() != b"old gif"
 
 
 def test_the_video_overlay_names_the_phase_the_jaw_command_belongs_to():

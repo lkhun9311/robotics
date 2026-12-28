@@ -128,13 +128,17 @@ def check_destinations(mp4, gif):
         raise SystemExit(f"the MP4 and the GIF would both be {mp4}")
 
 
-def publish(part_mp4, part_gif, mp4, gif, spare):
+def publish(part_mp4, part_gif, mp4, gif, spare_mp4, spare_gif):
     """Moves both encoded files into place, or on any error or interrupt puts both old entries back as they were.
 
-    The old entries are moved aside (a symlink stays a symlink) inside the guarded block, and the rollback decides from
-    what is on disk rather than from how far the moves got, so an interrupt between any two steps is undone.
+    Each old entry is moved aside (a symlink stays a symlink) into the private directory beside it, so the move never
+    crosses filesystems.
+    The moves happen inside the guarded block, and the rollback decides from what is on disk rather than from how far
+    the moves got, so an interrupt between any two steps is undone.
+    Returns False if some old entry could not be put back; it is then still in its private directory, which the caller
+    must keep.
     """
-    pairs = ((mp4, spare / "old.mp4"), (gif, spare / "old.gif"))
+    pairs = ((mp4, spare_mp4 / "old.mp4"), (gif, spare_gif / "old.gif"))
     had = {path: os.path.lexists(path) for path, _ in pairs}
     try:
         for path, old in pairs:
@@ -142,12 +146,20 @@ def publish(part_mp4, part_gif, mp4, gif, spare):
                 os.replace(path, old)
         os.replace(part_mp4, mp4)
         os.replace(part_gif, gif)
+        return True
     except BaseException:
+        restored = True
         for path, old in pairs:
-            if os.path.lexists(old):
-                os.replace(old, path)
-            elif not had[path]:
-                path.unlink(missing_ok=True)
+            try:
+                if os.path.lexists(old):
+                    os.replace(old, path)
+                elif not had[path]:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                restored = False
+        if not restored:
+            print(f"could not restore every old video; the old files are kept in {spare_mp4} and {spare_gif}",
+                  file=sys.stderr)
         raise
 
 
@@ -185,12 +197,13 @@ def encode(frames, mp4, gif):
                                   "-map_metadata", "-1", "-f", "gif", str(part_gif)])
         if gif_run.returncode != 0:
             raise SystemExit(f"ffmpeg (gif) exited {gif_run.returncode}")
-        publish(part_mp4, part_gif, mp4, gif, work_mp4)
+        publish(part_mp4, part_gif, mp4, gif, work_mp4, work_gif)
         return count
     finally:
-        shutil.rmtree(work_mp4, ignore_errors=True)
-        if work_gif is not None:
-            shutil.rmtree(work_gif, ignore_errors=True)
+        # A directory still holding an old video is one the rollback could not empty; it is kept.
+        for work in (work_mp4, work_gif):
+            if work is not None and not any(work.glob("old.*")):
+                shutil.rmtree(work, ignore_errors=True)
 
 
 def main(argv=None):
