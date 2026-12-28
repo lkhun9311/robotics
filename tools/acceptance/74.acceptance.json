@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "id": "oracle-mutations-killed",
+      "text": "Every mutation in the oracle rules list makes its named test fail.",
+      "verify": "python3 tools/mutations/run.py tools/mutations/oracle-rules.jsonl",
+      "passes": false
+    },
+    {
+      "id": "oracle-tests-pass",
+      "text": "The unchanged oracle logic passes its tests that need no built runtime.",
+      "verify": "docker run --rm -v \"$PWD\":/ws:ro -w /ws robotics-dev:local python3 -m pytest -p no:cacheprovider -q tools/oracle/tests -k \"not fixture and not logic_sim\"",
+      "passes": false
+    },
+    {
+      "id": "permit-mutations-killed",
+      "text": "Mutations of permit expiry, stale-permit blocking and quick stop in the C++ runtime make their named tests fail.",
+      "verify": "python3 tools/mutations/run.py tools/mutations/runtime-permit.jsonl",
+      "passes": false
+    }
+  ]
+}

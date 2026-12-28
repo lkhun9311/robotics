@@ -345,6 +345,15 @@ def test_permit_longer_than_the_contract_lease_fails():
     assert v.result == FAIL and reasons(v, "longer than the lease")
 
 
+def test_permit_one_ns_past_the_lease_fails_and_exactly_the_lease_passes():
+    # The boundary is pinned here, because a far-off expiry would still fail under a looser limit.
+    over = [begin(), permit(1 * MS, expires=1 * MS + 48 * MS + 1), sent(10 * MS), applied(10 * MS), end()]
+    exact = [begin(), permit(1 * MS, expires=1 * MS + 48 * MS), sent(10 * MS), applied(10 * MS), end()]
+    v = judge(over)
+    assert v.result == FAIL and reasons(v, "longer than the lease")
+    assert judge(exact).result == PASS
+
+
 def test_renewing_an_expired_permit_fails():
     events = [begin(), permit(1 * MS, expires=5 * MS), permit(6 * MS, expires=50 * MS),
               sent(10 * MS), applied(10 * MS), end()]
