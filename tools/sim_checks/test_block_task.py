@@ -130,7 +130,11 @@ def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
     props = {g for g in range(model.ngeom) if model.geom_bodyid[g] == 0} - {model.geom("floor").id, model.geom("zone").id}
     assert len(props) > 100 and model.geom("block").id in moving
     # The drawn table top is flush with the contact floor, so the block's soft contact with that floor shows here too.
-    resting = {model.geom("block").id, model.geom("studio_table_top").id}
+    # That pair is left out only while the top's upper face is exactly at the floor's height.
+    top = model.geom("studio_table_top").id
+    assert model.geom_type[top] == mujoco.mjtGeom.mjGEOM_BOX and not model.geom_quat[top][1:].any()
+    assert abs(model.geom_pos[top][2] + model.geom_size[top][2] - model.geom_pos[model.geom("floor").id][2]) < 1e-9
+    resting = {model.geom("block").id, top}
     data = mujoco.MjData(model)
     hits = {}
     for qpos in states[::10]:
