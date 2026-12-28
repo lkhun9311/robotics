@@ -55,3 +55,23 @@ def test_a_missing_directory_fails_loudly(tmp_path):
     r = run(tmp_path / "absent")
     assert r.returncode == 2
     assert "absent" in r.stderr
+
+
+def test_items_that_are_not_a_list_fail_loudly(tmp_path):
+    (tmp_path / "74.acceptance.json").write_text(json.dumps({"items": {}}))
+    r = run(tmp_path)
+    assert r.returncode == 2 and "74.acceptance.json" in r.stderr, (r.returncode, r.stdout, r.stderr)
+
+
+def test_a_passing_item_without_an_id_fails_loudly(tmp_path):
+    bad = item("b", True)
+    del bad["id"]
+    write(tmp_path, "74.acceptance.json", [item("a", False), bad])
+    r = run(tmp_path)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+
+
+def test_passes_that_is_not_a_boolean_fails_loudly(tmp_path):
+    write(tmp_path, "74.acceptance.json", [item("a", "false")])
+    r = run(tmp_path)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)

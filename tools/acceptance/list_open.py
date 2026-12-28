@@ -29,8 +29,15 @@ def main() -> int:
     for path in (directory / n for n in names):
         try:
             items = json.loads(path.read_text())["items"]
-            open_items = [(i["id"], i["text"]) for i in items if i["passes"] is not True]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # Every item is checked, passing or not, so a malformed list never reads as one with nothing open.
+            if not isinstance(items, list):
+                raise TypeError(f"items is a {type(items).__name__}, not a list")
+            for i in items:
+                if not (isinstance(i.get("id"), str) and isinstance(i.get("text"), str)
+                        and isinstance(i.get("passes"), bool)):
+                    raise TypeError(f"item {i!r} needs a string id and text and a boolean passes")
+            open_items = [(i["id"], i["text"]) for i in items if not i["passes"]]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             print(f"list_open: cannot read {path.name}: {exc!r}", file=sys.stderr)
             return 2
         issue = path.name.removesuffix(".acceptance.json")
