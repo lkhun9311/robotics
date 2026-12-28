@@ -101,6 +101,7 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     tracked = {g for g in range(model.ngeom)
                if gripper.is_gripper_geom(model, g) or model.body(model.geom_bodyid[g]).name in objects}
     gain0, bias0 = model.actuator_gainprm[arm_act].copy(), model.actuator_biasprm[arm_act].copy()
+    grip_gain0, grip_bias0 = model.actuator_gainprm[grip_act].copy(), model.actuator_biasprm[grip_act].copy()
     watched0 = _watched(model)
 
     data.qpos[arm_q] = start_q
@@ -133,59 +134,74 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
         error = f"controller reset raised {type(exc).__name__}: {exc}"
     steps = 0 if error else int(round(seconds / model.opt.timestep))
-    for step in range(steps):
-        try:
-            command = controller.act(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
-        except Exception as exc:  # noqa: BLE001 - a controller failure is a scored outcome, not a crash.
-            error = f"controller raised {type(exc).__name__}: {exc}"
-            break
-        if command is None:
-            break
-        arm_cmd, grip_cmd = command
-        data.ctrl[arm_act] = arm_cmd
-        data.ctrl[grip_act] = grip_cmd
-        cut = schedule.cut(data.time)
-        model.actuator_gainprm[arm_act] = 0.0 if cut else gain0
-        model.actuator_biasprm[arm_act] = 0.0 if cut else bias0
-        for name, body in obj_body.items():
-            data.xfrc_applied[body] = schedule.force_on(data.time, name)
-        if tamper is not None:
-            tamper(model, data, step)
-        # The audit compares what is about to be simulated with what the schedule and the last step allow.
-        if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v)):
-            audit.state_writes += 1
-        expected_xfrc = np.zeros_like(data.xfrc_applied)
-        for name, body in obj_body.items():
-            expected_xfrc[body] = schedule.force_on(data.time, name)
-        # The schedule only ever applies body wrenches, so generalized forces must stay zero.
-        if not np.array_equal(data.xfrc_applied, expected_xfrc) or data.qfrc_applied.any():
-            audit.force_mismatch += 1
-        if not (np.array_equal(data.ctrl[arm_act], arm_cmd) and data.ctrl[grip_act] == grip_cmd):
-            audit.ctrl_mismatch += 1
-        want_gain, want_bias = (0.0 * gain0, 0.0 * bias0) if cut else (gain0, bias0)
-        if not (np.array_equal(model.actuator_gainprm[arm_act], want_gain)
-                and np.array_equal(model.actuator_biasprm[arm_act], want_bias)):
-            audit.param_mismatch += 1
-        if any(not np.array_equal(getattr(model, k), v) for k, v in watched0.items()):
-            audit.model_changed += 1
-        resets = data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number
-        mujoco.mj_step(model, data)
-        # MuJoCo resets the data to a finite state when it meets a bad acceleration, so finiteness alone misses it.
-        if data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number != resets:
-            error = "simulation became unstable (MuJoCo reset the state)"
-            break
-        if cut:
-            audit.cut_force_max = max(audit.cut_force_max, float(np.abs(data.actuator_force[arm_act]).max()))
-        if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
-            error = "simulation became unstable"
-            break
-        left_q, left_v = data.qpos.copy(), data.qvel.copy()
-        # Collisions for the new state, so a sample's contacts and poses describe the same instant.
-        mujoco.mj_fwdPosition(model, data)
-        sample()
-        if observe is not None:
-            observe(data.time, data.qpos.copy(), data.ctrl.copy())
-    model.actuator_gainprm[arm_act], model.actuator_biasprm[arm_act] = gain0, bias0
+    # The torque cut writes the model, so the arm's gain and bias are restored however the loop ends.
+    try:
+        for step in range(steps):
+            try:
+                command = controller.act(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
+            except Exception as exc:  # noqa: BLE001 - a controller failure is a scored outcome, not a crash.
+                error = f"controller raised {type(exc).__name__}: {exc}"
+                break
+            if command is None:
+                break
+            try:
+                arm_cmd, grip_cmd = command
+                arm_cmd, grip_cmd = np.asarray(arm_cmd, dtype=float), float(grip_cmd)
+                finite = np.all(np.isfinite(arm_cmd)) and np.isfinite(grip_cmd)
+                if arm_cmd.shape != (len(ARM_ACTUATORS),) or not finite:
+                    raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
+            except (TypeError, ValueError) as exc:
+                error = f"controller returned a malformed command: {exc}"
+                break
+            data.ctrl[arm_act] = arm_cmd
+            data.ctrl[grip_act] = grip_cmd
+            cut = schedule.cut(data.time)
+            model.actuator_gainprm[arm_act] = 0.0 if cut else gain0
+            model.actuator_biasprm[arm_act] = 0.0 if cut else bias0
+            for name, body in obj_body.items():
+                data.xfrc_applied[body] = schedule.force_on(data.time, name)
+            if tamper is not None:
+                tamper(model, data, step)
+            # The audit compares what is about to be simulated with what the schedule and the last step allow.
+            if not (np.array_equal(data.qpos, left_q) and np.array_equal(data.qvel, left_v)):
+                audit.state_writes += 1
+            expected_xfrc = np.zeros_like(data.xfrc_applied)
+            for name, body in obj_body.items():
+                expected_xfrc[body] = schedule.force_on(data.time, name)
+            # The schedule only ever applies body wrenches, so generalized forces must stay zero.
+            if not np.array_equal(data.xfrc_applied, expected_xfrc) or data.qfrc_applied.any():
+                audit.force_mismatch += 1
+            if not (np.array_equal(data.ctrl[arm_act], arm_cmd) and data.ctrl[grip_act] == grip_cmd):
+                audit.ctrl_mismatch += 1
+            want_gain, want_bias = (0.0 * gain0, 0.0 * bias0) if cut else (gain0, bias0)
+            if not (np.array_equal(model.actuator_gainprm[arm_act], want_gain)
+                    and np.array_equal(model.actuator_biasprm[arm_act], want_bias)):
+                audit.param_mismatch += 1
+            # The gripper has no scheduled change, so its gain and bias must keep their starting values.
+            elif not (np.array_equal(model.actuator_gainprm[grip_act], grip_gain0)
+                      and np.array_equal(model.actuator_biasprm[grip_act], grip_bias0)):
+                audit.param_mismatch += 1
+            if any(not np.array_equal(getattr(model, k), v) for k, v in watched0.items()):
+                audit.model_changed += 1
+            resets = data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number
+            mujoco.mj_step(model, data)
+            # MuJoCo resets the data to a finite state when it meets a bad acceleration, so finiteness alone misses it.
+            if data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number != resets:
+                error = "simulation became unstable (MuJoCo reset the state)"
+                break
+            if cut:
+                audit.cut_force_max = max(audit.cut_force_max, float(np.abs(data.actuator_force[arm_act]).max()))
+            if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+                error = "simulation became unstable"
+                break
+            left_q, left_v = data.qpos.copy(), data.qvel.copy()
+            # Collisions for the new state, so a sample's contacts and poses describe the same instant.
+            mujoco.mj_fwdPosition(model, data)
+            sample()
+            if observe is not None:
+                observe(data.time, data.qpos.copy(), data.ctrl.copy())
+    finally:
+        model.actuator_gainprm[arm_act], model.actuator_biasprm[arm_act] = gain0, bias0
     return Episode({k: np.array(v) for k, v in streams.items()}, np.array(pinch), contacts, audit, error,
                    model.opt.timestep, np.array(grips))
 

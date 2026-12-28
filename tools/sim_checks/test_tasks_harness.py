@@ -174,3 +174,30 @@ def test_mujocos_automatic_reset_ends_the_episode():
     episode = harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=blow_up)
     assert episode.error is not None and "unstable" in episode.error
     assert len(episode.stream["cube"]) <= 52
+
+
+def test_a_gripper_parameter_change_is_caught():
+    model = _scene()
+    act = model.actuator(gripper.ACTUATOR).id
+
+    def weaker(model, data, step):
+        if step == 50:
+            model.actuator_gainprm[act, 0] *= 0.5
+        if step == 51:
+            model.actuator_gainprm[act, 0] *= 2.0
+
+    assert harness.run(model, Hold(), objects=["cube"], seconds=0.2, tamper=weaker).audit.param_mismatch >= 1
+
+
+@pytest.mark.parametrize("command", ((np.zeros(5), gripper.OPEN), (np.array(HOME),), "go"))
+def test_a_malformed_command_is_scored_and_the_model_is_restored(command):
+    model = _scene()
+    gain = model.actuator_gainprm.copy()
+
+    class Bad(Hold):
+        def act(self, snapshot):
+            return command if snapshot.t > 0.15 else super().act(snapshot)
+
+    episode = harness.run(model, Bad(), objects=["cube"], seconds=0.3, schedule=harness.Schedule(torque_cut=(0.1, 0.3)))
+    assert episode.error is not None and "command" in episode.error
+    assert np.array_equal(model.actuator_gainprm, gain)
