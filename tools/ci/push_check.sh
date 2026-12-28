@@ -18,13 +18,15 @@ done
 python3 -c 'import pytest' 2>/dev/null || { echo "FAIL: pytest is not installed" >&2; exit 1; }
 
 out=${PUSH_CHECK_OUT:-$(mktemp -d)}
-mkdir -p "$out"
-# The path is made absolute before the cd below, so a relative one cannot point back into the tree.
-out=$(cd "$out" && pwd)
+# Both paths are resolved through symlinks before they are compared, and before anything is created,
+# so neither a relative path nor a symlink can put the output back inside the tree.
+tree=$(pwd -P)
+out=$(realpath -m -- "$out")
 # An output inside the tree would be copied into itself.
 case "$out/" in
-  "$PWD"/*) echo "FAIL: PUSH_CHECK_OUT=$out is inside the work tree" >&2; exit 1 ;;
+  "$tree"/*) echo "FAIL: PUSH_CHECK_OUT=$out is inside the work tree" >&2; exit 1 ;;
 esac
+mkdir -p "$out"
 # A copy left by an earlier run would keep files deleted since, and they could count toward a floor.
 if [ -e "$out/src" ]; then
   echo "FAIL: $out/src exists from an earlier run; give PUSH_CHECK_OUT a fresh directory" >&2
@@ -52,11 +54,11 @@ summary=$(grep '^Summary: ' <<<"$results" | tail -1) || true
 [ -n "$summary" ] || { echo "FAIL: colcon test-result gave no summary" >&2; echo "$results" >&2; exit 1; }
 echo "$summary"
 [ "$rc" -eq 0 ] || exit "$rc"
+# The whole line must have colcon's wording, so a changed format fails instead of reading as zero skips.
+re='^Summary: ([0-9]+) tests?, ([0-9]+) errors?, ([0-9]+) failures?, ([0-9]+) skipped$'
+[[ $summary =~ $re ]] || { echo "FAIL: unexpected colcon summary format: $summary" >&2; exit 1; }
+total=${BASH_REMATCH[1]} errors=${BASH_REMATCH[2]} failures=${BASH_REMATCH[3]} skipped=${BASH_REMATCH[4]}
 # A skipped test did not run, so any skip fails, as in run_checks.sh.
-total=$(sed -n 's/^Summary: \([0-9]*\) tests.*/\1/p' <<<"$summary")
-skipped=$(sed -n 's/.* \([0-9]*\) skipped.*/\1/p' <<<"$summary")
-errors=$(sed -n 's/.* \([0-9]*\) errors\{0,1\},.*/\1/p' <<<"$summary")
-failures=$(sed -n 's/.* \([0-9]*\) failures\{0,1\},.*/\1/p' <<<"$summary")
 # colcon test can exit 0 while the results hold errors, so the summary is read as well.
 [ "${errors:-x}" = 0 ] && [ "${failures:-x}" = 0 ] || { echo "FAIL: unit test summary: $summary" >&2; exit 1; }
 [ "${skipped:-0}" -eq 0 ] || { echo "FAIL: $skipped unit tests skipped" >&2; exit 1; }
