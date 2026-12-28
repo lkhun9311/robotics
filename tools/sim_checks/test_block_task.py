@@ -113,6 +113,20 @@ GOOD = [(0.4, 0, 0, REST_Z), (0.5, 0, 0, 0.2), (1.0, 0, 0, 0.2), (1.0, 0.5, 0, 0
         (1.0, 0.5, 0, REST_Z)]
 
 
+def test_a_pose_write_inside_the_observer_is_counted():
+    model = block_task.build()
+    adr = model.joint("block").qposadr[0]
+    calls = []
+
+    def nudge(data):
+        calls.append(data.time)
+        if len(calls) == 1000:
+            data.qpos[adr] += 1e-6
+
+    run = block_task.run(model, observe=nudge)
+    assert run.pose_writes == 1
+
+
 def test_no_prop_of_the_work_cell_meets_the_arm_the_jaw_or_the_block():
     # The props have contact turned off, so the physics would not notice the arm or the block passing through one.
     # The nominal run is simulated as it is, and every 10th step is checked again with contact on for every geom.

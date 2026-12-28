@@ -173,9 +173,10 @@ def run(model, fault=Fault(), observe=None):
             if not np.array_equal(data.qpos[adr:adr + 7], left):
                 writes += 1
             mujoco.mj_step(model, data)
+            left = data.qpos[adr:adr + 7].copy()
+            # The observer runs after the snapshot, so a write it makes is counted at the next step like any other.
             if observe is not None:
                 observe(data)
-            left = data.qpos[adr:adr + 7].copy()
             rows.append((data.time, *left))
         q = q1
     return Run(np.array(rows), writes, dt)
