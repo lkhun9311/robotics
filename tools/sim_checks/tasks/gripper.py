@@ -36,10 +36,20 @@ def is_gripper_geom(model, geom_id):
     return model.body(body).name.startswith(PREFIX)
 
 
+# On the 2F-85 base, beside the fingers, aimed at the pinch site 0.145 m along the base's z axis.
+WRIST = {"pos": [0.0, -0.07, 0.04], "xyaxes": [1.0, 0.0, 0.0, 0.0, -0.8321, 0.5547], "fovy": 70.0}
+
+
 def task_spec():
-    """The studio scene with the 2F-85 attached, for a task to add its objects to."""
+    """The studio scene with the 2F-85 attached, for a task to add its objects to.
+
+    The studio's wrist camera looks past the flange at an empty tool point; with the gripper on, it is remounted on
+    the gripper base so the grasped object stays in view.
+    """
     from cameras import studio_spec
 
     spec = studio_spec()
     attach(spec)
+    spec.delete(spec.camera("wrist"))
+    spec.body(PREFIX + "base").add_camera(name="wrist", **WRIST)
     return spec

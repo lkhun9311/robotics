@@ -38,12 +38,29 @@ def _rotation_error(current, target):
     return angle * axis / norm
 
 
+PAN_RESTARTS = (0.0, np.pi / 2, -np.pi / 2, np.pi)  # rad, added to the start's shoulder pan in turn
+
+
 def solve(model, target_pos, target_mat, q0, *, tol=1e-4, iters=200, damping=1e-3):
     """Returns six joint angles that put the pinch site at target_pos with orientation target_mat.
 
+    It starts from q0 and, if that falls into a local minimum, from q0 with the shoulder pan turned by PAN_RESTARTS.
     It works on its own MjData, so it never touches a running simulation.
-    Raises Unreachable if the position error (m) plus the orientation error (rad) is still above tol after iters.
+    Raises Unreachable with the smallest residual if no start brings the position error (m) plus the orientation
+    error (rad) below tol within iters.
     """
+    best = np.inf
+    for turn in PAN_RESTARTS:
+        start = np.array(q0, dtype=float)
+        start[0] += turn
+        try:
+            return _solve_from(model, target_pos, target_mat, start, tol, iters, damping)
+        except Unreachable as exc:
+            best = min(best, exc.residual)
+    raise Unreachable(best)
+
+
+def _solve_from(model, target_pos, target_mat, q0, tol, iters, damping):
     import mujoco
 
     data = mujoco.MjData(model)
