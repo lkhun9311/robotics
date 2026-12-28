@@ -34,3 +34,12 @@ def is_gripper_geom(model, geom_id):
     """True for every geom of the gripper: pads, fingers, linkage and body."""
     body = model.geom_bodyid[geom_id]
     return model.body(body).name.startswith(PREFIX)
+
+
+def task_spec():
+    """The studio scene with the 2F-85 attached, for a task to add its objects to."""
+    from cameras import studio_spec
+
+    spec = studio_spec()
+    attach(spec)
+    return spec
