@@ -59,6 +59,12 @@ RUN : "${MENAGERIE_COMMIT:?set MENAGERIE_COMMIT}" \
  && python3 /tmp/models/menagerie.py verify /opt/models/menagerie/universal_robots_ur5e /tmp/models/SHA256SUMS \
  && rm -rf /tmp/models
 ENV MENAGERIE_UR5E_DIR=/opt/models/menagerie/universal_robots_ur5e
+# Menagerie Robotiq 2F-85, the block task's gripper: the same commit, fetched and verified the same way.
+COPY tools/models/menagerie.py models/robotiq_2f85/SHA256SUMS /tmp/models/
+RUN python3 /tmp/models/menagerie.py fetch "$MENAGERIE_COMMIT" /opt/models/menagerie/robotiq_2f85 robotiq_2f85 \
+ && python3 /tmp/models/menagerie.py verify /opt/models/menagerie/robotiq_2f85 /tmp/models/SHA256SUMS \
+ && rm -rf /tmp/models
+ENV MENAGERIE_ROBOTIQ_2F85_DIR=/opt/models/menagerie/robotiq_2f85
 # MuJoCo Python bindings for the simulation checks' forward kinematics and the replay render:
 # the PyPI wheel of the same MuJoCo version as ros-jazzy-mujoco-vendor (3.12.0), pinned by its
 # SHA-256. --no-deps: its runtime imports come from the Ubuntu archive (typing_extensions, and

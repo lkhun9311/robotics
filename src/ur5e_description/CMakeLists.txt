@@ -15,6 +15,15 @@ if(NOT EXISTS "${MENAGERIE_UR5E_DIR}/ur5e.xml")
   message(FATAL_ERROR "MENAGERIE_UR5E_DIR='${MENAGERIE_UR5E_DIR}' has no ur5e.xml")
 endif()
 
+# The block task's gripper comes the same way, from MENAGERIE_ROBOTIQ_2F85_DIR.
+set(MENAGERIE_ROBOTIQ_2F85_DIR "$ENV{MENAGERIE_ROBOTIQ_2F85_DIR}")
+if(NOT EXISTS "${MENAGERIE_ROBOTIQ_2F85_DIR}/2f85.xml")
+  message(FATAL_ERROR "MENAGERIE_ROBOTIQ_2F85_DIR='${MENAGERIE_ROBOTIQ_2F85_DIR}' has no 2f85.xml; build inside the dev image")
+endif()
+
+install(FILES "${MENAGERIE_ROBOTIQ_2F85_DIR}/2f85.xml" "${MENAGERIE_ROBOTIQ_2F85_DIR}/LICENSE"
+  DESTINATION share/${PROJECT_NAME}/mjcf/robotiq_2f85)
+install(DIRECTORY "${MENAGERIE_ROBOTIQ_2F85_DIR}/assets" DESTINATION share/${PROJECT_NAME}/mjcf/robotiq_2f85)
 install(FILES "${MENAGERIE_UR5E_DIR}/ur5e.xml" "${MENAGERIE_UR5E_DIR}/LICENSE"
   mjcf/scene_baseline.xml mjcf/scene_studio.xml
   DESTINATION share/${PROJECT_NAME}/mjcf)

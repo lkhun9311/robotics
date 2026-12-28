@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fetch and verify the pinned MuJoCo Menagerie UR5e model.
+"""Fetch and verify the pinned MuJoCo Menagerie models: the UR5e and the Robotiq 2F-85 gripper.
 
-    menagerie.py fetch <commit> <dest>    blobless sparse fetch of one commit
+    menagerie.py fetch <commit> <dest> [folder]    blobless sparse fetch of one folder of one commit
+                                                   (default folder universal_robots_ur5e)
     menagerie.py verify <dir> <sums>      exit 0 verified, 1 mismatch, 2 usage,
                                           3 cannot verify (I/O error, malformed sums file)
 """
@@ -76,24 +77,24 @@ def verify(model_dir: pathlib.Path, sums_file: pathlib.Path) -> list[str]:
     return problems
 
 
-def fetch(commit: str, dest: pathlib.Path) -> None:
-    """Fetch exactly one commit of the Menagerie UR5e folder into dest."""
+def fetch(commit: str, dest: pathlib.Path, folder: str = FOLDER) -> None:
+    """Fetch one folder of exactly one commit of Menagerie into dest."""
     with tempfile.TemporaryDirectory() as tmp:
         git = ["git", "-C", tmp]
         subprocess.run(["git", "init", "-q", tmp], check=True)
         subprocess.run([*git, "remote", "add", "origin", REPO], check=True)
-        subprocess.run([*git, "sparse-checkout", "set", FOLDER], check=True)
+        subprocess.run([*git, "sparse-checkout", "set", folder], check=True)
         subprocess.run(
             [*git, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit],
             check=True,
         )
         subprocess.run([*git, "checkout", "-q", "FETCH_HEAD"], check=True)
-        shutil.copytree(pathlib.Path(tmp) / FOLDER, dest)
+        shutil.copytree(pathlib.Path(tmp) / folder, dest)
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 4 and argv[1] == "fetch":
-        fetch(argv[2], pathlib.Path(argv[3]))
+    if len(argv) in (4, 5) and argv[1] == "fetch":
+        fetch(argv[2], pathlib.Path(argv[3]), *argv[4:])
         return 0
     if len(argv) == 4 and argv[1] == "verify":
         try:
