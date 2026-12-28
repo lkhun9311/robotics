@@ -165,14 +165,17 @@ With 16 mm pads the same start passes and the sweep is 18 of 18 (a probe, not th
 The arm now carries the Menagerie Robotiq 2F-85 on `attachment_site`, and a pinch-site IK
 (`tools/sim_checks/tasks/ik.py`) drives it.
 `tools/sim_checks/tasks/sort.py` drops six blocks round a seeded centre beside the arm, settles them, and keeps a
-seed only when at least two blocks rest on another block; `tasks/seeds/sort.json` commits 300 train, 50 val and
-120 test seeds with the rejected candidates.
+seed only when at least two blocks rest on another block; `tasks/seeds/sort.json` commits 300 train, 50 val,
+120 retired test and 120 test seeds with the rejected candidates.
 A privileged-state expert (it reads the block poses) picks the topmost block, closes along the face normal with
 more room for the open pads, checks after the lift that the block came up and otherwise tries again, and places it
 in its colour's bin.
 
-`tasks/harness.py` alone holds the simulation and audits every step: writes to the state, applied forces outside
-the schedule, actuator controls other than the commanded ones, actuator gains and biases, and other model arrays.
+`tasks/harness.py` alone holds the simulation and audits every step: writes to the state or the time, applied
+forces outside the schedule, actuator controls other than the commanded ones, actuator gains and biases, every
+simulation option and every model array (the mesh and BVH arrays over 1 MiB a slice per step, and in full at the end).
+A controller is built from nothing of the scene: the expert solves its IK on the bare arm and gripper and learns the
+block poses only from its per-step snapshot.
 `tasks/sort_judge.py` reads only the block poses and contacts.
 A block is sorted when, over the last 0.5s, all eight corners are inside its colour's bin and below the rim, a
 contact under its centre with a normal within 30 degrees of vertical holds it up from the bin floor or a block
@@ -187,12 +190,12 @@ run.
 
 | Controller | Test seeds | PASS | FAIL | INCONCLUSIVE | Success rate | Wilson 95% | Failed conditions |
 |---|---|---|---|---|---|---|---|
-| expert | 120 | 113 | 7 | 0 | 94.2% | 88.4% to 97.1% | colour 1, contained 6, support 6 |
+| expert | 120 | 115 | 5 | 0 | 95.8% | 90.6% to 98.2% | contained 5, support 5 |
 
-The expert's last change (lift clear and hold for 1s after the last release, so the judge sees the blocks at rest)
-was made after looking at three failing test seeds, so this rate is not a held-out estimate for the expert; the
-release height was then chosen on the val seeds (48 of 50 at both 12 mm and 4 mm).
-Each of the 7 failures leaves one block out of the sorted state; later tuning uses the val seeds only.
+These test seeds were drawn after the expert was frozen.
+The earlier test split (now `test_retired`) gave 113 of 120, but the expert's last change was made after looking at
+three of its failing seeds, so it no longer counts as held out; unit tests read only the retired split.
+Each of the 5 failures leaves one block out of the sorted state.
 
 ## What E1 proves today (logic time, no robot, no ROS)
 
