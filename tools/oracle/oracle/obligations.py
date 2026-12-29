@@ -25,21 +25,29 @@ def _outcomes(events):
         if e["kind"] == "command_redelivered":
             pending.setdefault(e["seq"], []).append(i)
         elif e["kind"] in ("command_applied", "command_rejected_drive") and pending.get(e["seq"]):
-            paired[pending[e["seq"]].pop(0)] = e
+            paired[pending[e["seq"]].pop(0)] = i
     return paired
 
 
 def _session_end(events, permit):
     # The first event after the new session's permit that ends that session.
-    session = events[permit]["session"]
+    # The permit ends at its expiry, which only a renewal of the same session and generation extends.
+    identity = (events[permit]["session"], events[permit]["generation"])
+    expires = events[permit]["expires_ns"]
     for i in range(permit + 1, len(events)):
         e = events[i]
+        if e["t_ns"] >= expires:
+            return i
         if e["kind"] in ("permit_revoked", "fault_injected", "scenario_end"):
             return i
         if e["kind"] == "state_transition" and e["to"] in ("STOPPING", "FAULT_LATCHED"):
             return i
-        if e["kind"] == "permit_issued" and e["session"] != session:
+        if e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
             return i
+        if e["kind"] == "permit_issued":
+            if (e["session"], e["generation"]) != identity:
+                return i
+            expires = e["expires_ns"]
     return len(events)
 
 
@@ -87,9 +95,13 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             for e in events[after:]:
                 if e["kind"] == "permit_issued":
                     violations.append(f"manager_stall: permit issued while the manager is stalled at t={e['t_ns']}")
-        stop = _find(events, "drive_local_stop", after)
-        if stop is None:
+        # The qualifying stop must leave the drive stopped: no command is applied after it.
+        applies = [i for i, e in enumerate(events) if e["kind"] == "command_applied"]
+        stop = _find(events, "drive_local_stop", max(after, applies[-1] + 1 if applies else 0))
+        if _find(events, "drive_local_stop", after) is None:
             missing.append("manager_stall: no drive_local_stop after the stall")
+        elif stop is None:
+            missing.append("manager_stall: no drive_local_stop after the last applied command")
         elif stall is not None and permits:
             violations += _late("manager_stall: drive stop after permit expiry",
                                 permits[-1]["expires_ns"], events[stop]["t_ns"], deadline)
@@ -126,11 +138,13 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         # Before that, or after the session closed, it may only mean that no session is open.
         enabled = _find(events, "state_transition", enable + 1, to="ENABLED")
         permit = None if enabled is None else _find(events, "permit_issued", enabled + 1)
-        window = [] if permit is None else range(permit + 1, _session_end(events, permit))
+        # Both the redelivery and its own outcome must fall inside the new session's window.
+        end = permit if permit is None else _session_end(events, permit)
         outcomes = _outcomes(events)
-        if not any(events[i]["kind"] == "command_redelivered" and events[i]["seq"] in pre_fault
-                   and outcomes.get(i, {}).get("kind") == "command_rejected_drive"
-                   and outcomes[i].get("reason") == "stale_session" for i in window):
+        if permit is None or not any(
+                events[i]["kind"] == "command_redelivered" and events[i]["seq"] in pre_fault
+                and outcomes.get(i, end) < end and events[outcomes[i]]["kind"] == "command_rejected_drive"
+                and events[outcomes[i]].get("reason") == "stale_session" for i in range(permit + 1, end)):
             missing.append("fault_reset_reenable: no stale_session rejection of a redelivered command")
     else:
         missing.append(f"no obligations defined for scenario {scenario!r}")
