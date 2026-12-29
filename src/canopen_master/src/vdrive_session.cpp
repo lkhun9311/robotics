@@ -748,6 +748,7 @@ void VdriveSession::start_activate(MonoTime now) {
   for (std::size_t i = 0; i < kSessionNodes; ++i) {
     NodeState& n = nodes_[i];
     n.activated = false;
+    n.enable_sent = false;  // An enable of an earlier arm says nothing about this activation.
     const std::uint64_t gen = n.stop.gen + 1;  // Answers for the old track are ignored.
     n.stop = StopTrack{};
     n.stop.gen = gen;
@@ -995,6 +996,10 @@ void VdriveSession::start_deactivate(MonoTime now) {
       const std::optional<NodeSample>& s = join_.node(i);
       if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
         begin_stop(i, kAcceptDisable, now);
+      } else if (nodes_[i].stop.status == StopStatus::kNone && nodes_[i].enable_sent) {
+        // A node sent the 0x0F in this activation is never reported as never enabled.
+        nodes_[i].stop.status = StopStatus::kUnconfirmed;
+        faults_.set(Fault::kStopUnconfirmed);
       } else if (nodes_[i].stop.status == StopStatus::kNone) {
         nodes_[i].stop.status = StopStatus::kNotEnabled;
       }
@@ -1220,6 +1225,12 @@ void VdriveSession::latch(std::optional<Fault> fault, MonoTime now, bool cancell
     } else if (state == DriveState::kQuickStopActive || state == DriveState::kFaultReactionActive ||
                state == DriveState::kFault) {
       begin_stop(i, kAcceptInhibit, now);  // Already stopping on its own: nothing is sent.
+    } else if (n.enable_sent) {
+      // Enabled in this arm but no longer Operation Enabled, for example after its own reboot.
+      // It lost power and may still be coasting, so its stop is not proven.
+      // Set here, not through resolve(), which only ends a stop in progress.
+      n.stop.status = StopStatus::kUnconfirmed;
+      faults_.set(Fault::kStopUnconfirmed);
     } else {
       n.stop.status = StopStatus::kNotEnabled;  // Never reported as a powered hold.
     }
@@ -1359,8 +1370,10 @@ void VdriveSession::poll_round_done(std::size_t i) {
   const DriveState state = decode_statusword(t.poll_statusword);
   if (state == DriveState::kNotReadyToSwitchOn || state == DriveState::kSwitchOnDisabled ||
       state == DriveState::kReadyToSwitchOn || state == DriveState::kSwitchedOn) {
-    // Fenced while not enabled: in Pre-operational no 0x0F can reach it any more (C10).
-    resolve(i, StopStatus::kNotEnabled);
+    // Only nodes sent the 0x0F are polled, and a disabled reading never proves it took no effect.
+    // A delayed or replayed answer, a lost fence or a reboot can all read the same.
+    // So the stop is not proven, and such a node is never reported as never enabled.
+    resolve(i, StopStatus::kUnconfirmed);
     return;
   }
   if (at_rest(t.poll_velocity) && (t.accept & bit(state)) != 0U) {

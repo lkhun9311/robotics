@@ -559,8 +559,15 @@ TEST(Session, DelayedEnableAfterCancelDoesNotReenable) {
     EXPECT_EQ(l.drives[i]->nmt().state(), cc::NmtState::kPreOperational) << i;
     EXPECT_TRUE(l.session.node(i).fenced) << i;
   }
+  // Node 1 was sent the enable, so a disabled reading is no proof that it never enabled.
+  // Its stop ends unconfirmed rather than never enabled.
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
+// Nodes 4-6 were sent the enable, so Switched On at rest is no proof that it never took effect:
+// a delayed or replayed answer can look the same.
+// Their stops end unconfirmed, never as never enabled.
 TEST(Session, PartialEnableStopsPerState) {
   BusLoop l;
   bring_up(l);
@@ -580,10 +587,11 @@ TEST(Session, PartialEnableStopsPerState) {
       EXPECT_EQ(s, StopStatus::kConfirmed) << i;
       EXPECT_EQ(l.drives[i]->cia402().state(), Cia402State::kQuickStopActive) << i;
     } else {
-      EXPECT_EQ(s, StopStatus::kNotEnabled) << i;
+      EXPECT_EQ(s, StopStatus::kUnconfirmed) << i;
       EXPECT_EQ(l.drives[i]->cia402().state(), Cia402State::kSwitchedOn) << i;
     }
   }
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
 TEST(Session, OldCommandQueuedBeforeRearmIsDiscarded) {
@@ -1418,6 +1426,248 @@ TEST(FeedbackJoin, OldestSourceTimeIsSnapshotTime) {
   EXPECT_EQ(f->node_sampled_at[3], rx - milliseconds(9));
   EXPECT_EQ(f->node_sampled_at[0], rx - milliseconds(2));
   EXPECT_FALSE(f->skewed);
+}
+
+// An armed node that reboots on its own loses power while it may still be moving.
+// Its stop is not proven, so it must not read as never enabled, and deactivate must not succeed.
+TEST(Session, RebootWhileMovingLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  Ramp r = ramp_from_here(l, kA, 1.0);
+  stream(l, r, milliseconds(300));
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 is not moving";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 stopped at once";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
+// A rearm confirms the stop of its disable stage and then enables the nodes again.
+// That confirmed stop belongs to the earlier enable, so a reboot while moving after the rearm
+// must still leave the stop unconfirmed, and deactivate must not succeed.
+TEST(Session, RebootAfterRearmDoesNotKeepTheDisableStop) {
+  BusLoop l;
+  bring_up_and_arm(l, kA);
+  ASSERT_EQ(l.arm(kB, milliseconds(800)), OpState::kSucceeded) << "INCONCLUSIVE: rearm failed";
+  Ramp r = ramp_from_here(l, kB, 1.0);
+  stream(l, r, milliseconds(300));
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 is not moving";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
+// The enable of an earlier arm does not carry over: after deactivate and a new activate, a latch
+// before the next arm finds nodes that were never enabled in it.
+TEST(Session, AnEarlierArmIsForgottenOnActivate) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  ASSERT_EQ(l.deactivate(), OpState::kSucceeded) << "INCONCLUSIVE: deactivate failed";
+  ASSERT_EQ(l.activate(), OpState::kSucceeded) << "INCONCLUSIVE: activate failed";
+  l.session.inhibit(l.now);
+  l.step();
+  for (std::size_t i = 0; i < kNodes; ++i) {
+    EXPECT_EQ(l.session.feedback().stop[i], StopStatus::kNotEnabled) << i;
+  }
+  EXPECT_FALSE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+}
+
+// Starts an arm and steps until node 1 has been sent Enable Operation.
+// Returns the arm's op id.
+std::uint64_t arm_until_enable_sent(BusLoop& l) {
+  const hal_contract::OpTicket t = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t, {kA, l.now + milliseconds(800), t.op_id});
+  const bool sent = l.run_until(
+      [&] {
+        return std::any_of(l.wire.begin(), l.wire.end(),
+                           [](const WireFrame& w) { return is_controlword(w, 0x0F, 0); });
+      },
+      milliseconds(800));
+  EXPECT_TRUE(sent) << "INCONCLUSIVE: no enable was sent to node 1";
+  return t.op_id;
+}
+
+// The node lost power after Enable Operation reached it, so it may have been moving.
+// Its stop is not proven, so it must not read as never enabled, and deactivate must not succeed.
+void expect_reboot_leaves_the_stop_unconfirmed(BusLoop& l, std::uint64_t arm) {
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  EXPECT_EQ(l.session.op_state(arm), OpState::kFailed);
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
+// A reboot during the arm, after the enable was sent, cancels the arm and fences the node.
+// The poll then finds it disabled, which after its own reboot is no evidence of a stop.
+TEST(Session, RebootDuringArmAfterEnableLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  const std::uint64_t arm = arm_until_enable_sent(l);
+  ASSERT_EQ(l.session.op_state(arm), OpState::kPending) << "INCONCLUSIVE: the arm already ended";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: node 1 was not enabled";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  expect_reboot_leaves_the_stop_unconfirmed(l, arm);
+}
+
+// The same reboot with its boot-up frame lost: the session only sees the node's heartbeat in
+// Pre-operational.
+TEST(Session, RebootDuringArmWithItsBootUpLostLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  const std::uint64_t arm = arm_until_enable_sent(l);
+  ASSERT_EQ(l.session.op_state(arm), OpState::kPending) << "INCONCLUSIVE: the arm already ended";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: node 1 was not enabled";
+  l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}));  // Boot-up dropped.
+  ASSERT_TRUE(l.run_until([&] { return l.session.inhibited(); }, milliseconds(300)))
+      << "INCONCLUSIVE: the lost reboot was never noticed";
+  expect_reboot_leaves_the_stop_unconfirmed(l, arm);
+}
+
+// The fence of a cancelled arm is lost: node 1 stays Operational, so a held 0x0F can still enable
+// it.
+// Switched On at rest is then no proof that nothing is left to stop, so the stop ends unconfirmed
+// and deactivate does not succeed after the held enable arrives.
+TEST(Session, LostFenceLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  l.filter = [&](const WireFrame& w) {
+    if (is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) return Fate::kDrop;
+    return is_controlword(w, 0x0F, 0) ? Fate::kHold : Fate::kDeliver;
+  };
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_EQ(l.held.size(), 1U) << "INCONCLUSIVE: the enable was not captured";
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the fence was not lost";
+  ASSERT_TRUE(l.run_until([&] { return l.session.feedback().stop[0] != StopStatus::kStopping; },
+                          milliseconds(300)))
+      << "INCONCLUSIVE: the stop of node 1 never ended";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.filter = nullptr;
+  l.deliver_from_master(l.held.front().frame);
+  l.step();
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
+bool is_heartbeat(const WireFrame& w, std::size_t node) {
+  return !w.from_master && node_of(w.frame, 0x700) == node;
+}
+
+bool is_statusword_answer(const WireFrame& w, std::size_t node) {
+  const std::optional<SdoAt> s = sdo_response(w);
+  return s && s->node == node && s->sdo.type == cc::SdoType::kUploadResponse &&
+         s->sdo.address.index == 0x6041;
+}
+
+// The master still holds node 1's Pre-operational heartbeat from before activate: every later
+// Operational one is lost, and so is the fence.
+// Node 1 was sent the enable, so no heartbeat makes Switched On at rest a proof of never enabled.
+// The stop ends unconfirmed and deactivate does not succeed after the held enable arrives.
+TEST(Session, StaleHeartbeatWithALostFenceEndsUnconfirmed) {
+  canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
+  mc.heartbeat_timeout = milliseconds(5000);  // The lost heartbeats do not end the session.
+  BusLoop l(mc);
+  l.power_on();
+  l.run(milliseconds(150));
+  ASSERT_EQ(l.configure(), OpState::kSucceeded);
+  ASSERT_TRUE(
+      l.run_until([&] { return l.master.nmt_state(node_id(0)) == cc::NmtState::kPreOperational; },
+                  milliseconds(150)))
+      << "INCONCLUSIVE: no Pre-operational heartbeat before activate";
+  bool arming = false;
+  l.filter = [&](const WireFrame& w) {
+    if (is_heartbeat(w, 0)) return Fate::kDrop;
+    if (arming && is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) return Fate::kDrop;
+    return is_controlword(w, 0x0F, 0) ? Fate::kHold : Fate::kDeliver;
+  };
+  ASSERT_EQ(l.activate(), OpState::kSucceeded);
+  arming = true;
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_EQ(l.held.size(), 1U) << "INCONCLUSIVE: the enable was not captured";
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the fence was not lost";
+  ASSERT_EQ(l.master.nmt_state(node_id(0)), cc::NmtState::kPreOperational)
+      << "INCONCLUSIVE: the master's heartbeat state is not stale";
+  ASSERT_TRUE(l.run_until([&] { return l.session.feedback().stop[0] != StopStatus::kStopping; },
+                          milliseconds(300)))
+      << "INCONCLUSIVE: the stop of node 1 never ended";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.filter = nullptr;
+  l.deliver_from_master(l.held.front().frame);
+  l.step();
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
+// Node 1's first poll reads Switched On, but that answer is held while the delayed 0x0F enables
+// the node and the fence then takes effect.
+// The stale answer arrives after the heartbeat that shows the fence.
+// Node 1 was sent the enable, so Switched On proves nothing and the stop ends unconfirmed.
+TEST(Session, StaleSwitchedOnAnswerAfterTheFenceEndsUnconfirmed) {
+  canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
+  mc.sdo_timeout = milliseconds(1000);  // The held answer is still awaited when it arrives.
+  BusLoop l(mc);
+  bring_up(l);
+  bool held_answer = false;
+  l.filter = [&](const WireFrame& w) {
+    if (is_controlword(w, 0x0F, 0) || is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) {
+      return Fate::kHold;
+    }
+    if (!held_answer && is_statusword_answer(w, 0)) {
+      held_answer = true;
+      return Fate::kHold;
+    }
+    return Fate::kDeliver;
+  };
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_TRUE(l.run_until([&] { return held_answer; }, milliseconds(50)))
+      << "INCONCLUSIVE: no statusword answer of node 1 was held";
+  ASSERT_EQ(l.held.size(), 3U) << "INCONCLUSIVE: the enable, fence and answer were not all held";
+  l.filter = nullptr;
+  l.deliver_from_master(l.held[0].frame);  // The delayed 0x0F, before the fence.
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  l.deliver_from_master(l.held[1].frame);  // The fence.
+  ASSERT_TRUE(
+      l.run_until([&] { return l.master.nmt_state(node_id(0)) == cc::NmtState::kPreOperational; },
+                  milliseconds(150)))
+      << "INCONCLUSIVE: no heartbeat showed the fence";
+  ASSERT_EQ(l.session.feedback().stop[0], StopStatus::kStopping)
+      << "INCONCLUSIVE: the stop ended before the held answer";
+  l.deliver_from_drive(l.held[2].frame);  // Switched On, read before the fence.
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
 }  // namespace
