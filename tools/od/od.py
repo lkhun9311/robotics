@@ -160,16 +160,27 @@ class ObjectDictionary:
                     found.append(self.pdo(kind, number))
         return found
 
+    def mapping_count(self, index: int) -> Optional[Value]:
+        return _try(lambda: self.entry(index, 0).default())
+
     def _mapping(self, index: int) -> list:
-        count = _try(lambda: self.entry(index, 0).default().value)
+        count = _resolved_count(self.mapping_count(index))
         out = []
-        for i in range(1, (count or 0) + 1):
+        for i in range(1, count + 1):
             entry = self.entry(index, i)
             value = _try(lambda: entry.default().value) if entry else None
             if value is None:
                 continue
             out.append(Mapped(value >> 16, (value >> 8) & 0xFF, value & 0xFF))
         return out
+
+
+def _resolved_count(count: Optional[Value]) -> int:
+    # A node-relative count resolves at node-ID 1, the lowest node a value must hold for.
+    # validate() rejects it anyway, because the PDO would then differ from node to node.
+    if count is None:
+        return 0
+    return count.value + (1 if count.node_relative else 0)
 
 
 def _try(fn):
@@ -362,8 +373,11 @@ def _check_pdos(od):
         if pdo.transmission_type is None:
             errors.append(f"{pdo.label} has no valid transmission type at 0x{pdo.comm_index:04X}:02")
         # Pdo.mapping skips an entry it cannot read, so a gap would silently shorten the PDO.
-        count = _try(lambda: od.entry(pdo.map_index, 0).default().value) or 0
-        for i in range(1, count + 1):
+        count = od.mapping_count(pdo.map_index)
+        if count is not None and count.node_relative:
+            errors.append(f"{pdo.label} entry count at 0x{pdo.map_index:04X}:00 is node-relative, "
+                          "so the PDO would differ from node to node")
+        for i in range(1, _resolved_count(count) + 1):
             entry = od.entry(pdo.map_index, i)
             if entry is None or _try(lambda: entry.default().value) is None:
                 errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} "

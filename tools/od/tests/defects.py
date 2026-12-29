@@ -64,6 +64,11 @@ def mapping_gap(cfg):
     _set(cfg, "1600", "SubNumber", "3")
 
 
+def node_relative_mapping_count(cfg):
+    # RPDO1's entry count becomes $NODEID+3, which is 4 at node 1, but only entries 1-3 exist.
+    _set(cfg, "1600sub0", "DefaultValue", "$NODEID+3")
+
+
 # Each broken copy and the message od.validate must report for it.
 MESSAGES = {
     "map_72_bits": r"RPDO1 maps 72 bits, more than 64",
@@ -72,6 +77,7 @@ MESSAGES = {
     "missing_1018_sub1": r"0x1018:01 is missing",
     "nodeid_suffix_form": r"0x1014:00 DefaultValue '0x80\+\$NODEID'.*write '\$NODEID\+0x\.\.\.'",
     "mapping_gap": r"RPDO1 entry 2 at 0x1600:02 is missing or has no valid value",
+    "node_relative_mapping_count": r"RPDO1 entry 4 at 0x1600:04 is missing or has no valid value",
 }
 
 
@@ -82,6 +88,7 @@ DEFECTS = {
     "missing_1018_sub1": missing_1018_sub1,
     "nodeid_suffix_form": nodeid_suffix_form,
     "mapping_gap": mapping_gap,
+    "node_relative_mapping_count": node_relative_mapping_count,
 }
 
 
