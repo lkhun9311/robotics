@@ -71,6 +71,8 @@
 // the transport (kTransportLost: a receive error, or a write error other than EAGAIN or
 // ENOBUFS, which are a full queue and only counted, spec §4 IPC policy).
 // Both inhibit.
+// Once either latched, a configure, activate or arm the worker takes fails without starting;
+// a deactivate still runs.
 // on_error_nonblocking() requests the inhibit and the shutdown without waiting.
 //
 // A master-only worker (the console of canopen_master_cli) runs a bare Master over the
