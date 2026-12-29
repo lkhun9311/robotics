@@ -381,6 +381,8 @@ class Scenario {
             return Result::kDone;
           case mf::BlockOutcome::kNotObserved:
             return fail("block_not_observed", t);
+          case mf::BlockOutcome::kAccepted:
+            return fail("foreign_permit_accepted", t);
         }
         return Result::kRunning;
     }

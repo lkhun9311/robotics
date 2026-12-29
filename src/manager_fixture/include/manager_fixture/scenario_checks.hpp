@@ -16,6 +16,8 @@ inline constexpr std::uint16_t kRejectReplay = 1;
 inline constexpr std::uint16_t kRejectIdentityMismatch = 2;
 // hal_contract::HalVerdict::kIdentityMismatch as relayed in Status.hal_verdict.
 inline constexpr std::uint8_t kHalIdentityMismatch = 12;
+// hal_contract::HalVerdict::kSend as relayed in Status.hal_verdict.
+inline constexpr std::uint8_t kHalSend = 0;
 
 // How the controller answered one message the scenario expects it to refuse.
 enum class Refusal {
@@ -60,7 +62,7 @@ bool shows_permit_block(const manager_ipc::Status& s, const manager_ipc::Authori
                         std::int64_t controller_ns_at_send);
 
 // generation_block after its foreign permit was sent.
-enum class BlockOutcome { kRunning, kDone, kNotObserved };
+enum class BlockOutcome { kRunning, kDone, kNotObserved, kAccepted };
 
 // Done once the block was seen and the duration has ended.
 // Without the block it fails at the later of the duration's end and `evidence_by`, the time the
@@ -82,11 +84,15 @@ class PermitBlock {
   // controller cycle that began after the send is taken as the block.
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
+  // kAccepted from the first fresh send after the block, whatever follows.
+  // A send before the first block is taken as the evaluation of a transaction written before the
+  // controller took the permit, which Status cannot tell apart from an accepted foreign permit.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
  private:
   bool sent_{false};
   bool seen_{false};
+  bool accepted_{false};
   manager_ipc::AuthorityId armed_{};
   std::int64_t cutoff_ns_{0};
   runtime_core::MonoTime run_until_{};

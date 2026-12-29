@@ -8,6 +8,7 @@ namespace rc = runtime_core;
 
 static_assert(kHalIdentityMismatch ==
               static_cast<std::uint8_t>(hal_contract::HalVerdict::kIdentityMismatch));
+static_assert(kHalSend == static_cast<std::uint8_t>(hal_contract::HalVerdict::kSend));
 
 Refusal refusal_of(const mi::Status& s, std::uint64_t rejected_before, std::uint64_t msg_seq,
                    std::uint16_t reason) {
@@ -58,7 +59,14 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
 void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
   if (!sent_) return;
   // Every status, not only the newest: a later one of the same poll may carry no fresh evaluation.
-  for (const mi::Status& s : statuses) seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
+  for (const mi::Status& s : statuses) {
+    // After the block, the controller relays only the foreign permit (renewal stopped with it), so
+    // a fresh send is the HAL accepting motion under it.
+    if (seen_ && s.controller_ns > cutoff_ns_ && s.hal_eval_ok && s.hal_verdict == kHalSend) {
+      accepted_ = true;
+    }
+    seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
+  }
 }
 
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
@@ -70,6 +78,7 @@ void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTi
 }
 
 BlockOutcome PermitBlock::outcome(rc::MonoTime now) const {
+  if (accepted_) return BlockOutcome::kAccepted;
   return block_outcome(seen_, now, run_until_, evidence_by_);
 }
 

@@ -186,3 +186,25 @@ TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
            evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch, false)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
 }
+
+// One refusal is no success when the HAL sends again under the foreign permit afterwards.
+TEST(ScenarioChecks, PermitBlockFailsWhenTheHalSendsAfterTheBlock) {
+  mf::PermitBlock b;
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
+  poll(b, {evaluated(kSentAt + 2'000'000, mf::kHalSend),
+           evaluated(kSentAt + 3'000'000, mf::kHalIdentityMismatch)});
+  EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt + 4'000'000}), mf::BlockOutcome::kAccepted);
+  EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted) << "it stays failed";
+}
+
+// Before the first block a send is the evaluation of a transaction written before the controller
+// took the permit, so it does not fail the scenario.
+TEST(ScenarioChecks, PermitBlockToleratesSendsBeforeTheFirstBlock) {
+  mf::PermitBlock b;
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalSend),
+           evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch)});
+  poll(b, {evaluated(kSentAt + 3'000'000, mf::kHalSend, false)});
+  EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
+}
