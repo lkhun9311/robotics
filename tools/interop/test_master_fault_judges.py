@@ -372,12 +372,26 @@ def test_x4_node_lost_not_raised_fails():
     expect(obs, "FAIL", "kNodeLost not raised")
 
 
-def test_x5_enable_operation_sent_fails():
+@pytest.mark.parametrize("data", ("0f00", "1f00", "0f01", "4f00"))
+def test_x5_enable_operation_sent_fails(data):
+    """CiA 402 decodes Enable Operation from bits 0-3 and 7 only, so bits 4-6 and 8-15 set
+    beside 0x000F are still Enable Operation."""
     obs = load("X5")
     t = onset(obs) + 0.1
-    obs["host"].append([t, 0x403, "0f00"])
+    obs["host"].append([t, 0x403, data])
     obs["host"].sort(key=lambda f: f[0])
     expect(obs, "FAIL", "Enable Operation sent")
+
+
+def test_x1_quick_stop_with_other_bits_is_a_stop():
+    """The master's Quick Stop sent as 0x000B (bit 1 set, bit 2 clear, bit 7 clear) is still a
+    Quick Stop; the judge must see the stop."""
+    obs = load("X1")
+    t0 = onset(obs)
+    for f in obs["device"]:
+        if 0x401 <= f[1] <= 0x406 and f[0] > t0 and f[2] == "0200":
+            f[2] = "0b00"
+    expect(obs, "PASS", "")
 
 
 def test_x5_arm_that_completed_fails():

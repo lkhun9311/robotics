@@ -413,10 +413,11 @@ def group_confirmed(obs):
 
 def stop_times(obs, node, t_onset):
     """The instant the drive left motion: its own policy stop (bank quick_stop) or the master's
-    Quick Stop controlword (0x02) as it appeared on vcan_device, the earlier one; None if neither."""
+    Quick Stop controlword (0x02, with any bits CiA 402 ignores) as it appeared on vcan_device,
+    the earlier one; None if neither."""
     own = [r["t_ns"] / 1e9 for r in bank_records(obs, "quick_stop", node, t0=t_onset)]
     cw = [t for t, _, d in judges.frames(obs, "device", cia301.RPDO_BASE[3] + node, t_onset)
-          if d[:2] == b"\x02\x00"]
+          if cia301.is_quick_stop(d)]
     found = own[:1] + cw[:1]
     return min(found) if found else None
 
@@ -437,7 +438,7 @@ def no_motion_after_stop(obs, t_onset, nodes=NODES):
             after_own = [r for r in obs["bank"][i + 1:] if r.get("event") == "drive" and
                          r["kind"] == "actuated" and r["node"] == n]
         cw = [t for t, _, d in judges.frames(obs, "device", cia301.RPDO_BASE[3] + n, t_onset)
-              if d[:2] == b"\x02\x00"]
+              if cia301.is_quick_stop(d)]
         after_cw = bank_records(obs, "actuated", n, t0=cw[0] + 0.001) if cw else []
         late = sorted(after_own + [r for r in after_cw if r not in after_own],
                       key=lambda r: r["t_ns"])
@@ -648,7 +649,8 @@ def judge_x4(obs):
 
 def judge_x5(obs):
     """Node 5's SDO answers lost from before the arm: the arm's commit times out on node 5,
-    arming reports failure, and Enable Operation (0x0F) is never sent to any node."""
+    arming reports failure, and Enable Operation (0x0F, with any bits CiA 402 ignores) is never
+    sent to any node."""
     rules, matched = fault_rules(obs)
     need(len(rules) == 1 and rules[0]["dir"] == "d2h" and rules[0]["action"] == "drop" and
          rules[0]["id"] == cia301.SDO_TX_BASE + 5 and rules[0]["every"] == 1,
@@ -671,7 +673,7 @@ def judge_x5(obs):
     check(any(e["node"] == 5 for e in cli(obs, "sdo_timeout")) and
           all(e["node"] == 5 for e in cli(obs, "sdo_timeout")),
           f"SDO timeouts of nodes {sorted({e['node'] for e in cli(obs, 'sdo_timeout')})}")
-    enables = [f for f in cws if f[2][:2] == b"\x0f\x00"]
+    enables = [f for f in cws if cia301.is_enable_operation(f[2])]
     check(not enables, f"Enable Operation sent: {judges.hexes(enables[:3])}")
     check(not [e for e in cli(obs, "dispatch") if e["approved"]], "a command was dispatched")
     check(not [r for r in obs["bank"] if r.get("event") == "drive" and r["kind"] == "actuated"],

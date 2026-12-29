@@ -127,3 +127,20 @@ def multiplexer(data):
 
 def emcy(node, code, register):
     return EMCY_BASE + node, bytes(_le(code, 2) + [register] + [0] * 5)
+
+
+# CiA 402 controlword commands (6040h), carried by RPDO3 here.
+# The device decodes a command from bits 0-3 and bit 7 only; the other bits do not change it.
+def controlword(data):
+    """The controlword of an RPDO3 payload (its first two bytes)."""
+    return int.from_bytes(data[:2], "little")
+
+
+def is_enable_operation(data):
+    """Enable Operation: bit 7 clear, bits 0-3 set (0xxx 1111)."""
+    return len(data) >= 2 and controlword(data) & 0x008F == 0x000F
+
+
+def is_quick_stop(data):
+    """Quick Stop: bit 7 clear, bit 2 clear, bit 1 set (0xxx x01x)."""
+    return len(data) >= 2 and controlword(data) & 0x0086 == 0x0002
