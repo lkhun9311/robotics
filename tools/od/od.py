@@ -182,8 +182,14 @@ def _at_node_1(value: Value) -> int:
     return value.value + (1 if value.node_relative else 0)
 
 
+# CiA 301 allows at most 64 entries in one PDO mapping.
+MAX_MAPPING_ENTRIES = 64
+
+
 def _resolved_count(count: Optional[Value]) -> int:
-    return 0 if count is None else _at_node_1(count)
+    # An unreadable count or one above the maximum yields no more than MAX_MAPPING_ENTRIES entries.
+    # validate() reports both, so the bound only keeps the readers from looping over it.
+    return 0 if count is None else max(0, min(_at_node_1(count), MAX_MAPPING_ENTRIES))
 
 
 def _try(fn):
@@ -377,6 +383,11 @@ def _check_pdos(od):
             errors.append(f"{pdo.label} has no valid transmission type at 0x{pdo.comm_index:04X}:02")
         # Pdo.mapping skips an entry it cannot read, so a gap would silently shorten the PDO.
         count = od.mapping_count(pdo.map_index)
+        if count is None:
+            errors.append(f"{pdo.label} has no valid entry count at 0x{pdo.map_index:04X}:00")
+        elif _at_node_1(count) > MAX_MAPPING_ENTRIES:
+            errors.append(f"{pdo.label} entry count {_at_node_1(count)} at 0x{pdo.map_index:04X}:00 "
+                          f"is more than {MAX_MAPPING_ENTRIES}")
         if count is not None and count.node_relative:
             errors.append(f"{pdo.label} entry count at 0x{pdo.map_index:04X}:00 is node-relative, "
                           "so the PDO would differ from node to node")
