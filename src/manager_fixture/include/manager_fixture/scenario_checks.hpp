@@ -62,7 +62,7 @@ bool shows_permit_block(const manager_ipc::Status& s, const manager_ipc::Authori
                         std::uint64_t refusals_at_send);
 
 // generation_block after its foreign permit was sent.
-enum class BlockOutcome { kRunning, kDone, kNotObserved, kAccepted };
+enum class BlockOutcome { kRunning, kDone, kNotObserved, kAccepted, kEvalGap };
 
 // Done once the block was seen and the duration has ended.
 // Without the block it fails at the later of the duration's end and `evidence_by`, the time the
@@ -72,10 +72,12 @@ BlockOutcome block_outcome(bool block_seen, runtime_core::MonoTime now,
 
 // generation_block: how long after the foreign permit the controller has to show the HAL's block.
 inline constexpr runtime_core::Duration kBlockEvidence = runtime_core::milliseconds(1000);
-// Success also needs a fresh evaluation, with no send counted, from an update that began within
-// this of the duration's end.
+// How long after it is due the final status may still come.
 // Four updates, the age past which the manager takes feedback as stale (renew_feedback_age).
 inline constexpr runtime_core::Duration kEndEvidence{4 * kPeriod.ns};
+// A write made by run_until has its verdict read by an update that begins within one update and
+// the controller I/O thread's 1 ms poll after it.
+inline constexpr runtime_core::Duration kFinalAfter{kPeriod.ns + 1'000'000};
 
 // generation_block from its first status to its end, fed every status the manager reads.
 class PermitBlock {
@@ -85,24 +87,28 @@ class PermitBlock {
   // The foreign permit was written to the link by `at` while `armed` was the adopted identity, and
   // the scenario's duration ends at `run_until`.
   // The counters at the send are the newest status's read before this call.
-  // `at` is host CLOCK_MONOTONIC, the clock of Status.controller_ns, so a status near the end is
-  // never one from an update that began before the send.
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
   // kAccepted once Status.hal_sends_foreign rose above its value at the send, whatever follows.
-  // kDone needs the block and a fresh evaluation near the end (kEndEvidence); without both it ends
-  // kNotObserved, so a controller gone silent after one block fails.
+  // kEvalGap once Status.hal_eval_gaps rose above its value at the send.
+  // kDone needs the block and a final status: from an update that began kFinalAfter after the later
+  // of run_until and the send (Status.controller_ns, host CLOCK_MONOTONIC like both), evaluated,
+  // with the armed identity adopted.
+  // Without both by kEndEvidence after the final status is due, and the block's evidence window, it
+  // ends kNotObserved.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
  private:
   bool sent_{false};
   bool seen_{false};
   bool accepted_{false};
-  bool end_seen_{false};
+  bool final_seen_{false};
+  bool gap_{false};
   manager_ipc::AuthorityId armed_{};
-  std::int64_t cutoff_ns_{0};
+  std::int64_t final_after_ns_{0};  // the later of run_until and the send, plus kFinalAfter
   std::uint64_t sends_at_send_{0};
   std::uint64_t refusals_at_send_{0};
+  std::uint64_t gaps_at_send_{0};
   runtime_core::MonoTime run_until_{};
   runtime_core::MonoTime evidence_by_{};
 };

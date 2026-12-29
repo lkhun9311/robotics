@@ -147,6 +147,8 @@ namespace {
 const rc::MonoTime kRunUntil{kSentAt + 500'000'000};
 // After the duration's end and the block's evidence window, whichever is later.
 const rc::MonoTime kEnded = rc::MonoTime{kSentAt} + mf::kBlockEvidence;
+// The first update that reads the verdicts of every write made by kRunUntil.
+const std::int64_t kFinalNs = kRunUntil.ns + mf::kFinalAfter.ns + 1;
 
 // A status at `controller_ns` with the controller's foreign-permit counters at these values.
 mi::Status counted(std::int64_t controller_ns, std::uint64_t sends, std::uint64_t refusals,
@@ -182,7 +184,7 @@ TEST(ScenarioChecks, PermitBlockTakesTheCountsOfTheLastStatusBeforeTheSend) {
   poll(b, {counted(kSentAt - 2'000'000, 0, 2)});
   poll(b, {counted(kSentAt - 1'000'000, 0, 3)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  poll(b, {counted(kSentAt + 1'000'000, 0, 3), counted(kRunUntil.ns, 0, 3)});
+  poll(b, {counted(kSentAt + 1'000'000, 0, 3), counted(kFinalNs, 0, 3)});
   EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
 }
 
@@ -193,7 +195,7 @@ TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
   mi::Status revoked = counted(kSentAt + 2'000'000, 0, 1);
   revoked.adopted = {};
   poll(b, {counted(kSentAt + 1'000'000, 0, 1), revoked});
-  poll(b, {counted(kRunUntil.ns, 0, 1)});
+  poll(b, {counted(kFinalNs, 0, 1)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
 }
 
@@ -212,7 +214,7 @@ TEST(ScenarioChecks, PermitBlockFailsOnACountedForeignSend) {
   mf::PermitBlock b = sent_block();
   poll(b, {counted(kSentAt + 30'000'000, 1, 0, mf::kHalSend, false),
            counted(kSentAt + 40'000'000, 1, 1)});
-  poll(b, {counted(kRunUntil.ns, 1, 9)});
+  poll(b, {counted(kFinalNs, 1, 9)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted);
 }
 
@@ -223,32 +225,49 @@ TEST(ScenarioChecks, PermitBlockNeedsTheForeignRefusalCountToRise) {
   poll(b, {counted(kSentAt - 1'000'000, 0, 4, mf::kHalSend)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
   poll(b, {counted(kSentAt + 20'000'000, 0, 4)});
-  poll(b, {counted(kRunUntil.ns, 0, 4)});
+  poll(b, {counted(kFinalNs, 0, 4)});
   EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
 }
 
-// One early block is no success when the controller goes silent before the duration ends.
-TEST(ScenarioChecks, PermitBlockNeedsAFreshStatusNearTheEnd) {
-  const std::int64_t near_end = kRunUntil.ns - mf::kEndEvidence.ns;
+// Done needs a status from an update that began after every write made by run_until had its
+// verdict read: evaluated, the armed identity adopted and no send counted.
+TEST(ScenarioChecks, PermitBlockNeedsAFinalStatusAfterTheEnd) {
+  {
+    mf::PermitBlock b = sent_block();
+    poll(b, {counted(kSentAt + 1'000'000, 0, 1), counted(kRunUntil.ns - 1'000'000, 0, 1)});
+    EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kRunning)
+        << "the verdicts of the last writes are not read yet";
+    poll(b, {counted(kFinalNs - 1, 0, 1)});
+    EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kRunning) << "too early";
+    poll(b, {counted(kFinalNs, 1, 1, mf::kHalSend)});
+    EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kAccepted)
+        << "a send of the last writes";
+  }
   {
     mf::PermitBlock b = sent_block();
     poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
-    poll(b, {counted(near_end + 1'000'000, 0, 1, mf::kHalIdentityMismatch, false)});
-    EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kRunning) << "a late status may still come";
+    mi::Status revoked = counted(kFinalNs, 0, 1);
+    revoked.adopted = {};
+    poll(b, {counted(kFinalNs, 0, 1, mf::kHalIdentityMismatch, false), revoked});
     EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
-        << "no fresh evaluation near the end";
+        << "unevaluated, or the armed identity no longer adopted";
   }
   {
     mf::PermitBlock b = sent_block();
     poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
-    poll(b, {counted(near_end - 1, 0, 1)});
-    EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
-        << "the last status came too early";
+    poll(b, {counted(kFinalNs, 0, 1)});
+    EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kDone);
   }
-  {
-    mf::PermitBlock b = sent_block();
-    poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
-    poll(b, {counted(near_end, 0, 1)});
-    EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
-  }
+}
+
+// A missed evaluation record after the send leaves some write's verdict unknown.
+TEST(ScenarioChecks, PermitBlockFailsOnAMissedEvaluation) {
+  mf::PermitBlock b = sent_block();
+  mi::Status gap = counted(kSentAt + 2'000'000, 0, 1);
+  gap.hal_eval_gaps = 1;
+  poll(b, {counted(kSentAt + 1'000'000, 0, 1), gap});
+  mi::Status last = counted(kFinalNs, 0, 2);
+  last.hal_eval_gaps = 1;
+  poll(b, {last});
+  EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kEvalGap);
 }

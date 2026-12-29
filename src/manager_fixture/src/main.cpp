@@ -373,8 +373,8 @@ class Scenario {
       case Phase::kMoving:
         return moving(*s, t);
       case Phase::kBlocked:
-        // Exit 0 only with a counted refusal of the foreign permit, no counted send, and a fresh
-        // status near the end (D20).
+        // Exit 0 only with a counted refusal of the foreign permit, no counted send or missed
+        // evaluation, and a final status after the duration (D20).
         switch (block_.outcome(t)) {
           case mf::BlockOutcome::kRunning:
             return Result::kRunning;
@@ -384,6 +384,8 @@ class Scenario {
             return fail("block_not_observed", t);
           case mf::BlockOutcome::kAccepted:
             return fail("foreign_permit_accepted", t);
+          case mf::BlockOutcome::kEvalGap:
+            return fail("hal_evaluation_missed", t);
         }
         return Result::kRunning;
     }
@@ -428,8 +430,8 @@ class Scenario {
         phase_ = Phase::kBlocked;
         const auto out = core_.foreign_permit(t);
         if (out.empty() || !link_.send(out)) return fail("send_failed", t);
-        // Read after the send, so the status near the end is never one of a cycle that began before
-        // the permit was written.
+        // Read after the send, so the final status is never one of a cycle that began before the
+        // permit was written.
         block_.sent(core_.authority(), now(), started_ + run_for_);
         return Result::kRunning;
       }

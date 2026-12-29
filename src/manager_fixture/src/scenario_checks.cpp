@@ -63,16 +63,19 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
     if (!sent_) {
       sends_at_send_ = s.hal_sends_foreign;
       refusals_at_send_ = s.hal_refusals_foreign;
+      gaps_at_send_ = s.hal_eval_gaps;
       continue;
     }
     if (s.hal_sends_foreign > sends_at_send_) accepted_ = true;
+    // A record missed since the send hides one write's verdict.
+    if (s.hal_eval_gaps > gaps_at_send_) gap_ = true;
     // Every status, not only the newest: a later one of the same poll may no longer show the armed
     // identity adopted.
     seen_ = seen_ || shows_permit_block(s, armed_, refusals_at_send_);
-    // The HAL still evaluates near the end; a send it counted there is kAccepted above.
-    if (s.controller_ns > cutoff_ns_ && s.hal_eval_ok &&
-        s.controller_ns >= (run_until_ - kEndEvidence).ns) {
-      end_seen_ = true;
+    // The counts of a status from an update that began after final_after_ns_ include the verdict on
+    // every write made by run_until and since the send; a send or a gap among them is caught above.
+    if (s.controller_ns > final_after_ns_ && s.hal_eval_ok && s.adopted == armed_) {
+      final_seen_ = true;
     }
   }
 }
@@ -80,17 +83,18 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
   sent_ = true;
   armed_ = armed;
-  cutoff_ns_ = at.ns;
+  final_after_ns_ = ((run_until < at ? at : run_until) + kFinalAfter).ns;
   run_until_ = run_until;
   evidence_by_ = at + kBlockEvidence;
 }
 
 BlockOutcome PermitBlock::outcome(rc::MonoTime now) const {
   if (accepted_) return BlockOutcome::kAccepted;
-  // A refusal from an update that began after run_until may still come for a while.
-  const rc::MonoTime end_by = run_until_ + kEndEvidence;
-  return block_outcome(seen_ && end_seen_, now, run_until_,
-                       evidence_by_ < end_by ? end_by : evidence_by_);
+  if (gap_) return BlockOutcome::kEvalGap;
+  // The final status may still come for kEndEvidence after it is due.
+  const rc::MonoTime final_by = rc::MonoTime{final_after_ns_} + kEndEvidence;
+  return block_outcome(seen_ && final_seen_, now, run_until_,
+                       evidence_by_ < final_by ? final_by : evidence_by_);
 }
 
 }  // namespace manager_fixture
