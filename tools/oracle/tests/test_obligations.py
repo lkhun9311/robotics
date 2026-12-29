@@ -288,3 +288,26 @@ def test_a_permit_issued_after_expiry_without_re_enabling_opens_no_window():
                              *_stale_rejection(85 * MS))
     _, missing = check("fault_reset_reenable", events, DEADLINE)
     assert any("stale_session rejection" in m for m in missing)
+
+
+def test_manager_stall_a_later_block_does_not_hide_an_early_permit_expired_verdict():
+    # The first block after the stall comes at 31 ms, while the permit still runs until 48 ms.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(30 * MS, "command_applied", seq=1), ev(30 * MS, "fault_injected", name="manager_stall"),
+              ev(31 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED"), ev(32 * MS, "drive_local_stop"),
+              ev(48 * MS, "guard_block", seq=3, verdict="PERMIT_EXPIRED")]
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("PERMIT_EXPIRED at or after the permit expiry" in m for m in missing)
+
+
+def test_a_generation_switch_in_the_new_session_keeps_the_window_open():
+    events = _reenabled_then(ev(34 * MS, "permit_issued", manager=1, session=2, generation=3, expires_ns=82 * MS),
+                             *_stale_rejection(35 * MS))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_a_new_generation_after_the_permit_lapsed_reopens_the_window():
+    # The session 2 permit lapses at 78 ms, and generation 3 of the same session follows without a new ENABLED.
+    events = _reenabled_then(ev(80 * MS, "permit_issued", manager=1, session=2, generation=3, expires_ns=128 * MS),
+                             *_stale_rejection(85 * MS))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
