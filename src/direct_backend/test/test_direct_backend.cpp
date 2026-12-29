@@ -6,13 +6,16 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "direct_backend/direct_backend.hpp"
+#include "hal_contract/hal.hpp"
 #include "hal_contract/records.hpp"
+#include "hal_contract/testing/contract_suite.hpp"
 #include "runtime_core/capability.hpp"
 #include "runtime_core/time.hpp"
 
@@ -392,4 +395,39 @@ TEST(DirectBackend, MaxFeedbackDelayStillDeliversSamples) {
     backend.step(t);
   }
   EXPECT_NE(backend.poll(t).sampled_at.ns, 0) << "no sample arrived at the maximum delay";
+}
+
+// The Hal and the backend must agree on whether the group is active.
+// A second activate that reached the backend would fail there while the Hal went inactive, and
+// the pending arm would still enable the joints behind a Hal that rejects every write.
+TEST(DirectBackend, ADuplicateActivateLeavesTheHalAndTheBackendAgreeing) {
+  namespace ht = hal_contract::testing;
+  db::DirectConfig config{};
+  config.start_position = ht::kStartPosition;
+  config.max_feedback_age = ht::kMaxFeedbackAge;
+  auto owned = std::make_unique<db::DirectBackend>(config);
+  db::DirectBackend* backend = owned.get();
+  hc::Hal hal(std::move(owned), ht::all_requirements(),
+              rc::GuardConfig{ht::kPeriod, ht::kMaxFeedbackAge}, ht::suite_limits());
+  rc::MonoTime t{1'000'000'000};
+  const auto tick = [&] {
+    t = t + kW;
+    backend->step(t);
+  };
+  const hc::OpHandle configure = hal.configure(t);
+  tick();
+  ASSERT_EQ(hal.op_state(configure), hc::OpState::kSucceeded) << "INCONCLUSIVE: configure";
+  const hc::OpHandle first = hal.activate(t);
+  tick();
+  ASSERT_EQ(hal.op_state(first), hc::OpState::kSucceeded) << "INCONCLUSIVE: activate";
+  const hc::OpHandle arm = hal.arm(hc::ArmRequest{kId, t + rc::milliseconds(1000), 1}, t);
+  const hc::OpHandle again = hal.activate(t);
+  for (int i = 0; i < 5; ++i) tick();
+  ASSERT_EQ(hal.op_state(arm), hc::OpState::kSucceeded) << "INCONCLUSIVE: the arm did not finish";
+  EXPECT_EQ(hal.op_state(again), hc::OpState::kFailed);
+  // The arm has enabled the joints, so the Hal must still take writes for them.
+  ASSERT_EQ(hal.arm_state(), hc::ArmState::kArmed);
+  const hc::HalVerdict verdict = hal.write(nullptr, hc::HalSetpoint{}, t);
+  EXPECT_NE(verdict, hc::HalVerdict::kHardwareNotActive)
+      << "the backend armed the joints while the Hal considers itself inactive";
 }
