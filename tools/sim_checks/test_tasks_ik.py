@@ -66,3 +66,23 @@ def test_the_last_update_is_checked_before_giving_up(model):
     start[0] += 0.001
     q = ik.solve(model, pos, mat, start, iters=1)
     assert np.abs(np.array(q) - np.array(HOME)).max() < 1e-3
+
+
+def _poses_near_home(model, count, seed):
+    rng = np.random.default_rng(seed)
+    for _ in range(count):
+        q = np.array(HOME) + rng.uniform(-0.6, 0.6, 6)
+        pos, mat = _pinch(model, q)
+        yield q, pos, mat
+
+
+def test_rotation_error_of_an_orientation_with_itself_is_zero(model):
+    # Rounding leaves target @ current.T slightly off the identity for most of these orientations.
+    for _, _, mat in _poses_near_home(model, 50, seed=0):
+        assert np.linalg.norm(ik._rotation_error(mat, mat)) < 1e-6
+
+
+def test_solve_started_at_the_answer_returns_it(model):
+    for q, pos, mat in _poses_near_home(model, 10, seed=1):
+        got = ik.solve(model, pos, mat, q)
+        assert np.abs(np.array(got) - q).max() < 1e-3
