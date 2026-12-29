@@ -77,6 +77,17 @@ def _frames(quat):
     return yaw, tilt
 
 
+def _contacts_ok(contacts):
+    """True if every sample is a sequence of records that start with two geom names."""
+    try:
+        return all(
+            isinstance(r, (tuple, list)) and len(r) >= 2 and isinstance(r[0], str) and isinstance(r[1], str)
+            for sample in contacts
+            for r in sample)
+    except TypeError:
+        return False
+
+
 def _foreign(sample, head):
     """True if anything other than the head touches the portafilter in this sample's contacts."""
     for a, b, *_ in sample:
@@ -109,6 +120,8 @@ def judge(stream, contacts, head, sample_dt):
         return Verdict("INCONCLUSIVE", ("malformed",))
     if s.ndim != 2 or s.shape[1] != 8 or len(s) < 3 or len(contacts) != len(s):
         return Verdict("INCONCLUSIVE", ("malformed",))
+    if not _contacts_ok(contacts):
+        return Verdict("INCONCLUSIVE", ("malformed_contacts",))
     if not np.isfinite(s).all():
         return Verdict("INCONCLUSIVE", ("not_finite",))
     t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]

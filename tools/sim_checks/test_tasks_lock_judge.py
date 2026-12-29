@@ -110,3 +110,12 @@ def test_an_invalid_sampling_interval_is_inconclusive():
     for bad in (float("inf"), float("nan"), 0.0, -DT, "x", None):
         v = lock_judge.judge(s, c, HEAD, bad)
         assert v.verdict == "INCONCLUSIVE" and v.failed == ("bad_interval",), (bad, v)
+
+
+def test_malformed_contact_records_are_inconclusive():
+    s, c = _lock()
+    for bad in (None, [("head_gasket",)], [(1, "pf_rim0")], [("pf_rim0", None, 0, 0)], 5):
+        broken = list(c)
+        broken[-1] = bad
+        v = lock_judge.judge(s, broken, HEAD, DT)
+        assert v.verdict == "INCONCLUSIVE" and v.failed == ("malformed_contacts",), (bad, v)
