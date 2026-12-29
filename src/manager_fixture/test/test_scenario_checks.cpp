@@ -177,3 +177,12 @@ TEST(ScenarioChecks, PermitBlockCountsOnlyStatusesProducedAfterTheSend) {
   poll(b, {evaluated(kSentAt - 1'000'000, mf::kHalIdentityMismatch)});
   EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt} + mf::kBlockEvidence), mf::BlockOutcome::kNotObserved);
 }
+
+// A refusal followed in the same poll by a status without a fresh evaluation still counts.
+TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
+  mf::PermitBlock b;
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch),
+           evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch, false)});
+  EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
+}

@@ -56,10 +56,9 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
 }
 
 void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
-  if (statuses.empty()) return;
-  const mi::Status& s = statuses.back();
   if (!sent_) return;
-  seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
+  // Every status, not only the newest: a later one of the same poll may carry no fresh evaluation.
+  for (const mi::Status& s : statuses) seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
 }
 
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
