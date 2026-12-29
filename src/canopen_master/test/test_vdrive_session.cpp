@@ -1459,4 +1459,63 @@ TEST(Session, AnEarlierArmIsForgottenOnActivate) {
   EXPECT_FALSE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
+// Starts an arm and steps until node 1 has been sent Enable Operation.
+// Returns the arm's op id.
+std::uint64_t arm_until_enable_sent(BusLoop& l) {
+  const hal_contract::OpTicket t = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t, {kA, l.now + milliseconds(800), t.op_id});
+  const bool sent = l.run_until(
+      [&] {
+        return std::any_of(l.wire.begin(), l.wire.end(),
+                           [](const WireFrame& w) { return is_controlword(w, 0x0F, 0); });
+      },
+      milliseconds(800));
+  EXPECT_TRUE(sent) << "INCONCLUSIVE: no enable was sent to node 1";
+  return t.op_id;
+}
+
+// The node lost power after Enable Operation reached it, so it may have been moving.
+// Its stop is not proven, so it must not read as never enabled, and deactivate must not succeed.
+void expect_reboot_leaves_the_stop_unconfirmed(BusLoop& l, std::uint64_t arm) {
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  EXPECT_EQ(l.session.op_state(arm), OpState::kFailed);
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
+// A reboot during the arm, after the enable was sent, cancels the arm and fences the node.
+// The poll then finds it disabled, which after its own reboot is no evidence of a stop.
+TEST(Session, RebootDuringArmAfterEnableLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  const std::uint64_t arm = arm_until_enable_sent(l);
+  ASSERT_EQ(l.session.op_state(arm), OpState::kPending) << "INCONCLUSIVE: the arm already ended";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: node 1 was not enabled";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  expect_reboot_leaves_the_stop_unconfirmed(l, arm);
+}
+
+// The same reboot with its boot-up frame lost: the session only sees the node's heartbeat in
+// Pre-operational.
+TEST(Session, RebootDuringArmWithItsBootUpLostLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  const std::uint64_t arm = arm_until_enable_sent(l);
+  ASSERT_EQ(l.session.op_state(arm), OpState::kPending) << "INCONCLUSIVE: the arm already ended";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: node 1 was not enabled";
+  l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}));  // Boot-up dropped.
+  ASSERT_TRUE(l.run_until([&] { return l.session.inhibited(); }, milliseconds(300)))
+      << "INCONCLUSIVE: the lost reboot was never noticed";
+  expect_reboot_leaves_the_stop_unconfirmed(l, arm);
+}
+
 }  // namespace

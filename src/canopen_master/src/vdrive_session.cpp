@@ -1364,10 +1364,19 @@ void VdriveSession::poll_round_done(std::size_t i) {
     return;
   }
   const DriveState state = decode_statusword(t.poll_statusword);
-  if (state == DriveState::kNotReadyToSwitchOn || state == DriveState::kSwitchOnDisabled ||
-      state == DriveState::kReadyToSwitchOn || state == DriveState::kSwitchedOn) {
+  if (state == DriveState::kSwitchedOn) {
+    // Still in the Switched On of activate: the 0x0F never took effect.
     // Fenced while not enabled: in Pre-operational no 0x0F can reach it any more (C10).
-    resolve(i, StopStatus::kNotEnabled);
+    // A Switched On drive that moves is coasting without power, so its stop is not proven.
+    resolve(i, at_rest(t.poll_velocity) ? StopStatus::kNotEnabled : StopStatus::kUnconfirmed);
+    return;
+  }
+  if (state == DriveState::kNotReadyToSwitchOn || state == DriveState::kSwitchOnDisabled ||
+      state == DriveState::kReadyToSwitchOn) {
+    // Below the Switched On of activate, and the master commands no lower state after the enable.
+    // It rebooted or dropped out on its own after 0x0F was sent, so it may have been enabled and
+    // moving, and its stop is not proven.
+    resolve(i, StopStatus::kUnconfirmed);
     return;
   }
   if (at_rest(t.poll_velocity) && (t.accept & bit(state)) != 0U) {
