@@ -62,6 +62,15 @@ def test_manager_stall_without_a_pre_stall_permit_cannot_measure_the_stop():
     assert violations == [] and any("no permit issued before the stall" in m for m in missing)
 
 
+def test_manager_stall_renewal_logged_after_the_stall_at_the_same_time_does_not_count():
+    # The stall is injected before the manager step, so a renewal at the stall's time but after it is not pre-stall.
+    events = _stall(71 * MS)
+    events[3:3] = [ev(30 * MS, "permit_issued", manager=1, session=1, generation=1, expires_ns=69 * MS)]
+    events[4]["t_ns"] = 69 * MS
+    violations, _ = check("manager_stall", events, DEADLINE)
+    assert any("drive stop after permit expiry: took 32000000 ns" in v for v in violations)
+
+
 def test_generation_switch_evidence():
     events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
               ev(2, "permit_issued", manager=1, session=1, generation=2, expires_ns=60 * MS),
