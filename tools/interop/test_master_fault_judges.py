@@ -513,6 +513,24 @@ def test_x7_expired_deadline_hidden_by_a_later_copy_fails():
     expect(obs, "FAIL", "expired deadline")
 
 
+def test_x7_no_actuation_after_the_onset_fails():
+    """No drive actuates after the onset: the coverage of the dispatched seqs must not end at
+    node 3's last actuation."""
+    obs = load("X7")
+    t0 = onset(obs)
+    obs["bank"] = [r for r in obs["bank"] if not (r.get("kind") == "actuated" and
+                                                  r["t_ns"] / 1e9 > t0)]
+    expect(obs, "FAIL", "missed dispatched seqs")
+
+
+def test_x7_node3_missing_an_on_time_seq_fails():
+    """Node 3 skips one seq whose RPDO2 was not delayed."""
+    obs = load("X7")
+    r = bank(obs, "actuated", 3)[-20]
+    obs["bank"].remove(r)
+    expect(obs, "FAIL", "node 3 missed dispatched seqs")
+
+
 def test_x7_too_few_live_arrivals_is_inconclusive():
     obs = load("X7")
     obs["harness"]["rules"] = obs["harness"]["rules"].replace("window 2300 3000",
@@ -616,7 +634,7 @@ def test_x7_delayed_frame_inside_the_start_slack_passes():
 
 def on_time_x7_edge_frame():
     """X7 with the last frame forwarded on time: its device copy is 20 us after the host one, its
-    not-valid drop is gone, and the proxy counts 17."""
+    not-valid drop is gone, node 3 actuates its seq at the next SYNC, and the proxy counts 17."""
     obs = load("X7")
     frame = place_at_edge(obs, "end")
     held = copies(obs, "device", frame)
@@ -627,6 +645,9 @@ def on_time_x7_edge_frame():
                 0 <= r["t_ns"] / 1e9 - t_arrival < 0.001)
     assert drop["count"] == 1, drop
     obs["bank"].remove(drop)
+    seq = judges.decode("RPDO2", frame[2])["command_seq"]
+    t_sync = next(t for t in jm.device_syncs(obs) if t > frame[0] + 20e-6)
+    add_bank(obs, record("actuated", t_sync, 3, seq=seq, tag=bank(obs, "actuated", 3)[0]["tag"]))
     obs["proxy_exit"]["rules"][0]["matched"] = 17
     return obs
 

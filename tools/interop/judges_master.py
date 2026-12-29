@@ -811,7 +811,10 @@ def judge_x7(obs):
     inhibited = [e for e in obs["cli"] if e.get("event") in ("stop", "faults") and
                  e["t"] < t_end and (e["event"] == "stop" or e["bits"])]
     check(not inhibited, f"the master stopped or faulted while the stream ran: {inhibited[:2]}")
-    tail = sorted(s for s in {r["seq"] for r in bank_records(obs, "actuated", 3)})[-1]
+    # The tail is the last approved seq, not node 3's last actuation, so a drive that stopped
+    # actuating cannot shorten the coverage below.
+    dispatched = {e["seq"] for e in cli(obs, "dispatch") if e["approved"]}
+    tail = max(dispatched)
     check(all(s > tail - judges.DELAY_TAIL_SEQS for s in trailing),
           f"delayed RPDO2 of seqs {trailing} reached node 3 after its stop, earlier than the last "
           f"{judges.DELAY_TAIL_SEQS} seqs")
@@ -839,13 +842,13 @@ def judge_x7(obs):
                if r["drop"] == judges.DROP_MISSING_HALF)
     check(gaps >= len(delayed_seqs), f"{len(delayed_seqs)} delayed seqs, only {gaps} missing-half "
                                      f"drops (the lone RPDO1)")
-    dispatched = {e["seq"] for e in cli(obs, "dispatch") if e["approved"]}
     for n in NODES:
-        if n == 3:
-            continue
         act = {r["seq"] for r in bank_records(obs, "actuated", n)}
-        check(not [s for s in dispatched if s not in act and s < tail - judges.DELAY_TAIL_SEQS],
-              f"node {n} missed dispatched seqs: the delay of node 3 reached another node")
+        skip = delayed_seqs if n == 3 else set()
+        missed = sorted(s for s in dispatched - skip if s not in act and
+                        s < tail - judges.DELAY_TAIL_SEQS)
+        check(not missed, f"node {n} missed dispatched seqs {missed[:4]}: the delay of node 3 "
+                          f"reached a seq it did not hold" if missed else "")
     # The stop observation: the stream ended and every drive stopped on its own, all confirmed.
     for n in NODES:
         own = bank_records(obs, "quick_stop", n)
