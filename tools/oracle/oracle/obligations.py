@@ -55,21 +55,29 @@ def _session_end(events, permit):
     return len(events)
 
 
+def _identity(e):
+    return e["manager"], e["session"], e["generation"]
+
+
 def _fault_session_commands(events, fault):
-    # The seqs sent under the session whose permit was active at the fault, in trace order.
+    # The seqs sent under the session whose permit was still valid at the fault, in trace order.
     # A command_sent with no session field belongs to the permit active when it was sent.
     active = None
+    expires = 0
     sent = []
     for e in events[:fault]:
+        if active is not None and e["t_ns"] >= expires:
+            active = None
         if e["kind"] == "permit_issued":
-            active = e
-        elif (e["kind"] == "permit_revoked" and active is not None
-              and (e["manager"], e["session"], e["generation"])
-              == (active["manager"], active["session"], active["generation"])):
+            # A renewal of the same identity extends the expiry, like any new permit.
+            active, expires = e, e["expires_ns"]
+        elif e["kind"] == "permit_revoked" and active is not None and _identity(e) == _identity(active):
+            active = None
+        elif e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
             active = None
         elif e["kind"] == "command_sent":
             sent.append((e["seq"], e.get("session", active["session"] if active else None)))
-    if active is None:
+    if active is None or events[fault]["t_ns"] >= expires:
         return set()
     return {seq for seq, session in sent if session == active["session"]}
 
@@ -157,17 +165,26 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             missing.append("fault_reset_reenable: no command applied after the new enable")
         # Only a command of the session the fault interrupted carries the pre-fault session.
         pre_fault = _fault_session_commands(events, fault)
-        # The rejection shows stale-session protection only while the new session holds its permit.
+        # The rejection shows stale-session protection only while a new session holds its permit.
         # Before that, or after the session closed, it may only mean that no session is open.
-        enabled = _find(events, "state_transition", enable + 1, to="ENABLED")
-        permit = None if enabled is None else _find(events, "permit_issued", enabled + 1)
-        # Both the redelivery and its own outcome must fall inside the new session's window.
-        end = permit if permit is None else _session_end(events, permit)
+        # Every permit issued in ENABLED after the new enable opens such a window.
+        windows = []
+        state = None
+        for i in range(enable + 1, len(events)):
+            e = events[i]
+            if e["kind"] == "state_transition":
+                state = e["to"]
+            elif e["kind"] == "permit_issued" and state == "ENABLED":
+                windows.append((i, _session_end(events, i)))
         outcomes = _outcomes(events)
-        if permit is None or not any(
-                events[i]["kind"] == "command_redelivered" and events[i]["seq"] in pre_fault
-                and outcomes.get(i, end) < end and events[outcomes[i]]["kind"] == "command_rejected_drive"
-                and events[outcomes[i]].get("reason") == "stale_session" for i in range(permit + 1, end)):
+
+        def stale_rejected(i, end):
+            # Both the redelivery and its own outcome must fall inside the same window.
+            return (events[i]["kind"] == "command_redelivered" and events[i]["seq"] in pre_fault
+                    and outcomes.get(i, end) < end and events[outcomes[i]]["kind"] == "command_rejected_drive"
+                    and events[outcomes[i]].get("reason") == "stale_session")
+
+        if not any(stale_rejected(i, end) for permit, end in windows for i in range(permit + 1, end)):
             missing.append("fault_reset_reenable: no stale_session rejection of a redelivered command")
     else:
         missing.append(f"no obligations defined for scenario {scenario!r}")
