@@ -458,3 +458,11 @@ def test_recovery_without_a_reset_request_record_does_not_count():
                   transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
     v = judge(_fault_then(no_request))
     assert v.result == FAIL and reasons(v, "without explicit reset and enable")
+
+
+def test_a_new_session_reusing_the_current_generation_fails():
+    # No revoke and no fault: session 2 simply takes over generation 1 from session 1.
+    events = [begin(), permit(1 * MS), permit(2 * MS, session=2, generation=1, expires=50 * MS),
+              sent(3 * MS, session=2, generation=1), applied(3 * MS, session=2, generation=1), end()]
+    v = judge(events)
+    assert v.result == FAIL and reasons(v, "reuses a closed session/generation")

@@ -133,6 +133,10 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
         kind, t = e["kind"], e["t_ns"]
         if kind == "permit_issued":
             m, ses, gen = e["manager"], e["session"], e["generation"]
+            if active is not None and ses != active["session"]:
+                # A new session supersedes the active one, and the active generation with it.
+                closed_sessions.add(active["session"])
+                closed_generations.add(active["generation"])
             if ses in closed_sessions or gen in closed_generations:
                 fails.append(f"t={t}: permit reuses a closed session/generation {ses}/{gen}")
             if e["expires_ns"] - t > begin["lease_ns"]:
