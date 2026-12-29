@@ -222,6 +222,23 @@ def test_console_quit_waits_for_the_commands_before_it(start_bank, proxy, start_
     assert [e["value"] for e in peer.of("sdo_ok", node=NODE, index=0x1000)] == [0x00020192]
 
 
+def test_console_runs_one_command_at_a_time(start_bank, proxy, start_peer):
+    """An SDO read and a controlword in one stdin batch: the controlword starts only after the
+    read is done (its cmd line follows the read's cmd_done), so the lines run in their order."""
+    bank = start_bank()
+    bank.trace.wait_for(lambda r: r.get("event") == "start", 2, "bank start record")
+    peer = start_peer("console", node=NODE)
+    wait_booted(peer)
+    peer.send(f"read {NODE} 0x1000 0 u32\ncw {NODE} 0x0006\nquit")  # One write: one batch.
+    peer.wait_for(lambda e: e.get("event") in ("scenario_done", "scenario_failed"), 5,
+                  "the end of the console")
+    assert peer.wait_exit(timeout=5) == 0, (peer.stderr[-500:], peer.events[-10:])
+    order = [(e["event"], e.get("n")) for e in peer.events
+             if e.get("event") in ("cmd", "sdo_ok", "cmd_done")]
+    assert order == [("cmd", 1), ("sdo_ok", None), ("cmd_done", 1), ("cmd", 2),
+                     ("cmd_done", 2), ("cmd", 3)], peer.events[-12:]
+
+
 def test_console_stopped_with_a_command_pending_is_not_a_success(start_bank, start_proxy,
                                                                  start_peer):
     """SIGTERM while a console command is still in progress (its SDO request is dropped, so

@@ -1038,6 +1038,46 @@ int run(const lely_peer::Options& opts) {
   io::Timer console_timer(poll, exec, CLOCK_MONOTONIC);
   std::string console_buf;
   std::uint64_t console_lines = 0;
+  // Runs the complete lines read so far, one command at a time: a line starts only after the
+  // command before it is done.
+  // An SDO command suspends its fiber, so a line started earlier could overtake it.
+  std::function<void()> console_run_lines = [&]() {
+    for (std::size_t nl = console_buf.find('\n');
+         nl != std::string::npos && !run.finished && !console_quit && console_pending == 0;
+         nl = console_buf.find('\n')) {
+      const std::string line = console_buf.substr(0, nl);
+      console_buf.erase(0, nl + 1);
+      const std::uint64_t n = ++console_lines;
+      emit("cmd",
+           "\"n\":" + std::to_string(n) + ",\"line\":\"" + lely_peer::json_escape(line) + "\"");
+      const lely_peer::ConsoleCommand c = lely_peer::parse_console(line);
+      if (!c.ok) {
+        run.finish(false, "console line " + std::to_string(n) + ": " + c.error);
+        return;
+      }
+      if (c.verb == lely_peer::ConsoleCommand::Verb::kQuit) {
+        // Lines after `quit` are not read.
+        console_quit = true;
+        console_end("quit");
+        return;
+      }
+      const auto it = by_id.find(c.node);
+      if (it == by_id.end()) {
+        run.finish(false, "console line " + std::to_string(n) + ": node " + std::to_string(c.node) +
+                              " is not a slave in the DCF");
+        return;
+      }
+      ++console_pending;
+      it->second->Perform(c, n, [&](bool ok) {
+        --console_pending;
+        if (!ok) {
+          ++console_not_done;
+        }
+        // The next line waits for this one; it runs as a new task, not inside this fiber.
+        exec.post([&]() { console_run_lines(); });
+      });
+    }
+  };
   std::function<void()> console_poll = [&]() {
     if (run.finished) {
       return;
@@ -1058,44 +1098,7 @@ int run(const lely_peer::Options& opts) {
       break;
     }
     errno = saved_errno;
-    for (std::size_t nl = console_buf.find('\n'); nl != std::string::npos && !run.finished;
-         nl = console_buf.find('\n')) {
-      const std::string line = console_buf.substr(0, nl);
-      console_buf.erase(0, nl + 1);
-      const std::uint64_t n = ++console_lines;
-      emit("cmd",
-           "\"n\":" + std::to_string(n) + ",\"line\":\"" + lely_peer::json_escape(line) + "\"");
-      const lely_peer::ConsoleCommand c = lely_peer::parse_console(line);
-      if (!c.ok) {
-        run.finish(false, "console line " + std::to_string(n) + ": " + c.error);
-        return;
-      }
-      if (c.verb == lely_peer::ConsoleCommand::Verb::kQuit) {
-        // Lines after `quit` are not read.
-        // With commands still pending, the last cmd_done ends the run.
-        console_quit = true;
-        if (console_pending == 0) {
-          console_end("quit");
-        }
-        return;
-      }
-      const auto it = by_id.find(c.node);
-      if (it == by_id.end()) {
-        run.finish(false, "console line " + std::to_string(n) + ": node " + std::to_string(c.node) +
-                              " is not a slave in the DCF");
-        return;
-      }
-      ++console_pending;
-      it->second->Perform(c, n, [&](bool ok) {
-        --console_pending;
-        if (!ok) {
-          ++console_not_done;
-        }
-        if (console_quit && console_pending == 0) {
-          console_end("quit");
-        }
-      });
-    }
+    console_run_lines();
     if (eof) {
       return;  // stdin closed: no more commands; SIGTERM or the duration ends the run.
     }
