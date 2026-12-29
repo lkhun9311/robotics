@@ -295,6 +295,32 @@ TEST(Session, GenericNodeConfiguresWithoutExtensionReads) {
   EXPECT_FALSE(l.session.inhibited());
 }
 
+// Only an answer makes a node generic: a drive without an object aborts the read.
+// A probe read that got no answer (a lost frame) says nothing about the node, so configure fails
+// instead of confirming its stops later without the drive-flags check of a vdrive (C18).
+TEST(Session, UnansweredProbeReadFailsConfigure) {
+  BusLoop l;
+  bool dropped = false;
+  l.filter = [&](const WireFrame& w) {
+    const std::optional<SdoAt> s = sdo_response(w);
+    if (!dropped && s && s->node == 0 && s->sdo.address.index == 0x2012) {
+      dropped = true;
+      return Fate::kDrop;
+    }
+    return Fate::kDeliver;
+  };
+  l.power_on();
+  l.step();
+  EXPECT_EQ(l.configure(), OpState::kFailed);
+  ASSERT_TRUE(dropped) << "INCONCLUSIVE: no probe answer was lost";
+  EXPECT_NE(l.session.node(0).profile, NodeProfile::kGeneric);
+  // A configure whose reads are all answered finds the vdrive.
+  ASSERT_EQ(l.configure(), OpState::kSucceeded);
+  for (std::size_t i = 0; i < kNodes; ++i) {
+    EXPECT_EQ(l.session.node(i).profile, NodeProfile::kVirtual) << i;
+  }
+}
+
 TEST(Session, ActivateReachesSwitchedOnWithoutEnable) {
   BusLoop l;
   bring_up(l);

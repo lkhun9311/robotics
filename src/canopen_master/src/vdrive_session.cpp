@@ -652,9 +652,15 @@ void VdriveSession::probe(std::size_t i, std::size_t k) {
               return;
             }
             if (r.status == SdoStatus::kOk) {
-              *into = r.value;  // A failed read stays empty: not a vdrive.
+              *into = r.value;
+            } else if (r.status != SdoStatus::kAbort) {
+              // Only the node's own abort (no such object) makes it generic.
+              // A read with no answer says nothing, and a vdrive taken for generic would have its
+              // stops confirmed without the drive-flags check (C18).
+              fail("a probe read got no answer", now_);
+              return;
             }
-            probe(i, k + 1);
+            probe(i, k + 1);  // An aborted read stays empty: not a vdrive.
           },
           epoch)) {
     fail("a probe request was refused", now_);
