@@ -262,13 +262,21 @@ def _int(raw, problems, where):
         return None
 
 
+def _default(index, sub, section) -> str:
+    # A missing or blank default reads as 0, except a PDO mapping count, where blank is as invalid as text.
+    raw = section.get("DefaultValue", "0").strip()
+    if not raw and sub == 0 and (0x1600 <= index <= 0x17FF or 0x1A00 <= index <= 0x1BFF) and "DefaultValue" in section:
+        return raw
+    return raw or "0"
+
+
 def _entry(index, sub, section, problems) -> Entry:
     where = f"0x{index:04X}:{sub:02X}"
     return Entry(
         index, sub, section.get("ParameterName", ""),
         _int(section["DataType"], problems, f"{where} DataType") if "DataType" in section else None,
         section.get("AccessType", "").strip().lower(),
-        section.get("DefaultValue", "0").strip() or "0",
+        _default(index, sub, section),
         section.get("PDOMapping", "0").strip() == "1",
         section.get("LowLimit", "").strip() or None,
         section.get("HighLimit", "").strip() or None)

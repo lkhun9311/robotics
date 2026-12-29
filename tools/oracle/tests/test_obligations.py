@@ -311,3 +311,24 @@ def test_a_new_generation_after_the_permit_lapsed_reopens_the_window():
     events = _reenabled_then(ev(80 * MS, "permit_issued", manager=1, session=2, generation=3, expires_ns=128 * MS),
                              *_stale_rejection(85 * MS))
     assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_a_permit_revoked_while_the_manager_is_stalled_is_a_violation():
+    # The stop here follows the revocation, so the PERMIT_EXPIRED block would be credited to the expiry path.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(2 * MS, "command_applied", seq=1), ev(4 * MS, "fault_injected", name="manager_stall"),
+              ev(5 * MS, "permit_revoked", manager=1, session=1, generation=1),
+              ev(6 * MS, "drive_local_stop"), ev(48 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED")]
+    violations, _ = check("manager_stall", events, DEADLINE)
+    assert any("permit revoked while the manager is stalled" in v for v in violations)
+
+
+def test_a_second_fault_before_the_first_permit_disarms_the_session_window():
+    # The fault comes after ENABLED and before any permit, so the later permit has no fresh ENABLED behind it.
+    events = [*_recovery(enable_before_reset=True), ev(30 * MS, "enable_request"),
+              tr(30 * MS, "READY", "ARMING", "ENABLE_REQUEST"), tr(30 * MS, "ARMING", "ENABLED", "ARMING_CONFIRMED"),
+              ev(31 * MS, "fault_injected", name="injected_fault"),
+              ev(32 * MS, "permit_issued", manager=1, session=2, generation=2, expires_ns=80 * MS),
+              *_stale_rejection(40 * MS)]
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)

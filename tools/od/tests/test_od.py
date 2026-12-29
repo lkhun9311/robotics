@@ -221,3 +221,13 @@ def test_every_defect_has_a_message():
 def test_load_fails_on_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError):
         od.load(tmp_path / "absent.eds")
+
+
+def test_validate_reports_a_blank_mapping_count(tmp_path):
+    cfg = defects._read()
+    defects._set(cfg, "1600sub0", "DefaultValue", "")
+    path = tmp_path / "blank_count.eds"
+    with path.open("w") as f:
+        cfg.write(f)
+    errors = od.validate(od.load(path))
+    assert any(re.search(r"RPDO1 has no valid entry count at 0x1600:00", e) for e in errors), errors

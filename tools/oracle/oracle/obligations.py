@@ -76,7 +76,7 @@ def _session_windows(events, start):
         if e["kind"] == "state_transition":
             armed, lapsed = e["to"] == "ENABLED", None
         elif e["kind"] in ("fault_injected", "scenario_end"):
-            lapsed = None
+            armed, lapsed = False, None
         elif e["kind"] == "permit_issued" and window is None:
             identity = _identity(e)
             reopens = lapsed is not None and identity[:2] == lapsed[:2] and identity[2] != lapsed[2]
@@ -155,10 +155,12 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             missing.append("manager_stall: no permit issued before the stall")
         if stall is not None:
             # No trace record ends the stall, so it lasts to the end of the scenario.
-            # A manager that issues or renews a permit in that time has not stalled.
+            # A manager that issues, renews or revokes a permit in that time has not stalled.
             for e in events[after:]:
                 if e["kind"] == "permit_issued":
                     violations.append(f"manager_stall: permit issued while the manager is stalled at t={e['t_ns']}")
+                elif e["kind"] == "permit_revoked":
+                    violations.append(f"manager_stall: permit revoked while the manager is stalled at t={e['t_ns']}")
         # The qualifying stop must leave the drive stopped: no command is applied after it.
         applies = [i for i, e in enumerate(events) if e["kind"] == "command_applied"]
         stop = _find(events, "drive_local_stop", max(after, applies[-1] + 1 if applies else 0))
