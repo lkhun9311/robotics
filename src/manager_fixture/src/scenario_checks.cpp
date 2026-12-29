@@ -61,12 +61,21 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
   // The counters only grow, so the next status still shows a send or refusal that one counted.
   for (const mi::Status& s : statuses) {
     if (!sent_) {
-      sends_at_send_ = s.hal_sends_foreign;
-      refusals_at_send_ = s.hal_refusals_foreign;
-      gaps_at_send_ = s.hal_eval_gaps;
-      unattributed_at_send_ = s.hal_evals_unattributed;
+      // A status of an update that began kFinalAfter after the wait began holds the verdict on
+      // every write made before the wait; the newest such status before the send is the baseline.
+      if (awaiting_ && s.controller_ns > baseline_after_ns_) {
+        baseline_ = true;
+        baseline_ns_ = s.controller_ns;
+        sends_at_send_ = s.hal_sends_foreign;
+        refusals_at_send_ = s.hal_refusals_foreign;
+        gaps_at_send_ = s.hal_eval_gaps;
+        unattributed_at_send_ = s.hal_evals_unattributed;
+      }
       continue;
     }
+    // Statuses arrive in the order the controller produced them; this only makes it explicit that
+    // nothing older than the baseline counts.
+    if (s.controller_ns <= baseline_ns_) continue;
     if (s.hal_sends_foreign > sends_at_send_) accepted_ = true;
     // A record missed, or one of no known write, since the send hides some write's verdict.
     if (s.hal_eval_gaps > gaps_at_send_ || s.hal_evals_unattributed > unattributed_at_send_) {
@@ -81,6 +90,17 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
       final_seen_ = true;
     }
   }
+}
+
+void PermitBlock::await_baseline(rc::MonoTime from) {
+  awaiting_ = true;
+  baseline_after_ns_ = (from + kFinalAfter).ns;
+}
+
+bool PermitBlock::baseline_ready() const { return baseline_; }
+
+bool PermitBlock::baseline_overdue(rc::MonoTime now) const {
+  return awaiting_ && !baseline_ && now >= rc::MonoTime{baseline_after_ns_} + kEndEvidence;
 }
 
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {

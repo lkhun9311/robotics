@@ -167,9 +167,10 @@ void poll(mf::PermitBlock& b, std::initializer_list<mi::Status> statuses) {
   b.on_poll(v);
 }
 
-// A rig whose newest status before the send had both counters at 0.
+// A rig whose baseline before the send had every counter at 0.
 mf::PermitBlock sent_block() {
   mf::PermitBlock b;
+  b.await_baseline(rc::MonoTime{kSentAt - 20'000'000});
   poll(b, {counted(kSentAt - 1'000'000, 0, 0, mf::kHalSend)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
   return b;
@@ -177,10 +178,11 @@ mf::PermitBlock sent_block() {
 
 }  // namespace
 
-// The counts at the send are the newest status's before it, so a refusal counted before the send
-// is not the block.
+// The counts at the send are the newest baseline status's before it, so a refusal counted before
+// the send is not the block.
 TEST(ScenarioChecks, PermitBlockTakesTheCountsOfTheLastStatusBeforeTheSend) {
   mf::PermitBlock b;
+  b.await_baseline(rc::MonoTime{kSentAt - 20'000'000});
   poll(b, {counted(kSentAt - 2'000'000, 0, 2)});
   poll(b, {counted(kSentAt - 1'000'000, 0, 3)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
@@ -222,6 +224,7 @@ TEST(ScenarioChecks, PermitBlockFailsOnACountedForeignSend) {
 // permit.
 TEST(ScenarioChecks, PermitBlockNeedsTheForeignRefusalCountToRise) {
   mf::PermitBlock b;
+  b.await_baseline(rc::MonoTime{kSentAt - 20'000'000});
   poll(b, {counted(kSentAt - 1'000'000, 0, 4, mf::kHalSend)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
   poll(b, {counted(kSentAt + 20'000'000, 0, 4)});
@@ -282,4 +285,29 @@ TEST(ScenarioChecks, PermitBlockFailsOnAnUnattributedEvaluation) {
   last.hal_evals_unattributed = 1;
   poll(b, {last});
   EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kEvalGap);
+}
+
+// The counts at the send come from a status that already holds every verdict before the wait
+// began, so a refusal caused before it (an earlier client's) is never this permit's block.
+TEST(ScenarioChecks, PermitBlockTakesItsBaselineFromAStatusThatCoversTheWait) {
+  const rc::MonoTime from{kSentAt - 50'000'000};
+  mf::PermitBlock b;
+  b.await_baseline(from);
+  poll(b, {counted(from.ns + 1'000'000, 0, 0)});
+  EXPECT_FALSE(b.baseline_ready()) << "a write before the wait may not be judged yet";
+  poll(b, {counted(from.ns + mf::kFinalAfter.ns + 1, 0, 1)});
+  ASSERT_TRUE(b.baseline_ready());
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  poll(b, {counted(kSentAt + 1'000'000, 0, 1), counted(kFinalNs, 0, 1)});
+  EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
+}
+
+// Without such a status in time the foreign permit is never sent.
+TEST(ScenarioChecks, PermitBlockBaselineIsOverdueWithoutAStatus) {
+  const rc::MonoTime from{kSentAt};
+  mf::PermitBlock b;
+  b.await_baseline(from);
+  const rc::MonoTime due = from + mf::kFinalAfter + mf::kEndEvidence;
+  EXPECT_FALSE(b.baseline_overdue(rc::MonoTime{due.ns - 1}));
+  EXPECT_TRUE(b.baseline_overdue(due));
 }

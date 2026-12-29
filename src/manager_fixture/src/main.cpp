@@ -372,6 +372,18 @@ class Scenario {
         return Result::kRunning;
       case Phase::kMoving:
         return moving(*s, t);
+      case Phase::kAwaitBaseline: {
+        if (!block_.baseline_ready()) {
+          return block_.baseline_overdue(t) ? fail("block_not_observed", t) : Result::kRunning;
+        }
+        phase_ = Phase::kBlocked;
+        const auto out = core_.foreign_permit(t);
+        if (out.empty() || !link_.send(out)) return fail("send_failed", t);
+        // Read after the send, so the final status is never one of a cycle that began before the
+        // permit was written.
+        block_.sent(core_.authority(), now(), started_ + run_for_);
+        return Result::kRunning;
+      }
       case Phase::kBlocked:
         // Exit 0 only with a counted refusal of the foreign permit, no counted send or missed
         // evaluation, and a final status after the duration (D20).
@@ -393,7 +405,7 @@ class Scenario {
   }
 
  private:
-  enum class Phase { kFirstStatus, kArming, kStale, kMoving, kBlocked };
+  enum class Phase { kFirstStatus, kArming, kStale, kMoving, kAwaitBaseline, kBlocked };
 
   Result fail(const char* reason, rc::MonoTime t) {
     core_.fail(reason, t);
@@ -427,12 +439,9 @@ class Scenario {
     if (a_.scenario == "generation_block" && here) {
       const std::uint64_t now_past = points_past_ + s.point_index;
       if (now_past >= 30) {
-        phase_ = Phase::kBlocked;
-        const auto out = core_.foreign_permit(t);
-        if (out.empty() || !link_.send(out)) return fail("send_failed", t);
-        // Read after the send, so the final status is never one of a cycle that began before the
-        // permit was written.
-        block_.sent(core_.authority(), now(), started_ + run_for_);
+        // The foreign permit goes out once a status holds every verdict before this point.
+        phase_ = Phase::kAwaitBaseline;
+        block_.await_baseline(now());
         return Result::kRunning;
       }
     }

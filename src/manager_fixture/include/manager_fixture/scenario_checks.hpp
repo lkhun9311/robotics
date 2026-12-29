@@ -84,9 +84,16 @@ class PermitBlock {
  public:
   // The statuses one poll read, oldest first.
   void on_poll(std::span<const manager_ipc::Status> statuses);
+  // The scenario is ready to send the foreign permit from `from` on (host CLOCK_MONOTONIC).
+  // The send waits for a status from an update that began kFinalAfter after `from`: it holds the
+  // verdicts of every write before the wait, whose counts are then the baseline.
+  void await_baseline(runtime_core::MonoTime from);
+  bool baseline_ready() const;
+  // No such status by kEndEvidence after it was due: the scenario fails without sending.
+  bool baseline_overdue(runtime_core::MonoTime now) const;
   // The foreign permit was written to the link by `at` while `armed` was the adopted identity, and
   // the scenario's duration ends at `run_until`.
-  // The counters at the send are the newest status's read before this call.
+  // The counters at the send are the baseline's (await_baseline()).
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
   // kAccepted once Status.hal_sends_foreign rose above its value at the send, whatever follows.
@@ -100,6 +107,10 @@ class PermitBlock {
 
  private:
   bool sent_{false};
+  bool awaiting_{false};
+  bool baseline_{false};
+  std::int64_t baseline_after_ns_{0};
+  std::int64_t baseline_ns_{0};
   bool seen_{false};
   bool accepted_{false};
   bool final_seen_{false};
