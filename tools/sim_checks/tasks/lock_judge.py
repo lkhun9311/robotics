@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Judge of the portafilter lock (#124), from the portafilter's own pose stream and contacts only.
+
+The inputs are the (t, x, y, z, qw, qx, qy, qz) samples of the portafilter's free joint, the contact pairs of each
+sample and the fixed geometry of the head.
+Nothing about the arm's commands or the script is read, so a verdict cannot come from what the controller meant to do.
+
+The portafilter's frame has its origin at the centre of the rim top and its x axis along the handle.
+Depth is the rim top's height above the gasket face (negative below it), lateral is its distance from the head axis,
+the angle is the handle's yaw and tilt is the angle between the portafilter's z axis and the vertical.
+
+PASS needs every condition in CONDITIONS:
+- started_outside: the first sample is well below the head, so a lock cannot be spawned in place;
+- inserted: some sample has the rim at the gasket, on the axis and level, at the angle that passes the notches;
+- kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level;
+- locked: through the final HOLD_S the rim is at the lock depth, on the axis and level, at the lock angle;
+- released: through the final HOLD_S nothing but the head touches the portafilter;
+- settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest.
+INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
+FAIL names each condition that did not hold.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+HOLD_S = 2.0  # The final window in which the portafilter must stay locked with nothing but the head touching it.
+SETTLE_S = 0.5  # The last part of that window, in which it must be at rest.
+SETTLE_SPEED = 0.005  # m/s
+SETTLE_TURN = 0.05  # rad/s
+HOLD_DRIFT = 0.001  # m, how far it may move through the hold.
+HOLD_TURN = np.radians(1.0)  # How far it may turn through the hold.
+OUTSIDE_BELOW = 0.03  # m, how far below the gasket face the rim must start.
+INSERT_DEPTH = 0.003  # m, the deepest the rim may sit below the gasket face and still count as inserted.
+INSERT_ANGLE = np.radians(10.0)  # The notch leaves the lugs about 13 degrees either way; this keeps them inside.
+KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the turn no longer holds anything.
+LOCK_DEPTH = (-0.004, 0.001)  # m, the rim's depth range when the lugs rest on the ledges.
+# The lugs stay wholly under the ledges while the handle is within this of the lock angle (45 degree turn,
+# 25 degree half notch, 11.6 degree half lug).
+LOCK_ANGLE = np.radians(8.0)
+LATERAL = 0.004  # m: the rim's clearance inside the ledges is 3.5 mm.
+TILT = np.radians(6.0)
+DT_REL_TOL = 1e-6
+QUAT_NORM_TOL = 1e-6
+
+CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "released", "settled")
+
+
+@dataclass(frozen=True)
+class Head:
+    centre: tuple  # m, the centre of the gasket face.
+    insert: float  # rad, the handle yaw at which the lugs pass the notches.
+    lock: float  # rad, the handle yaw with the lugs on the ledges.
+    prefix: str  # The name prefix of every head geom.
+    pf_prefix: str  # The name prefix of every portafilter geom.
+
+
+@dataclass
+class Verdict:
+    verdict: str  # PASS, FAIL or INCONCLUSIVE
+    failed: tuple = ()  # Conditions that did not hold, or the reason the stream cannot be judged.
+    metrics: dict = field(default_factory=dict)
+
+
+def _wrap(a):
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def _frames(quat):
+    """The handle yaw and the tilt of each unit quaternion (w, x, y, z)."""
+    w, x, y, z = quat.T
+    # The first column of the rotation matrix gives the handle direction, the last row's z entry the tilt.
+    yaw = np.arctan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z))
+    tilt = np.arccos(np.clip(1 - 2 * (x * x + y * y), -1.0, 1.0))
+    return yaw, tilt
+
+
+def _foreign(sample, head):
+    """True if anything other than the head touches the portafilter in this sample's contacts."""
+    for a, b, *_ in sample:
+        if a.startswith(head.pf_prefix) and not b.startswith(head.prefix):
+            return True
+        if b.startswith(head.pf_prefix) and not a.startswith(head.prefix):
+            return True
+    return False
+
+
+def judge(stream, contacts, head, sample_dt):
+    try:
+        s = np.ma.filled(np.ma.asarray(stream, dtype=float), np.nan)
+    except (TypeError, ValueError):
+        return Verdict("INCONCLUSIVE", ("malformed",))
+    if s.ndim != 2 or s.shape[1] != 8 or len(s) < 3 or len(contacts) != len(s):
+        return Verdict("INCONCLUSIVE", ("malformed",))
+    if not np.isfinite(s).all():
+        return Verdict("INCONCLUSIVE", ("not_finite",))
+    t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]
+    dt = float(sample_dt)
+    if not dt > 0 or np.abs(np.diff(t) - dt).max() > DT_REL_TOL * dt:
+        return Verdict("INCONCLUSIVE", ("uneven_samples",))
+    if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
+        return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))
+    quat = quat / np.linalg.norm(quat, axis=1, keepdims=True)
+    hold, settle = int(np.ceil(HOLD_S / dt - 1e-9)), int(np.ceil(SETTLE_S / dt - 1e-9))
+    if len(s) < hold + 2:
+        return Verdict("INCONCLUSIVE", ("too_short",))
+
+    c = np.asarray(head.centre, dtype=float)
+    depth = pos[:, 2] - c[2]
+    lateral = np.linalg.norm(pos[:, :2] - c[:2], axis=1)
+    yaw, tilt = _frames(quat)
+    on_axis = (lateral <= LATERAL) & (tilt <= TILT)
+    inserted = on_axis & (depth >= -INSERT_DEPTH) & (np.abs(_wrap(yaw - head.insert)) <= INSERT_ANGLE)
+    first = int(np.argmax(inserted)) if inserted.any() else None
+    locked = on_axis & (depth >= LOCK_DEPTH[0]) & (depth <= LOCK_DEPTH[1]) & (
+        np.abs(_wrap(yaw - head.lock)) <= LOCK_ANGLE)
+
+    w = slice(len(s) - hold - 1, len(s))  # The hold: HOLD_S of intervals, both ends included.
+    steps = np.diff(t[w])
+    speed = np.linalg.norm(np.diff(pos[w], axis=0), axis=1) / steps
+    dots = np.clip(np.abs(np.sum(quat[w][1:] * quat[w][:-1], axis=1)), 0.0, 1.0)
+    turn = 2.0 * np.arccos(dots) / steps
+    drift = float(np.linalg.norm(pos[w] - pos[-1], axis=1).max())
+    turned = float((2.0 * np.arccos(np.clip(np.abs(quat[w] @ quat[-1]), 0.0, 1.0))).max())
+    touched = [i for i in range(w.start, len(s)) if _foreign(contacts[i], head)]
+    metrics = {
+        "start_depth_m": float(depth[0]),
+        "first_inserted_s": None if first is None else float(t[first] - t[0]),
+        "min_depth_after_insert_m": None if first is None else float(depth[first:].min()),
+        "final_depth_m": float(depth[-1]),
+        "final_lateral_m": float(lateral[-1]),
+        "final_lock_error_rad": float(_wrap(yaw[-1] - head.lock)),
+        "final_tilt_rad": float(tilt[-1]),
+        "hold_drift_m": drift,
+        "hold_turn_rad": turned,
+        "foreign_contact_samples": len(touched),
+        "tail_speed_mps": float(speed[-settle:].max()),
+        "tail_turn_radps": float(turn[-settle:].max()),
+    }
+    held = {
+        "started_outside": bool(depth[0] < -OUTSIDE_BELOW),
+        "inserted": first is not None,
+        "kept_in": first is not None and bool((depth[first:] >= -KEEP_DEPTH).all()),
+        "locked": bool(locked[w].all()),
+        "released": not touched,
+        "settled": drift <= HOLD_DRIFT and turned <= HOLD_TURN and metrics["tail_speed_mps"] < SETTLE_SPEED
+        and metrics["tail_turn_radps"] < SETTLE_TURN,
+    }
+    failed = tuple(k for k in CONDITIONS if not held[k])
+    return Verdict("FAIL" if failed else "PASS", failed, metrics)

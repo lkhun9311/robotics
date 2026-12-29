@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The portafilter lock judge on hand-made streams, so each condition is seen to fail on its own."""
+import numpy as np
+import pytest
+
+from tasks import lock_judge
+
+DT = 0.002
+HEAD = lock_judge.Head(centre=(0.0, 0.5, 0.3), insert=0.0, lock=np.pi / 4, prefix="head_", pf_prefix="pf_")
+GRIPPED = [("gripper/left_pad1", "pf_handle", np.zeros(3), np.zeros(3))]
+SEATED = [("head_gasket", "pf_rim0", np.zeros(3), np.zeros(3)), ("pf_lug0", "head_ledge0_3", np.zeros(3), np.zeros(3))]
+
+
+def _quat(yaw):
+    return [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+
+
+def _lock():
+    """A clean lock: at rest below the head, pushed up at the insert angle, turned, let go and held 2.5 s."""
+    rows, contacts = [], []
+    c = np.array(HEAD.centre)
+    t = 0.0
+
+    def add(depth, yaw, touching):
+        nonlocal t
+        rows.append((t, c[0], c[1], c[2] + depth, *_quat(yaw)))
+        contacts.append(touching)
+        t += DT
+
+    for _ in range(250):
+        add(-0.1, HEAD.insert, [])
+    for s in np.linspace(0.0, 1.0, 500):
+        add(-0.1 * (1 - s), HEAD.insert, GRIPPED)
+    for s in np.linspace(0.0, 1.0, 500):
+        add(-0.001 * s, HEAD.insert + (HEAD.lock - HEAD.insert) * s, GRIPPED)
+    for _ in range(1250):
+        add(-0.0013, HEAD.lock, SEATED)
+    return np.array(rows), contacts
+
+
+def _turned_off_lock(s, c):
+    s[-600:, 4:8] = _quat(HEAD.lock + np.radians(12.0))
+
+
+def _touched_at_the_end(s, c):
+    c[-1] = c[-1] + GRIPPED
+
+
+def _creeping(s, c):
+    s[-1000:, 1] += np.linspace(0.0, 0.002, 1000)
+
+
+def _dropped_out(s, c):
+    # It falls 1 cm after the insert and is caught again; the final state alone would still pass.
+    s[900:1000, 3] -= 0.01
+
+
+MUTATIONS = {
+    "turned_off_lock": (_turned_off_lock, {"locked", "settled"}),
+    "touched_at_the_end": (_touched_at_the_end, {"released"}),
+    "creeping": (_creeping, {"settled"}),
+    "dropped_out_after_insert": (_dropped_out, {"kept_in"}),
+}
+
+
+def test_a_clean_lock_passes():
+    s, c = _lock()
+    v = lock_judge.judge(s, c, HEAD, DT)
+    assert v.verdict == "PASS", v
+
+
+@pytest.mark.parametrize("name", MUTATIONS)
+def test_each_condition_fails_on_its_own(name):
+    s, c = _lock()
+    mutate, expected = MUTATIONS[name]
+    mutate(s, c)
+    v = lock_judge.judge(s, c, HEAD, DT)
+    assert v.verdict == "FAIL" and set(v.failed) == expected, v
+
+
+def test_a_stream_that_cannot_be_judged_is_inconclusive():
+    s, c = _lock()
+    assert lock_judge.judge(s[-500:], c[-500:], HEAD, DT).failed == ("too_short",)
+    uneven = s.copy()
+    uneven[100:, 0] += DT / 2
+    assert lock_judge.judge(uneven, c, HEAD, DT).failed == ("uneven_samples",)
+    assert lock_judge.judge(s, c[:-1], HEAD, DT).failed == ("malformed",)
+    broken = s.copy()
+    broken[5, 3] = np.nan
+    assert lock_judge.judge(broken, c, HEAD, DT).failed == ("not_finite",)
