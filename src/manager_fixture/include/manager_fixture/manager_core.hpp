@@ -101,6 +101,10 @@ class ManagerCore {
   bool failed() const { return failed_; }
   runtime_core::RobotState state() const { return policy_.state(); }
   const std::optional<manager_ipc::Status>& last_status() const { return last_status_; }
+  // True when the newest status has feedback young enough to enable on at `now`.
+  bool feedback_fresh(runtime_core::MonoTime now) const {
+    return last_status_ && fresh_feedback(*last_status_, now);
+  }
   // The identity of the current arming (zero before the first).
   manager_ipc::AuthorityId authority() const;
   const std::optional<runtime_core::MotionPermit>& permit() const { return permit_; }

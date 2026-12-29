@@ -40,6 +40,8 @@ RUNS = 20
 PAUSE = 0.2
 # The lease the fixture issues here, longer than a whole run, so no stall expires a permit.
 LEASE_MS = 60_000
+# Longer than the 40 ms feedback age the fixture accepts.
+QUIET = 0.05
 
 
 def _binary() -> str:
@@ -96,10 +98,11 @@ def test_receive_keeps_reading_past_a_reset_to_the_end():
         theirs.close()
 
 
-def _run(tmp_path, point, n, pause_after=None):
+def _run(tmp_path, point, n, pause_after=None, stop_first=False):
     """One fixture run killed at `point` for the n-th permit; returns (permits, trace path).
 
     With `pause_after`, the test sends no status for PAUSE seconds once that many permits came.
+    With `stop_first`, the fixture is stopped for PAUSE seconds with only the first status queued.
     """
     work = tmp_path / f"{point}-{n}"
     work.mkdir()
@@ -126,7 +129,8 @@ def _run(tmp_path, point, n, pause_after=None):
         last_status = 0.0
         closed = False
         sending = True
-        paused_until = None
+        paused = False
+        quiet_until = 0.0
         while not closed and time.monotonic() < deadline:
             datagrams, closed = _receive(conn)
             for data in datagrams:
@@ -141,10 +145,23 @@ def _run(tmp_path, point, n, pause_after=None):
                     permits.append((link_session, msg_seq, *PERMIT_PAYLOAD.unpack_from(body)))
             if closed:
                 break
-            if paused_until is None and pause_after is not None and len(permits) >= pause_after:
-                paused_until = time.monotonic() + PAUSE
-            if paused_until is not None and time.monotonic() < paused_until:
+            if not paused and pause_after is not None and len(permits) >= pause_after:
+                paused = True
+                quiet_until = time.monotonic() + PAUSE
+            if time.monotonic() < quiet_until:
                 time.sleep(0.001)
+                continue
+            if stop_first and hello and seq == 0:
+                # The fixture wakes to one status, PAUSE old, as after a host stall between
+                # its reading that status and acting on it.
+                os.kill(proc.pid, signal.SIGSTOP)
+                seq += 1
+                progress += 1
+                conn.send(_status(hello, seq, arm, progress))
+                time.sleep(PAUSE)
+                os.kill(proc.pid, signal.SIGCONT)
+                # No newer status until the fixture has had time to act on that one.
+                quiet_until = time.monotonic() + QUIET
                 continue
             if sending and hello and time.monotonic() - last_status >= 0.005:
                 seq += 1
@@ -310,3 +327,8 @@ def test_a_bad_kill_point_lease_exits_2(tmp_path, kill_at):
         env=dict(os.environ, MANAGER_FIXTURE_KILL_AT=kill_at))
     assert run.returncode == 2
     assert not (tmp_path / "t").exists()
+
+
+def test_a_stall_before_the_first_status_is_acted_on_still_reaches_the_kill(tmp_path):
+    permits, trace = _run(tmp_path, "before_write", 2, stop_first=True)
+    _check("before_write", 2, permits, trace)

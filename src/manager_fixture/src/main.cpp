@@ -158,6 +158,7 @@ std::optional<Args> parse_args(int argc, char** argv) {
 // The test needs n renewals in a row, and under host load a stall of either process longer than
 // the lease expires the permit, after which it is never renewed and the kill never comes.
 // A trace with that lease declares it in scenario_begin, and the oracle refuses a lease that long.
+// With a kill point set, the first arm also waits for a fresh status (Scenario::step).
 struct KillHook {
   enum class Point { kNone, kBeforeWrite, kAfterWrite, kAfterSend };
   Point point{Point::kNone};
@@ -322,13 +323,15 @@ class Scenario {
   enum class Result { kRunning, kDone, kFailed };
 
   // parse_args guarantees the targets each scenario needs; a missing one is all zeros.
-  Scenario(const Args& a, mf::ManagerCore& core, Link& link, rc::MonoTime started)
+  // `wait_fresh` holds the first arm until the newest status is fresh (the kill-point seam).
+  Scenario(const Args& a, mf::ManagerCore& core, Link& link, rc::MonoTime started, bool wait_fresh)
       : a_(a),
         target_(a.target.value_or(mf::Joints{})),
         target2_(a.target2.value_or(mf::Joints{})),
         core_(core),
         link_(link),
-        started_(started) {
+        started_(started),
+        wait_fresh_(wait_fresh) {
     const bool timed = a.scenario == "stream" || a.scenario == "generation_block";
     run_for_ = rc::milliseconds(a.duration_ms.value_or(timed ? 10'000 : 60'000));
     // A timed scenario may finish its last trajectory after the duration.
@@ -344,6 +347,10 @@ class Scenario {
     if (!s) return Result::kRunning;
     switch (phase_) {
       case Phase::kFirstStatus:
+        // A host stall between reading a status and acting on it leaves that status stale.
+        // Without the seam the arm is refused and the scenario fails, as it should.
+        // The kill-point test waits for a fresh status instead, since a stall is not its subject.
+        if (wait_fresh_ && !core_.feedback_fresh(t)) return Result::kRunning;
         return send(core_.arm(t), Phase::kArming);
       case Phase::kArming:
         if (core_.state() != rc::RobotState::kEnabled) return Result::kRunning;
@@ -439,6 +446,7 @@ class Scenario {
   mf::ManagerCore& core_;
   Link& link_;
   rc::MonoTime started_;
+  bool wait_fresh_;
   rc::Duration run_for_{};
   rc::MonoTime give_up_{};
   Phase phase_{Phase::kFirstStatus};
@@ -491,7 +499,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
     core.fail("send_failed", now());
     return kExitFailed;
   }
-  Scenario scenario(a, core, link, started);
+  Scenario scenario(a, core, link, started, hook.point != KillHook::Point::kNone);
   while (true) {
     const auto got = link.receive(5);
     if (!got) {
