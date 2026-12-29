@@ -531,6 +531,11 @@ ArmSystem::CallbackReturn ArmSystem::on_configure(const rclcpp_lifecycle::State&
           "the previous configure cycle's worker is still running (shutting down); configure "
           "again once it has exited");
     }
+    if (stop_unresolved()) {
+      return fail(
+          "a stop of the previous configure cycle is still being confirmed; configure again once "
+          "it has its outcome");
+    }
     drop_cycle();
   }
   std::string error;
@@ -608,6 +613,10 @@ ArmSystem::CallbackReturn ArmSystem::on_deactivate(const rclcpp_lifecycle::State
   if (bound_) reset_commands();
   if (!hal_) return CallbackReturn::SUCCESS;
   set_verdict(hc::HalVerdict::kHardwareNotActive);
+  // The device steps since the last read or write run first.
+  // A policy stop they hold (a stall past the command timeout) then latches before the deactivate
+  // clears the command.
+  advance(now());
   const hc::OpHandle op = hal_->deactivate(now());
   const std::optional<hc::OpResult> r = await(op, with_margin(hc::kDeactivateTimeout));
   if (!r || !r->ok) {

@@ -96,6 +96,12 @@ void DirectArmHw::advance(rc::MonoTime t) {
   }
 }
 
+// Nothing steps the backend between cycles, so the stop is first brought to now.
+bool DirectArmHw::stop_unresolved() {
+  advance(now());
+  return direct_ != nullptr && direct_->stop_unresolved();
+}
+
 std::optional<hc::OpResult> DirectArmHw::await(hc::OpHandle op, rc::Duration timeout) {
   const rc::MonoTime deadline = now() + timeout;
   while (true) {

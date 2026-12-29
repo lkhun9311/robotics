@@ -570,6 +570,31 @@ TEST(ArmSystem, ConfigureWhileActiveIsRefused) {
   c.write();
   ASSERT_TRUE(c.read_until_arm_state(ah::ArmCode::kArmed, Ms(1000)));
   ASSERT_EQ(c.error(), CallbackReturn::SUCCESS);
+  // The error's stop is confirmed first (DirectConfigureAfterErrorWaitsForTheStopOutcome).
+  bool configured = false;
+  const auto end = std::chrono::steady_clock::now() + Ms(1000);
+  while (!configured && std::chrono::steady_clock::now() < end) {
+    configured = c.configure() == CallbackReturn::SUCCESS;
+    if (!configured) std::this_thread::sleep_for(Ms(2));
+  }
+  ASSERT_TRUE(configured) << c->last_error();
+  EXPECT_EQ(c->hal()->arm_state(), hc::ArmState::kIdle);
+}
+
+// Contract.ConfigureRefusedWhileAStopIsUnresolved, at the plugin: after on_error the next
+// configure must not drop a DirectBackend whose stop is still being confirmed.
+// Once that stop has its outcome, configure starts a fresh cycle.
+TEST(ArmSystem, DirectConfigureAfterErrorWaitsForTheStopOutcome) {
+  Component c(direct());
+  c.arm();
+  SteppedClock clock(mono_now());
+  c.read();
+  ASSERT_EQ(c.error(), CallbackReturn::SUCCESS);
+  hc::Hal* before = c->hal();
+  EXPECT_EQ(c.configure(), CallbackReturn::FAILURE)
+      << "configure dropped a backend whose stop had no outcome yet";
+  EXPECT_EQ(c->hal(), before);
+  clock.advance(rc::milliseconds(100));
   ASSERT_EQ(c.configure(), CallbackReturn::SUCCESS) << c->last_error();
   EXPECT_EQ(c->hal()->arm_state(), hc::ArmState::kIdle);
 }
@@ -592,6 +617,20 @@ hc::Joints armed_and_sent(Component& c) {
 }
 
 }  // namespace
+
+// A controller stall longer than the command timeout just before the deactivate.
+// The device steps it missed are replayed before the deactivate is posted, so the policy stop
+// they hold, and its inhibit (C17), are not lost.
+TEST(ArmSystem, DirectDeactivateKeepsThePolicyStopOfAStall) {
+  Component c(direct());
+  armed_and_sent(c);
+  std::this_thread::sleep_for(Ms(60));  // twice the 30 ms command timeout, no read or write
+  const CallbackReturn r = c.deactivate();
+  direct_backend::DirectBackend* b = dynamic_cast<ah::DirectArmHw&>(*c).backend();
+  ASSERT_NE(b, nullptr);
+  EXPECT_TRUE(b->inhibited()) << "deactivate returned " << static_cast<int>(r);
+  EXPECT_TRUE(b->poll(mono_now()).faults.has(hc::Fault::kPolicyStop));
+}
 
 // A controller update caught between the two halves of permit/expires_ns: the arm request and the
 // permit of that update must both stay unread.
