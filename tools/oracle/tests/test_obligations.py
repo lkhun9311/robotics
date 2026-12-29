@@ -362,3 +362,12 @@ def test_a_session_that_stopped_before_the_fault_is_not_the_faulted_session():
                            tr(6 * MS, "STOPPING", "READY", "STOP_CONFIRMED")]
     _, missing = check("fault_reset_reenable", events, DEADLINE)
     assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_command_of_another_manager_with_the_same_session_number_is_not_pre_fault():
+    # Manager 1 sent seq 1 in session 1, then manager 2 took over under the same session number.
+    events = _recovery()
+    sent = next(i for i, e in enumerate(events) if e["kind"] == "command_applied")
+    events.insert(sent + 1, ev(3, "permit_issued", manager=2, session=1, generation=1, expires_ns=48 * MS))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)

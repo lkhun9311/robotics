@@ -89,7 +89,7 @@ def _session_windows(events, start):
 
 def _fault_session_commands(events, fault):
     # The seqs sent under the session whose permit was still valid at the fault, in trace order.
-    # A command_sent with no session field belongs to the permit active when it was sent.
+    # A command_sent with no session or manager field belongs to the permit active when it was sent.
     active = None
     expires = 0
     sent = []
@@ -107,10 +107,12 @@ def _fault_session_commands(events, fault):
             # A session that left ENABLED has stopped, so a fault after that does not interrupt it.
             active = None
         elif e["kind"] == "command_sent":
-            sent.append((e["seq"], e.get("session", active["session"] if active else None)))
+            holder = active["manager"] if active else None
+            sent.append((e["seq"], e.get("manager", holder), e.get("session", active["session"] if active else None)))
     if active is None or events[fault]["t_ns"] >= expires:
         return set()
-    return {seq for seq, session in sent if session == active["session"]}
+    return {seq for seq, manager, session in sent
+            if session == active["session"] and manager == active["manager"]}
 
 
 def _live_permit(events, stall):
