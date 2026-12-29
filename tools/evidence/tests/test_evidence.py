@@ -311,6 +311,17 @@ def test_rejudge_of_a_partial_directory_names_the_missing_rows(tmp_path, capsys)
     assert "X7_EDGE" not in out
 
 
+def test_rejudge_refuses_an_observation_of_another_row(tmp_path, capsys):
+    """m1's observation saved as m4.json.gz is judged by M1's judge (obs["row"]), so its verdict
+    must not be printed as M4's."""
+    (tmp_path / "m4.json.gz").write_bytes((common.RECORDED / "m1.json.gz").read_bytes())
+    rc = rejudge.main(["--dir", str(tmp_path), "m4"])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "M4 PASS" not in out, out
+    assert "of row M1" in out, out
+
+
 def test_rejudge_judges_the_kept_regression_recordings(capsys):
     """The committed set includes the kept recordings: x7_edge (#38) passes X7's judge with all 18
     delayed frames counted, and its reproduce line says it is kept, not a command that records it

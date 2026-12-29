@@ -53,8 +53,18 @@ def main(argv=None):
                   f"before judge(), or the row did not run)")
             rc = 1
             continue
+        obs = load_recording(row, where)
+        # The judges pick the judge by obs["row"], so a file named after another row would print
+        # that row's verdict under this name.
+        # A kept recording (x7_edge) is of the row before its underscore.
+        expected = row.split("_")[0].upper()
+        if obs.get("row") != expected:
+            print(f"{row.upper()} WRONG ROW: {where_shown}/{row}.json.gz is an observation of row "
+                  f"{obs.get('row')}, not {expected}")
+            rc = 1
+            continue
         module = judges_master if row.startswith("x") else judges
-        status, text = module.verdict(load_recording(row, where))
+        status, text = module.verdict(obs)
         print(f"{row.upper()} {status}: {text}")
         rc |= status != "PASS"
     return rc
