@@ -15,6 +15,7 @@ The comparison is a pure function; two negative fixtures (feedback replaced by z
 3 swapped) show it fails, and they run without vcan. Preconditions fail with INCONCLUSIVE.
 """
 import json
+import math
 import os
 import pathlib
 import resource
@@ -60,11 +61,14 @@ def compare(joint_states, bank, joint_nodes=None):
     names = list(joint_states["name"])
     if sorted(names) != sorted(JOINTS):
         return [f"joint names {names} are not {list(JOINTS)}"]
-    for name, position in zip(names, joint_states["position"]):
+    positions = list(joint_states["position"])
+    if len(positions) != len(names):
+        return [f"{len(positions)} positions for {len(names)} joints"]
+    for name, position in zip(names, positions):
         node = joint_nodes[name]
         if node not in bank:
             errors.append(f"{name}: the bank reported no position for node {node}")
-        elif abs(position - bank[node]) > TOLERANCE:
+        elif not abs(position - bank[node]) <= TOLERANCE:  # NaN fails, never passes.
             errors.append(f"{name}: /joint_states {position:.6f} rad, bank node {node} "
                           f"{bank[node]:.6f} rad")
     return errors
@@ -84,6 +88,16 @@ def test_arm_hw_comparison_passes_matching_feedback():
 
 def test_arm_hw_comparison_rejects_zero_feedback():
     errors = compare(_states([0.0] * 6), _bank_at_target())
+    assert len(errors) == 6, errors
+
+
+def test_arm_hw_comparison_rejects_missing_positions():
+    errors = compare({"name": list(JOINTS), "position": []}, _bank_at_target())
+    assert errors, "no positions compared as a match"
+
+
+def test_arm_hw_comparison_rejects_nan_positions():
+    errors = compare(_states([math.nan] * 6), _bank_at_target())
     assert len(errors) == 6, errors
 
 
