@@ -88,3 +88,11 @@ def test_a_stream_that_cannot_be_judged_is_inconclusive():
     broken = s.copy()
     broken[5, 3] = np.nan
     assert lock_judge.judge(broken, c, HEAD, DT).failed == ("not_finite",)
+
+
+def test_a_portafilter_hanging_in_midair_is_not_locked():
+    s, c = _lock()
+    s[-1250:, 3] = HEAD.centre[2] - 0.0005
+    c[-1250:] = [[] for _ in range(1250)]
+    v = lock_judge.judge(s, c, HEAD, DT)
+    assert v.verdict == "FAIL" and "supported" in v.failed, v

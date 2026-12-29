@@ -14,6 +14,7 @@ PASS needs every condition in CONDITIONS:
 - inserted: some sample has the rim at the gasket, on the axis and level, at the angle that passes the notches;
 - kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level;
 - locked: through the final HOLD_S the rim is at the lock depth, on the axis and level, at the lock angle;
+- supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
 - settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest.
 INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
@@ -39,10 +40,12 @@ LOCK_DEPTH = (-0.004, 0.001)  # m, the rim's depth range when the lugs rest on t
 LOCK_ANGLE = np.radians(8.0)
 LATERAL = 0.004  # m: the rim's clearance inside the ledges is 3.5 mm.
 TILT = np.radians(6.0)
+LUG = "lug"  # The name of a portafilter lug geom, after the portafilter prefix.
+LEDGE = "ledge"  # The name of a retaining ledge geom, after the head prefix.
 DT_REL_TOL = 1e-6
 QUAT_NORM_TOL = 1e-6
 
-CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "released", "settled")
+CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "released", "settled")
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,15 @@ def _foreign(sample, head):
         if a.startswith(head.pf_prefix) and not b.startswith(head.prefix):
             return True
         if b.startswith(head.pf_prefix) and not a.startswith(head.prefix):
+            return True
+    return False
+
+
+def _supported(sample, head):
+    """True if a lug of the portafilter touches a retaining ledge of the head in this sample's contacts."""
+    lug, ledge = head.pf_prefix + LUG, head.prefix + LEDGE
+    for a, b, *_ in sample:
+        if (a.startswith(lug) and b.startswith(ledge)) or (b.startswith(lug) and a.startswith(ledge)):
             return True
     return False
 
@@ -122,6 +134,7 @@ def judge(stream, contacts, head, sample_dt):
     drift = float(np.linalg.norm(pos[w] - pos[-1], axis=1).max())
     turned = float((2.0 * np.arccos(np.clip(np.abs(quat[w] @ quat[-1]), 0.0, 1.0))).max())
     touched = [i for i in range(w.start, len(s)) if _foreign(contacts[i], head)]
+    unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
     metrics = {
         "start_depth_m": float(depth[0]),
         "first_inserted_s": None if first is None else float(t[first] - t[0]),
@@ -132,6 +145,7 @@ def judge(stream, contacts, head, sample_dt):
         "final_tilt_rad": float(tilt[-1]),
         "hold_drift_m": drift,
         "hold_turn_rad": turned,
+        "unsupported_samples": len(unsupported),
         "foreign_contact_samples": len(touched),
         "tail_speed_mps": float(speed[-settle:].max()),
         "tail_turn_radps": float(turn[-settle:].max()),
@@ -141,6 +155,7 @@ def judge(stream, contacts, head, sample_dt):
         "inserted": first is not None,
         "kept_in": first is not None and bool((depth[first:] >= -KEEP_DEPTH).all()),
         "locked": bool(locked[w].all()),
+        "supported": not unsupported,
         "released": not touched,
         "settled": drift <= HOLD_DRIFT and turned <= HOLD_TURN and metrics["tail_speed_mps"] < SETTLE_SPEED
         and metrics["tail_turn_radps"] < SETTLE_TURN,
