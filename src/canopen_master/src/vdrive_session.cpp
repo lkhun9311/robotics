@@ -776,6 +776,9 @@ void VdriveSession::start_arm(MonoTime now) {
     fail("not active", now);
     return;
   }
+  if (!op_) {
+    return;  // Only start() calls this, with the op set.
+  }
   arm_request_ = op_->request;
   if (!(arm_request_.hold_until > now)) {
     fail("hold_until is not in the future", now);
