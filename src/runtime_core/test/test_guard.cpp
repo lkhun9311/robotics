@@ -178,6 +178,23 @@ TEST(HalGuard, ContinuousSendsUseLastSentCommandAsReference) {
   EXPECT_EQ(g.check(f.input(next, 0.0014), next), rc::GuardVerdict::kSend);
 }
 
+// The device takes one command per period, the latest one approved.
+// Commands approved faster than that move it by their sum within one period, so a step is measured
+// over the time since the last approved command when that is shorter than the period.
+TEST(HalGuard, VelocityCountsTheTimeSinceTheLastSendWhenShorterThanThePeriod) {
+  const Fixture f;
+  rc::HalGuard<kN> g{config(), limits()};
+  EXPECT_EQ(g.check(f.input(kNow, 0.0009), kNow), rc::GuardVerdict::kSend);
+  // 0.0009 rad more, 0.1 ms later: 9 rad/s, though it is 0.9 rad/s over one period.
+  const rc::MonoTime soon = kNow + rc::Duration{100'000};
+  EXPECT_EQ(g.check(f.input(soon, 0.0018), soon), rc::GuardVerdict::kVelocityLimit);
+  // Half the step in half the period keeps within v_max and still goes out.
+  rc::HalGuard<kN> g2{config(), limits()};
+  EXPECT_EQ(g2.check(f.input(kNow, 0.00045), kNow), rc::GuardVerdict::kSend);
+  const rc::MonoTime half = kNow + rc::Duration{500'000};
+  EXPECT_EQ(g2.check(f.input(half, 0.0009), half), rc::GuardVerdict::kSend);
+}
+
 TEST(HalGuard, AfterABlockTheReferenceIsFeedbackAtRest) {
   const Fixture f;
   rc::HalGuard<kN> g{config(), limits()};

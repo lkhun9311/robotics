@@ -68,6 +68,11 @@ struct GuardInput {
 // command (spec §6.2).
 // Every check must pass; blocking is the default.
 // After any blocked cycle, the next send is measured against feedback at rest.
+// The device takes the latest approved command once per period, so a step approved sooner than one
+// period after the last send is held to vel_max over the time actually elapsed: faster writers
+// cannot add up steps past vel_max within one period.
+// Acceleration still uses the period, so jitter in a 1/period cadence does not read as
+// acceleration.
 template <std::size_t N>
 class HalGuard {
  public:
@@ -95,6 +100,7 @@ class HalGuard {
     if (verdict == GuardVerdict::kSend) {
       last_position_ = in.setpoint.position;
       last_velocity_ = candidate_velocity_;
+      last_sent_at_ = now;
       has_reference_ = true;
     } else {
       has_reference_ = false;
@@ -132,10 +138,20 @@ class HalGuard {
     const std::array<double, N>& ref_q = has_reference_ ? last_position_ : in.feedback_position;
     std::array<double, N> ref_v{};
     if (has_reference_) ref_v = last_velocity_;
+    double dt_velocity = dt;
+    if (has_reference_) {
+      const Duration since = now - last_sent_at_;
+      if (since < config_.period) {
+        dt_velocity = static_cast<double>(since.ns > 0 ? since.ns : 1) * 1e-9;
+      }
+    }
     for (std::size_t i = 0; i < N; ++i) {
-      const double v = (in.setpoint.position[i] - ref_q[i]) / dt;
+      const double step = in.setpoint.position[i] - ref_q[i];
+      const double v = step / dt;
       if (!std::isfinite(v)) return GuardVerdict::kNonFinite;
-      if (std::abs(v) > limits_.vel_max[i] + kEps) return GuardVerdict::kVelocityLimit;
+      if (std::abs(step) / dt_velocity > limits_.vel_max[i] + kEps) {
+        return GuardVerdict::kVelocityLimit;
+      }
       const double a = (v - ref_v[i]) / dt;
       if (!std::isfinite(a)) return GuardVerdict::kNonFinite;
       if (std::abs(a) > limits_.acc_max[i] + kEps) return GuardVerdict::kAccelerationLimit;
@@ -148,6 +164,7 @@ class HalGuard {
   JointLimits<N> limits_;
   ExpiryPredicate expired_;
   bool has_reference_{false};
+  MonoTime last_sent_at_{};
   std::array<double, N> last_position_{};
   std::array<double, N> last_velocity_{};
   std::array<double, N> candidate_velocity_{};
