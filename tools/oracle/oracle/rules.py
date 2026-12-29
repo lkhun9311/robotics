@@ -114,7 +114,8 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
     open_fault: dict | None = None
     sent: dict[int, dict] = {}
     resolved: set[int] = set()
-    redelivered: set[int] = set()
+    # Redeliveries still waiting for an outcome, counted per seq: each one needs its own.
+    redelivered: dict[int, int] = {}
 
     def open_obligation(t: int, latched: bool) -> dict:
         # A fault ends the current execution even if production never reports a revoke:
@@ -220,15 +221,15 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
             if seq not in resolved:
                 fails.append(f"t={t}: redelivery of seq {seq} that was never delivered")
             else:
-                redelivered.add(seq)
+                redelivered[seq] = redelivered.get(seq, 0) + 1
         elif kind in ("command_applied", "command_rejected_drive"):
             seq = e["seq"]
             if seq not in sent:
                 fails.append(f"t={t}: {kind} for seq {seq} that was never sent")
                 continue
             if seq in resolved:
-                if seq in redelivered:
-                    redelivered.discard(seq)
+                if redelivered.get(seq, 0) > 0:
+                    redelivered[seq] -= 1
                     if kind == "command_applied":
                         fails.append(f"t={t}: redelivered command applied (seq {seq})")
                 else:
@@ -264,8 +265,9 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
     unresolved = [seq for seq in sent if seq not in resolved]
     if unresolved:
         incomplete.append(f"{len(unresolved)} command_sent without drive outcome")
-    if redelivered:
-        incomplete.append(f"{len(redelivered)} redelivered command(s) without outcome")
+    waiting = sum(redelivered.values())
+    if waiting:
+        incomplete.append(f"{waiting} redelivered command(s) without outcome")
     violations, missing = check_obligations(begin["scenario"], events, deadline)
     fails += violations
     incomplete += missing

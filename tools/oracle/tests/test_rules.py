@@ -129,6 +129,22 @@ def test_redelivered_command_may_only_be_rejected():
     assert v.result == FAIL and reasons(v, "redelivered command applied")
 
 
+def test_each_redelivery_needs_its_own_outcome():
+    events = base()
+    events[4:4] = [ev(15 * MS, "command_redelivered", seq=1), ev(16 * MS, "command_redelivered", seq=1),
+                   rejected(16 * MS, reason="stale_session")]
+    v = judge(events)
+    assert v.result == INCONCLUSIVE and reasons(v, "redelivered command(s) without outcome")
+
+
+def test_two_redeliveries_each_rejected_pass():
+    events = base()
+    events[4:4] = [ev(15 * MS, "command_redelivered", seq=1), ev(16 * MS, "command_redelivered", seq=1),
+                   rejected(16 * MS, reason="stale_session"), rejected(17 * MS, reason="stale_session")]
+    v = judge(events)
+    assert v.result == PASS, v.reasons
+
+
 def test_foreign_clock_is_inconclusive_not_fail():
     # The apply would look expired, but times from another clock cannot prove anything.
     events = base()
