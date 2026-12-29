@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <initializer_list>
+#include <vector>
 
 #include "manager_fixture/scenario_checks.hpp"
 
@@ -145,4 +147,33 @@ TEST(ScenarioChecks, StaleRefusalsFailOnAnyOtherRefusal) {
               mf::StaleRefusals::Next::kFailed)
         << "a second rejection hides one";
   }
+}
+
+namespace {
+
+const rc::MonoTime kRunUntil{kSentAt + 500'000'000};
+
+// A status the controller produced at `controller_ns` with this verdict.
+mi::Status evaluated(std::int64_t controller_ns, std::uint8_t verdict, bool fresh = true) {
+  mi::Status s = blocked();
+  s.controller_ns = controller_ns;
+  s.hal_verdict = verdict;
+  s.hal_eval_ok = fresh;
+  return s;
+}
+
+void poll(mf::PermitBlock& b, std::initializer_list<mi::Status> statuses) {
+  const std::vector<mi::Status> v(statuses);
+  b.on_poll(v);
+}
+
+}  // namespace
+
+// A status produced before the foreign permit went out but read after it is not its block.
+TEST(ScenarioChecks, PermitBlockCountsOnlyStatusesProducedAfterTheSend) {
+  mf::PermitBlock b;
+  poll(b, {evaluated(kSentAt - 2'000'000, 0)});
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  poll(b, {evaluated(kSentAt - 1'000'000, mf::kHalIdentityMismatch)});
+  EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt} + mf::kBlockEvidence), mf::BlockOutcome::kNotObserved);
 }

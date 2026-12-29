@@ -425,7 +425,9 @@ class Scenario {
         phase_ = Phase::kBlocked;
         const auto out = core_.foreign_permit(t);
         if (out.empty() || !link_.send(out)) return fail("send_failed", t);
-        block_.sent(core_.authority(), t, started_ + run_for_);
+        // Read after the send, so no status of a cycle that began before the permit was written
+        // counts.
+        block_.sent(core_.authority(), now(), started_ + run_for_);
         return Result::kRunning;
       }
     }

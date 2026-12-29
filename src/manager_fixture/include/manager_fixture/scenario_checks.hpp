@@ -76,8 +76,10 @@ class PermitBlock {
  public:
   // The statuses one poll read, oldest first.
   void on_poll(std::span<const manager_ipc::Status> statuses);
-  // The foreign permit went out at `at` while `armed` was the adopted identity, and the scenario's
-  // duration ends at `run_until`.
+  // The foreign permit was written to the link by `at` while `armed` was the adopted identity, and
+  // the scenario's duration ends at `run_until`.
+  // `at` is host CLOCK_MONOTONIC, the clock of Status.controller_ns, so only a status from a
+  // controller cycle that began after the send is taken as the block.
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
   BlockOutcome outcome(runtime_core::MonoTime now) const;
@@ -87,7 +89,6 @@ class PermitBlock {
   bool seen_{false};
   manager_ipc::AuthorityId armed_{};
   std::int64_t cutoff_ns_{0};
-  std::int64_t newest_ns_{0};
   runtime_core::MonoTime run_until_{};
   runtime_core::MonoTime evidence_by_{};
 };

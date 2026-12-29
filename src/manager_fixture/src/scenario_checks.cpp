@@ -58,17 +58,14 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
 void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
   if (statuses.empty()) return;
   const mi::Status& s = statuses.back();
-  if (!sent_) {
-    newest_ns_ = s.controller_ns;
-    return;
-  }
+  if (!sent_) return;
   seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
 }
 
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
   sent_ = true;
   armed_ = armed;
-  cutoff_ns_ = newest_ns_;
+  cutoff_ns_ = at.ns;
   run_until_ = run_until;
   evidence_by_ = at + kBlockEvidence;
 }
