@@ -208,6 +208,7 @@ class PeerDriver : public canopen::FiberDriver {
     emit("boot", node_field(id()) + ",\"state\":" + std::to_string(static_cast<int>(st)) +
                      ",\"es\":\"" + lely_peer::json_escape(es_text) + "\",\"what\":\"" +
                      lely_peer::json_escape(what) + "\"");
+    last_boot_es_ = es;
     ++boots_;
     if (id() != run_.node || started_ || !is_node_scenario(run_.scenario)) {
       return;
@@ -630,6 +631,13 @@ class PeerDriver : public canopen::FiberDriver {
                                std::to_string(static_cast<int>(step.cs)));
         return;
       }
+      // A reset is followed by a new boot, and that boot must succeed.
+      if (!step.state && last_boot_es_ != 0) {
+        run_.finish(false, "the boot of node " + std::to_string(id()) + " after NMT command " +
+                               std::to_string(static_cast<int>(step.cs)) + " failed: es '" +
+                               std::string(1, last_boot_es_) + "'");
+        return;
+      }
     }
     run_.finish(true, num("commands", commands) + num("states", states_) +
                           num("boots", static_cast<std::int64_t>(boots_)));
@@ -781,6 +789,7 @@ class PeerDriver : public canopen::FiberDriver {
   canopen::NmtState state_ = canopen::NmtState::BOOTUP;
   std::int64_t states_ = 0;
   std::uint64_t boots_ = 0;
+  char last_boot_es_ = 0;  // The error status of the latest boot; 0 when it succeeded.
   std::uint16_t statusword_ = 0;
   std::vector<std::uint16_t> statuswords_;
   std::uint16_t applied_seq_ = 0;

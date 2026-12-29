@@ -67,7 +67,8 @@ def test_peer_scenarios_run(scenario, start_bank, proxy, start_peer, inject_clie
         states = [e["state"] for e in peer.of("state", node=NODE)]
         for st in (OPERATIONAL, STOPPED, PRE_OPERATIONAL):
             assert st in states, (st, states)
-        assert len([e for e in peer.of("boot", node=NODE)]) >= 3, peer.of("boot", node=NODE)
+        boots = peer.of("boot", node=NODE)
+        assert len(boots) >= 3 and all(e["es"] == "" for e in boots), boots
 
     elif scenario == "sdo_suite":
         peer, done = run_scenario(start_peer, "sdo_suite", node=NODE)
@@ -197,6 +198,29 @@ def test_commit_and_enable_reports_the_statusword_read_by_sdo(start_bank, start_
     exit_record = proxy.stop()
     if not exit_record["rules"] or exit_record["rules"][0]["dropped"] == 0:
         inconclusive(f"the rule dropped no TPDO1: {exit_record['rules']}")
+
+
+def test_nmt_sequence_with_a_failed_reboot_fails(start_bank, start_proxy, start_peer):
+    """The boot after Reset Communication fails (the answer to its upload of 0x1000 arrives with
+    another device type, so Lely's boot reports an error status): the scenario must fail, not
+    count the failed boot as a reboot."""
+    # Occurrence 0 of 0x583 answers the first boot's upload of 0x1000; occurrence 1 the reboot's.
+    # A dropped request is only retried, so the answer is corrupted instead (byte 4: the value).
+    proxy = start_proxy(
+        rules=f"d2h 0x{0x580 + NODE:03X}/0x7FF every 1000 offset 1 corrupt 4 0x01\n")
+    bank = start_bank()
+    bank.trace.wait_for(lambda r: r.get("event") == "start", 2, "bank start record")
+    peer = start_peer("nmt_sequence", node=NODE)
+    peer.wait_for(lambda e: e.get("event") in ("scenario_done", "scenario_failed"),
+                  PEER_DEADLINE_S + 5, "end of scenario nmt_sequence")
+    rc = peer.wait_exit(timeout=5)
+    exit_record = proxy.stop()
+    boots = peer.of("boot", node=NODE)
+    if [r["corrupted"] for r in exit_record["rules"]] != [1] or not any(e["es"] for e in boots):
+        inconclusive(f"no failed reboot: rules {exit_record['rules']}, boots {boots}")
+    assert not peer.of("scenario_done"), (boots, peer.of("scenario_done"))
+    failed = peer.of("scenario_failed")
+    assert rc == 1 and len(failed) == 1 and "boot" in failed[0]["reason"], (rc, failed, boots)
 
 
 def wait_booted(peer):
