@@ -1425,5 +1425,50 @@ TEST(Core, CountsVerdictsOnAForeignPermit) {
   EXPECT_EQ(counts(), Counts(1, 1));
 }
 
+// An accepted record that names another seq than the previous update's write is a verdict on no
+// known write: Status counts it as unattributed, and its verdict as neither send nor refusal.
+TEST(Core, RecordOfAnotherSeqIsUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto record = [&](std::uint64_t ordinal, std::uint64_t seq, std::int64_t ms) {
+    const auto ns = static_cast<std::uint64_t>(at_ms(ms).ns);
+    return EvalRecord{ordinal, seq, ns, send, hc::evaluation_digest(ordinal, seq, ns, send)};
+  };
+  rig.view_.eval = record(5, seq_of(h.hold), 10);
+  rig.update(at_ms(10));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  rig.view_.eval = record(6, seq_of(rig.last_), 20);
+  rig.update(at_ms(20));
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 0U) << "the previous write's record";
+  rig.view_.eval = record(7, seq_of(rig.last_) + 5, 30);
+  rig.update(at_ms(30));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 1U);
+  EXPECT_EQ(rig.core().status().hal_eval_gaps, 0U) << "the ordinals have no gap";
+}
+
+// Ordinals that restart (the HAL activated again) lose the verdicts between the last record read
+// and the restart, so the first record of the new activation counts as unattributed.
+TEST(Core, RestartedOrdinalsAreUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto record = [&](std::uint64_t ordinal, std::int64_t ms) {
+    const std::uint64_t seq = seq_of(rig.last_);
+    const auto ns = static_cast<std::uint64_t>(at_ms(ms).ns);
+    return EvalRecord{ordinal, seq, ns, send, hc::evaluation_digest(ordinal, seq, ns, send)};
+  };
+  rig.view_.eval = record(40, 10);
+  rig.update(at_ms(10));
+  rig.view_.eval = record(41, 20);
+  rig.update(at_ms(20));
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 0U);
+  rig.view_.eval = record(1, 30);
+  rig.update(at_ms(30));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE: the restart was not taken";
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 1U);
+}
+
 }  // namespace
 }  // namespace trajectory_core::testing

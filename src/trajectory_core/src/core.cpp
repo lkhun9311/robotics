@@ -412,11 +412,15 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   const bool eval_ok = sealed && (!eval_baseline_ || (newer && e.ns >= last_eval_.ns) || restarted);
   if (eval_ok) {
     if (eval_baseline_ && newer && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
+    // Past the baseline, a record of no known write leaves some verdict unknown: another seq than
+    // the previous update's write, or a restart, which loses the verdicts before it.
+    const bool attributed = write_seen_ && e.seq == write_seq_;
+    if (eval_baseline_ && (restarted || !attributed)) ++unattributed_;
     eval_baseline_ = true;
     last_eval_ = e;
     // The record is the HAL's verdict on the previous update's write when it names that write's
     // seq; only then is the permit it judged known.
-    if (write_seen_ && write_foreign_ && e.seq == write_seq_) {
+    if (attributed && write_foreign_) {
       const auto v = static_cast<hc::HalVerdict>(e.verdict);
       if (v == hc::HalVerdict::kSend) ++sends_foreign_;
       if (v == hc::HalVerdict::kIdentityMismatch) ++refusals_foreign_;
@@ -639,6 +643,7 @@ mi::Status ControllerCore::status() const {
   s.hal_eval_gaps = eval_gaps_;
   s.hal_sends_foreign = sends_foreign_;
   s.hal_refusals_foreign = refusals_foreign_;
+  s.hal_evals_unattributed = unattributed_;
   s.hal_arm_state = last_view_.arm_state;
   s.hal_armed_request_id = last_view_.armed_request_id;
   s.hal_applied_seq = last_view_.applied_seq;

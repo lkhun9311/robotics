@@ -243,7 +243,8 @@ class ControllerCore {
   // setpoint (Status.hal_sends_foreign, hal_refusals_foreign).
   std::uint64_t sends_foreign_{0};
   std::uint64_t refusals_foreign_{0};
-  std::uint64_t write_seq_{0};              // the seq of the last update's write, if write_seen_
+  std::uint64_t unattributed_{0};  // records of no known write (Status.hal_evals_unattributed)
+  std::uint64_t write_seq_{0};     // the seq of the last update's write, if write_seen_
   runtime_core::MonoTime last_fresh_at_{};  // when the last fresh transaction was written
   runtime_core::MonoTime end_limit_{};
   runtime_core::MonoTime last_goal_sample_{};
