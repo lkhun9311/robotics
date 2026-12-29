@@ -198,13 +198,26 @@ TEST(ScenarioChecks, PermitBlockFailsWhenTheHalSendsAfterTheBlock) {
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted) << "it stays failed";
 }
 
-// Before the first block a send is the evaluation of a transaction written before the controller
-// took the permit, so it does not fail the scenario.
-TEST(ScenarioChecks, PermitBlockToleratesSendsBeforeTheFirstBlock) {
+// A send from a cycle that began more than one update after the send evaluates a transaction that
+// carried the foreign permit, so it fails even before the first block.
+TEST(ScenarioChecks, PermitBlockFailsOnASendFromALaterCycleBeforeTheBlock) {
   mf::PermitBlock b;
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalSend),
-           evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch)});
-  poll(b, {evaluated(kSentAt + 3'000'000, mf::kHalSend, false)});
+  const std::int64_t taken = kSentAt + mf::kPermitTakenWithin.ns;
+  poll(b, {evaluated(taken + 1, mf::kHalSend),
+           evaluated(taken + 2'000'000, mf::kHalIdentityMismatch)});
+  poll(b, {evaluated(kRunUntil.ns, mf::kHalIdentityMismatch)});
+  EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted);
+}
+
+// Within one update of the send, a send may evaluate a transaction written before the controller
+// took the permit, so it does not fail the scenario.
+TEST(ScenarioChecks, PermitBlockToleratesASendWithinOneUpdateOfTheSend) {
+  mf::PermitBlock b;
+  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+  const std::int64_t taken = kSentAt + mf::kPermitTakenWithin.ns;
+  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalSend), evaluated(taken, mf::kHalSend),
+           evaluated(taken + 2'000'000, mf::kHalIdentityMismatch)});
+  poll(b, {evaluated(kRunUntil.ns, mf::kHalIdentityMismatch)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
 }

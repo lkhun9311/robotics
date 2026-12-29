@@ -60,11 +60,12 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
   if (!sent_) return;
   // Every status, not only the newest: a later one of the same poll may carry no fresh evaluation.
   for (const mi::Status& s : statuses) {
-    // After the block, the controller relays only the foreign permit (renewal stopped with it), so
-    // a fresh send is the HAL accepting motion under it.
-    if (seen_ && s.controller_ns > cutoff_ns_ && s.hal_eval_ok && s.hal_verdict == kHalSend) {
-      accepted_ = true;
-    }
+    // Status names neither the permit nor the transaction the verdict is for, so a send counts as
+    // one under the foreign permit by when its update began.
+    // After the block, or from an update that began after the permit was taken, the controller
+    // relays only the foreign permit (renewal stopped with it).
+    const bool foreign = seen_ ? s.controller_ns > cutoff_ns_ : s.controller_ns > taken_ns_;
+    if (foreign && s.hal_eval_ok && s.hal_verdict == kHalSend) accepted_ = true;
     seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
   }
 }
@@ -73,6 +74,7 @@ void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTi
   sent_ = true;
   armed_ = armed;
   cutoff_ns_ = at.ns;
+  taken_ns_ = (at + kPermitTakenWithin).ns;
   run_until_ = run_until;
   evidence_by_ = at + kBlockEvidence;
 }

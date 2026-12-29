@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 
+#include "manager_fixture/manager_core.hpp"
 #include "manager_ipc/messages.hpp"
 #include "runtime_core/time.hpp"
 
@@ -72,6 +73,10 @@ BlockOutcome block_outcome(bool block_seen, runtime_core::MonoTime now,
 
 // generation_block: how long after the foreign permit the controller has to show the HAL's block.
 inline constexpr runtime_core::Duration kBlockEvidence = runtime_core::milliseconds(1000);
+// The update that takes the foreign permit begins within one update and the I/O thread's 1 ms poll
+// of the send (the T + 1 ms detection allowance of D20).
+// The HAL's verdict on that update's write is read in the next update.
+inline constexpr runtime_core::Duration kPermitTakenWithin{kPeriod.ns + 1'000'000};
 
 // generation_block from its first status to its end, fed every status the manager reads.
 class PermitBlock {
@@ -84,9 +89,10 @@ class PermitBlock {
   // controller cycle that began after the send is taken as the block.
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
-  // kAccepted from the first fresh send after the block, whatever follows.
-  // A send before the first block is taken as the evaluation of a transaction written before the
-  // controller took the permit, which Status cannot tell apart from an accepted foreign permit.
+  // kAccepted from the first fresh send after the block, or from an update that began more than
+  // kPermitTakenWithin after the send, whatever follows.
+  // An earlier send may be the verdict on a transaction written before the controller took the
+  // permit, which Status cannot tell apart from an accepted foreign permit.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
  private:
@@ -95,6 +101,7 @@ class PermitBlock {
   bool accepted_{false};
   manager_ipc::AuthorityId armed_{};
   std::int64_t cutoff_ns_{0};
+  std::int64_t taken_ns_{0};
   runtime_core::MonoTime run_until_{};
   runtime_core::MonoTime evidence_by_{};
 };
