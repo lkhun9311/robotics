@@ -34,6 +34,7 @@
 #include "hardware_interface/types/hardware_component_params.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
 #include "permit_trajectory_controller/controller.hpp"
+#include "permit_trajectory_controller/io_thread.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
@@ -544,6 +545,9 @@ TEST(ControllerWithDirectArmHw, GenerationMismatchRefusedAtHal) {
     }
   }
   mi::Status newest{};
+  // The I/O thread sends at most one status per kStatusPeriod of the fake clock, which the last
+  // cycle may have used up; past it, the newest status is sent whatever the thread's timing.
+  advance(ptc::kStatusPeriod);
   EXPECT_TRUE(eventually([&] {
     for (const auto& r : m.statuses()) newest = r.status;
     return newest.hal_refusals_foreign == refused;
