@@ -1575,8 +1575,23 @@ TEST(PermitTrajectoryController, CleanupDropsTheLinkBeforeExit) {
   EXPECT_EQ(unum(down, "old_epoch"), 1U);
   EXPECT_EQ(unum(down, "new_epoch"), 2U);
   EXPECT_EQ(kind(lines.back()), "\"exit\"");
-  // Nothing produced after finish() is pushed where nobody writes it: it is refused and counted.
-  EXPECT_EQ(rig.c().trace_refused(), 0U);
+}
+
+// A record produced once the I/O thread is ending is not pushed where nobody writes it.
+// It is refused and counted.
+TEST(PermitTrajectoryController, ATraceRecordAfterTheThreadEndsIsRefusedAndCounted) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  ASSERT_EQ(rig.c().trace_refused(), 0U) << "INCONCLUSIVE: refused before the test";
+  {
+    // The held thread cannot end within the join, so shutdown fails with the thread stopping.
+    HookScope hold;
+    ASSERT_TRUE(eventually([] { return g_held.load() == 1; })) << "INCONCLUSIVE: thread not held";
+    std::ignore = rig.c().get_node()->shutdown();
+    rig.update();
+    EXPECT_GT(rig.c().trace_refused(), 0U) << "a record after the thread stopped was not refused";
+  }
 }
 
 TEST(PermitTrajectoryController, LinkDownPrecedesRevocationCycle) {
