@@ -11,7 +11,8 @@ find_package(manager_ipc REQUIRED)
 add_library(manager_core
   src/json_trace.cpp
   src/manager_core.cpp
-  src/plan.cpp)
+  src/plan.cpp
+  src/scenario_checks.cpp)
 add_library(manager_fixture::manager_fixture ALIAS manager_core)
 # Exported as manager_fixture::manager_fixture, the name every consumable package uses.
 set_target_properties(manager_core PROPERTIES EXPORT_NAME manager_fixture)

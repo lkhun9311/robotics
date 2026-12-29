@@ -28,6 +28,7 @@
 
 #include "manager_fixture/json_trace.hpp"
 #include "manager_fixture/manager_core.hpp"
+#include "manager_fixture/scenario_checks.hpp"
 #include "manager_ipc/codec.hpp"
 #include "manager_ipc/link.hpp"
 
@@ -336,18 +337,30 @@ class Scenario {
       case Phase::kArming:
         if (core_.state() != rc::RobotState::kEnabled) return Result::kRunning;
         if (a_.scenario == "generation_switch" && rearmed_) {
-          // g2 is adopted: the g1 trajectory replayed, then a fresh one under g1's identity.
-          rejected_before_ = s->rejected;
-          if (send(core_.resend_trajectory(g1_trajectory_, t), Phase::kStale) == Result::kFailed) {
-            return Result::kFailed;
-          }
-          return send(core_.stale_authority_trajectory(t), Phase::kStale);
+          // g2 is adopted: the g1 trajectory replayed first.
+          // The fresh one under g1's identity follows once the replay's refusal is seen.
+          const auto out = core_.resend_trajectory(g1_trajectory_, t);
+          if (!out.empty()) stale_.replay_sent(s->rejected, out.front().header.msg_seq);
+          return send(out, Phase::kStale);
         }
         return go(target_, t);
       case Phase::kStale:
-        // Both refused by the controller (kReplay, kIdentityMismatch) before g2 moves.
-        if (s->rejected < rejected_before_ + 2) return Result::kRunning;
-        return go(target2_, t);
+        // Each refused by the controller for its own reason (kReplay, kIdentityMismatch) before g2
+        // moves.
+        switch (stale_.on_status(*s)) {
+          case mf::StaleRefusals::Next::kWait:
+            return Result::kRunning;
+          case mf::StaleRefusals::Next::kSendStale: {
+            const auto out = core_.stale_authority_trajectory(t);
+            if (!out.empty()) stale_.stale_sent(s->rejected, out.front().header.msg_seq);
+            return send(out, Phase::kStale);
+          }
+          case mf::StaleRefusals::Next::kDone:
+            return go(target2_, t);
+          case mf::StaleRefusals::Next::kFailed:
+            return fail(stale_.failure(), t);
+        }
+        return Result::kRunning;
       case Phase::kMoving:
         return moving(*s, t);
       case Phase::kBlocked:
@@ -436,6 +449,7 @@ class Scenario {
   std::uint64_t g1_trajectory_{0};
   std::uint64_t rejected_before_{0};
   std::uint64_t points_past_{0};
+  mf::StaleRefusals stale_;
 };
 
 int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
