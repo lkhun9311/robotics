@@ -288,3 +288,21 @@ def test_resolver_names_a_missing_range(tmp_path):
     path.write_text(_MJCF_WITHOUT_RANGE)
     with pytest.raises(ValueError, match=r"joint 'j1' has no 'range', on the element or in class chain \['arm'"):
         _resolve_mjcf(path)
+
+
+def test_robotiq_folder_is_installed_and_matches_its_sums(share):
+    import hashlib
+
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    installed = share / "mjcf" / "robotiq_2f85"
+    sums = {}
+    for line in (repo / "models" / "robotiq_2f85" / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split(maxsplit=1)
+        sums[name] = digest
+    wanted = [name for name in sums if name == "2f85.xml" or name.startswith("assets/")]
+    assert "2f85.xml" in wanted and len(wanted) > 1
+    for name in wanted:
+        path = installed / name
+        assert path.is_file(), name
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sums[name], name
+    assert (installed / "LICENSE").is_file()
