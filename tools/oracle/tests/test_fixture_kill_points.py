@@ -7,6 +7,8 @@ renews it once per Status.
 The fixture's hidden kill hook (environment MANAGER_FIXTURE_KILL_AT=<point>:<n>) sends it SIGKILL
 at the n-th permit: before its permit_issued record is written, between the write and the send,
 or after the send.
+A third field, <point>:<n>:<lease_ms>, sets the lease: renewals must not stop because a loaded
+host stalled one side past the contract's 48 ms lease, since that is not what is tested here.
 For n = 1..20 at each point: every Permit the peer received has its permit_issued record, the
 records show exactly where the kill hit, and the trace has at most one partial line (the last).
 Every child is reaped inside its run.
@@ -34,6 +36,10 @@ HOLDING = 2
 ARMED = 2
 FORWARDED = 1000
 RUNS = 20
+# Longer than the contract's 48 ms lease: a stall a loaded host can give either process.
+PAUSE = 0.2
+# The lease the fixture issues here, longer than a whole run, so no stall expires a permit.
+LEASE_MS = 60_000
 
 
 def _binary() -> str:
@@ -90,8 +96,11 @@ def test_receive_keeps_reading_past_a_reset_to_the_end():
         theirs.close()
 
 
-def _run(tmp_path, point, n):
-    """One fixture run killed at `point` for the n-th permit; returns (permits, trace path)."""
+def _run(tmp_path, point, n, pause_after=None):
+    """One fixture run killed at `point` for the n-th permit; returns (permits, trace path).
+
+    With `pause_after`, the test sends no status for PAUSE seconds once that many permits came.
+    """
     work = tmp_path / f"{point}-{n}"
     work.mkdir()
     path = work / "s"
@@ -100,7 +109,7 @@ def _run(tmp_path, point, n):
     server.bind(str(path))
     server.listen(1)
     server.settimeout(5)
-    env = dict(os.environ, MANAGER_FIXTURE_KILL_AT=f"{point}:{n}")
+    env = dict(os.environ, MANAGER_FIXTURE_KILL_AT=f"{point}:{n}:{LEASE_MS}")
     proc = subprocess.Popen(
         [_binary(), "--ipc", str(path), "--scenario", "normal", "--trace", str(trace),
          "--target", "0.3,0,0,0,0,0", "--duration-ms", "20000"], env=env)
@@ -117,6 +126,7 @@ def _run(tmp_path, point, n):
         last_status = 0.0
         closed = False
         sending = True
+        paused_until = None
         while not closed and time.monotonic() < deadline:
             datagrams, closed = _receive(conn)
             for data in datagrams:
@@ -131,6 +141,11 @@ def _run(tmp_path, point, n):
                     permits.append((link_session, msg_seq, *PERMIT_PAYLOAD.unpack_from(body)))
             if closed:
                 break
+            if paused_until is None and pause_after is not None and len(permits) >= pause_after:
+                paused_until = time.monotonic() + PAUSE
+            if paused_until is not None and time.monotonic() < paused_until:
+                time.sleep(0.001)
+                continue
             if sending and hello and time.monotonic() - last_status >= 0.005:
                 seq += 1
                 progress += 1
@@ -273,3 +288,20 @@ def test_sigkill_loses_no_sent_permit_record(tmp_path, point):
     for n in range(1, RUNS + 1):
         permits, trace = _run(tmp_path, point, n)
         _check(point, n, permits, trace)
+
+
+def test_a_stall_longer_than_the_contract_lease_still_reaches_the_kill(tmp_path):
+    permits, trace = _run(tmp_path, "before_write", 3, pause_after=1)
+    _check("before_write", 3, permits, trace)
+
+
+@pytest.mark.parametrize("kill_at", ["before_write:1:0", "before_write:1:", "before_write:1:x",
+                                     "before_write:1:3600001", "before_write:1:100:1",
+                                     "before_write:0:100"])
+def test_a_bad_kill_point_lease_exits_2(tmp_path, kill_at):
+    run = subprocess.run(
+        [_binary(), "--ipc", "s", "--scenario", "normal", "--trace", "t", "--target",
+         "0,0,0,0,0,0"], cwd=tmp_path, capture_output=True, timeout=30,
+        env=dict(os.environ, MANAGER_FIXTURE_KILL_AT=kill_at))
+    assert run.returncode == 2
+    assert not (tmp_path / "t").exists()

@@ -154,12 +154,17 @@ std::optional<Args> parse_args(int argc, char** argv) {
 // SIGKILL to this process at the n-th permit, before its permit_issued record is written
 // (before_write), after the record and before the send (after_write), or after the send
 // (after_send).
+// An optional third field, <point>:<n>:<lease_ms>, replaces the contract's 48 ms lease.
+// The test needs n renewals in a row, and under host load a stall of either process longer than
+// the lease expires the permit, after which it is never renewed and the kill never comes.
+// A trace with that lease declares it in scenario_begin, and the oracle refuses a lease that long.
 struct KillHook {
   enum class Point { kNone, kBeforeWrite, kAfterWrite, kAfterSend };
   Point point{Point::kNone};
   std::uint64_t n{0};
   std::uint64_t records{0};
   std::uint64_t sends{0};
+  std::optional<rc::Duration> lease;
 
   static std::optional<KillHook> from_env() {
     KillHook h;
@@ -169,8 +174,15 @@ struct KillHook {
     const auto colon = s.find(':');
     if (colon == std::string::npos) return std::nullopt;
     const std::string where = s.substr(0, colon);
-    const auto n = parse_u64(s.substr(colon + 1));
+    const auto colon2 = s.find(':', colon + 1);
+    const auto count_len = colon2 == std::string::npos ? std::string::npos : colon2 - colon - 1;
+    const auto n = parse_u64(s.substr(colon + 1, count_len));
     if (!n || *n == 0) return std::nullopt;
+    if (colon2 != std::string::npos) {
+      const auto ms = parse_u64(s.substr(colon2 + 1));
+      if (!ms || *ms == 0 || *ms > 3'600'000) return std::nullopt;
+      h.lease = rc::milliseconds(static_cast<std::int64_t>(*ms));
+    }
     if (where == "before_write") {
       h.point = Point::kBeforeWrite;
     } else if (where == "after_write") {
@@ -444,6 +456,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
   // A restarted fixture has a larger instance than any before it (v5 D7).
   config.manager = rc::ManagerInstance{a.manager.value_or(static_cast<std::uint64_t>(started.ns))};
   config.renew = !a.no_renew;
+  if (hook.lease) config.lease = *hook.lease;
   std::optional<mi::AuthorityId> copied;
   if (a.scenario == "bypass") {
     copied = copied_identity(a.copy_from);
