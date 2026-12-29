@@ -117,3 +117,61 @@ def test_redelivery_before_the_new_session_is_enabled_is_not_stale_session_evide
     # Rejected before the new permit, the redelivery may only show the old session closed, not that it is refused.
     _, missing = check("fault_reset_reenable", _recovery(redeliver_with_enable=True), DEADLINE)
     assert any("stale_session rejection" in m for m in missing)
+
+
+def _reenabled(t, session=2, generation=2):
+    # The new session after recovery: arming, ENABLED and its permit, in the order logic_sim logs them.
+    return [tr(t, "READY", "ARMING", "ENABLE_REQUEST"), tr(t, "ARMING", "ENABLED", "ARMING_CONFIRMED"),
+            ev(t, "permit_issued", manager=1, session=session, generation=generation, expires_ns=t + 48 * MS)]
+
+
+def _after_reset(*tail):
+    return [*_recovery(enable_before_reset=True), ev(30 * MS, "enable_request"), *tail,
+            ev(31 * MS, "command_sent", seq=40), ev(31 * MS, "command_applied", seq=40)]
+
+
+def test_an_earlier_stale_session_rejection_does_not_answer_a_later_redelivery():
+    # The first redelivery comes before the new permit.
+    # The second comes after it and is rejected as expired.
+    events = _after_reset(ev(30 * MS, "command_redelivered", seq=1),
+                          ev(30 * MS, "command_rejected_drive", seq=1, reason="stale_session"),
+                          *_reenabled(30 * MS), ev(30 * MS, "command_redelivered", seq=1),
+                          ev(32 * MS, "command_rejected_drive", seq=1, reason="expired"))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_redelivery_after_the_new_session_closed_does_not_count():
+    events = _after_reset(*_reenabled(30 * MS),
+                          ev(33 * MS, "permit_revoked", manager=1, session=2, generation=2),
+                          ev(35 * MS, "command_redelivered", seq=1),
+                          ev(35 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_command_sent_at_the_fault_time_but_before_it_is_pre_fault():
+    events = _after_reset(*_reenabled(30 * MS), ev(35 * MS, "command_redelivered", seq=7),
+                          ev(35 * MS, "command_rejected_drive", seq=7, reason="stale_session"))
+    fault = next(i for i, e in enumerate(events) if e["kind"] == "fault_injected")
+    events.insert(fault, ev(10 * MS, "command_sent", seq=7))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_a_permit_renewed_after_the_stall_began_is_a_violation():
+    # The harness injects the stall before the manager step, so a renewal later in that tick means no stall.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(2, "command_applied", seq=1), ev(11 * MS, "fault_injected", name="manager_stall"),
+              ev(11 * MS, "permit_issued", manager=1, session=1, generation=1, expires_ns=59 * MS),
+              ev(49 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED"), ev(50 * MS, "drive_local_stop")]
+    violations, _ = check("manager_stall", events, DEADLINE)
+    assert any("permit issued while the manager is stalled" in v for v in violations)
+
+
+def test_manager_stall_stop_logged_before_the_stall_does_not_count():
+    events = _stall(40 * MS)
+    stop = events.pop()
+    stop["t_ns"] = 30 * MS
+    events.insert(2, stop)
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no drive_local_stop after the stall" in m for m in missing)
