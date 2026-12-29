@@ -82,14 +82,14 @@ inline constexpr runtime_core::Duration kFinalAfter{kPeriod.ns + 1'000'000};
 // generation_block from its first status to its end, fed every status the manager reads.
 class PermitBlock {
  public:
-  // The statuses one poll read, oldest first.
-  void on_poll(std::span<const manager_ipc::Status> statuses);
+  // The statuses one poll read, oldest first, all read by `read_at` (host CLOCK_MONOTONIC).
+  void on_poll(std::span<const manager_ipc::Status> statuses, runtime_core::MonoTime read_at);
   // The scenario is ready to send the foreign permit from `from` on (host CLOCK_MONOTONIC).
   // The send waits for a status from an update that began kFinalAfter after `from`: it holds the
   // verdicts of every write before the wait, whose counts are then the baseline.
   void await_baseline(runtime_core::MonoTime from);
   bool baseline_ready() const;
-  // No such status by kEndEvidence after it was due: the scenario fails without sending.
+  // No such status read by kEndEvidence after it was due: the scenario fails without sending.
   bool baseline_overdue(runtime_core::MonoTime now) const;
   // The foreign permit was written to the link by `at` while `armed` was the adopted identity, and
   // the scenario's duration ends at `run_until`.
@@ -102,11 +102,15 @@ class PermitBlock {
   // kDone needs the block and a final status: from an update that began kFinalAfter after the later
   // of run_until and the send (Status.controller_ns, host CLOCK_MONOTONIC like both), evaluated,
   // with the armed identity adopted.
-  // Without both by kEndEvidence after the final status is due, and the block's evidence window, it
-  // ends kNotObserved.
+  // A final status read after kEndEvidence past its due time does not count.
+  // Without both by then it ends kNotObserved; until the refusal is seen, the block's evidence
+  // window extends that deadline.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
  private:
+  runtime_core::MonoTime baseline_due() const;
+  runtime_core::MonoTime evidence_deadline() const;
+
   bool sent_{false};
   bool awaiting_{false};
   bool baseline_{false};

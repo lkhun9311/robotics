@@ -55,7 +55,7 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
   return now >= deadline ? BlockOutcome::kNotObserved : BlockOutcome::kRunning;
 }
 
-void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
+void PermitBlock::on_poll(std::span<const mi::Status> statuses, rc::MonoTime read_at) {
   // The controller's I/O thread keeps only the newest status between sends (kStatusPeriod), so the
   // status of an update it replaced never arrives here.
   // The counters only grow, so the next status still shows a send or refusal that one counted.
@@ -63,7 +63,8 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
     if (!sent_) {
       // A status of an update that began kFinalAfter after the wait began holds the verdict on
       // every write made before the wait; the newest such status before the send is the baseline.
-      if (awaiting_ && s.controller_ns > baseline_after_ns_) {
+      // A status read once the baseline is overdue does not qualify, whenever its poll began.
+      if (awaiting_ && s.controller_ns > baseline_after_ns_ && read_at < baseline_due()) {
         baseline_ = true;
         baseline_ns_ = s.controller_ns;
         sends_at_send_ = s.hal_sends_after_foreign;
@@ -86,14 +87,16 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
     if (s.hal_eval_gaps > gaps_at_send_ || s.hal_evals_unattributed > unattributed_at_send_) {
       gap_ = true;
     }
+    // The counts of a status from an update that began after final_after_ns_ include the verdict on
+    // every write made by run_until and since the send; a send or a gap among them is caught above.
+    // It counts only when read before the evidence deadline in force before this status.
+    if (s.controller_ns > final_after_ns_ && s.hal_eval_ok && s.adopted == armed_ &&
+        read_at < evidence_deadline()) {
+      final_seen_ = true;
+    }
     // Every status, not only the newest: a later one of the same poll may no longer show the armed
     // identity adopted.
     seen_ = seen_ || shows_permit_block(s, armed_, refusals_at_send_);
-    // The counts of a status from an update that began after final_after_ns_ include the verdict on
-    // every write made by run_until and since the send; a send or a gap among them is caught above.
-    if (s.controller_ns > final_after_ns_ && s.hal_eval_ok && s.adopted == armed_) {
-      final_seen_ = true;
-    }
   }
 }
 
@@ -104,8 +107,12 @@ void PermitBlock::await_baseline(rc::MonoTime from) {
 
 bool PermitBlock::baseline_ready() const { return baseline_; }
 
+rc::MonoTime PermitBlock::baseline_due() const {
+  return rc::MonoTime{baseline_after_ns_} + kEndEvidence;
+}
+
 bool PermitBlock::baseline_overdue(rc::MonoTime now) const {
-  return awaiting_ && !baseline_ && now >= rc::MonoTime{baseline_after_ns_} + kEndEvidence;
+  return awaiting_ && !baseline_ && now >= baseline_due();
 }
 
 void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
@@ -116,13 +123,18 @@ void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTi
   evidence_by_ = at + kBlockEvidence;
 }
 
+rc::MonoTime PermitBlock::evidence_deadline() const {
+  // The final status may still come for kEndEvidence after it is due.
+  const rc::MonoTime final_by = rc::MonoTime{final_after_ns_} + kEndEvidence;
+  // The block's evidence window only waits for a refusal not yet seen.
+  if (seen_) return final_by;
+  return evidence_by_ < final_by ? final_by : evidence_by_;
+}
+
 BlockOutcome PermitBlock::outcome(rc::MonoTime now) const {
   if (accepted_) return BlockOutcome::kAccepted;
   if (gap_) return BlockOutcome::kEvalGap;
-  // The final status may still come for kEndEvidence after it is due.
-  const rc::MonoTime final_by = rc::MonoTime{final_after_ns_} + kEndEvidence;
-  return block_outcome(seen_ && final_seen_, now, run_until_,
-                       evidence_by_ < final_by ? final_by : evidence_by_);
+  return block_outcome(seen_ && final_seen_, now, run_until_, evidence_deadline());
 }
 
 }  // namespace manager_fixture

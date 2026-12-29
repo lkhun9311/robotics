@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <vector>
@@ -162,9 +163,17 @@ mi::Status counted(std::int64_t controller_ns, std::uint64_t sends, std::uint64_
   return s;
 }
 
-void poll(mf::PermitBlock& b, std::initializer_list<mi::Status> statuses) {
+// The statuses read at `read_at`.
+void poll_at(mf::PermitBlock& b, rc::MonoTime read_at, std::initializer_list<mi::Status> statuses) {
   const std::vector<mi::Status> v(statuses);
-  b.on_poll(v);
+  b.on_poll(v, read_at);
+}
+
+// The statuses read as soon as the newest of them was produced.
+void poll(mf::PermitBlock& b, std::initializer_list<mi::Status> statuses) {
+  std::int64_t newest = 0;
+  for (const mi::Status& s : statuses) newest = std::max(newest, s.controller_ns);
+  poll_at(b, rc::MonoTime{newest}, statuses);
 }
 
 // A rig whose baseline before the send had every counter at 0.
@@ -300,6 +309,36 @@ TEST(ScenarioChecks, PermitBlockTakesItsBaselineFromAStatusThatCoversTheWait) {
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
   poll(b, {counted(kSentAt + 1'000'000, 0, 1), counted(kFinalNs, 0, 1)});
   EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
+}
+
+// A status read after the baseline is overdue does not qualify, even from a poll that began in
+// time.
+TEST(ScenarioChecks, PermitBlockBaselineReadLateDoesNotQualify) {
+  const rc::MonoTime from{kSentAt - 100'000'000};
+  mf::PermitBlock b;
+  b.await_baseline(from);
+  const rc::MonoTime due = from + mf::kFinalAfter + mf::kEndEvidence;
+  ASSERT_FALSE(b.baseline_overdue(rc::MonoTime{due.ns - 1})) << "INCONCLUSIVE";
+  poll_at(b, rc::MonoTime{due.ns + 1'000'000}, {counted(from.ns + mf::kFinalAfter.ns + 1, 0, 0)});
+  EXPECT_FALSE(b.baseline_ready()) << "a late baseline let the foreign permit go out";
+  EXPECT_TRUE(b.baseline_overdue(rc::MonoTime{due.ns + 1'000'000}));
+}
+
+// Once the refusal is seen, the final status has only its own kEndEvidence grace, not the block's
+// evidence window.
+TEST(ScenarioChecks, PermitBlockFinalStatusAfterItsGraceFails) {
+  const rc::MonoTime run_until{kSentAt + 100'000'000};
+  const std::int64_t final_ns = run_until.ns + mf::kFinalAfter.ns + 1;
+  const rc::MonoTime final_by = run_until + mf::kFinalAfter + mf::kEndEvidence;
+  mf::PermitBlock b;
+  b.await_baseline(rc::MonoTime{kSentAt - 20'000'000});
+  poll(b, {counted(kSentAt - 1'000'000, 0, 0, mf::kHalSend)});
+  b.sent(kArmed, rc::MonoTime{kSentAt}, run_until);
+  poll(b, {counted(kSentAt + 20'000'000, 0, 1)});
+  EXPECT_EQ(b.outcome(final_by), mf::BlockOutcome::kNotObserved) << "no final status in its grace";
+  poll_at(b, rc::MonoTime{kSentAt + 300'000'000}, {counted(final_ns, 0, 1)});
+  EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt + 300'000'000}), mf::BlockOutcome::kNotObserved)
+      << "a final status read after its grace counted";
 }
 
 // Without such a status in time the foreign permit is never sent.

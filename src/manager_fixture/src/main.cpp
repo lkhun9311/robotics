@@ -331,7 +331,8 @@ class Scenario {
   }
 
   // Every status a poll read, before the step that follows it.
-  void observe(const std::vector<mi::Status>& statuses) { block_.on_poll(statuses); }
+  // Called right after the poll that read `statuses`, so now() is no earlier than any read.
+  void observe(const std::vector<mi::Status>& statuses) { block_.on_poll(statuses, now()); }
 
   Result step(rc::MonoTime t) {
     if (core_.failed()) return Result::kFailed;
