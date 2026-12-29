@@ -15,7 +15,9 @@ namespace manager_ipc {
 using hal_contract::AuthorityId;
 
 inline constexpr std::uint32_t kMagic = 0x50494D52;
-inline constexpr std::uint16_t kVersion = 1;
+// Version 2 grew the status payload from 272 to 296 bytes (the three HAL evidence counters).
+// A peer of another version is refused at its first datagram (DecodeError::kVersion).
+inline constexpr std::uint16_t kVersion = 2;
 inline constexpr std::size_t kHeaderSize = 48;
 inline constexpr std::size_t kJoints = 6;
 inline constexpr std::size_t kMaxPoints = 512;

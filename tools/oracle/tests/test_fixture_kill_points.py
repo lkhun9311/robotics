@@ -26,6 +26,7 @@ from oracle.bpath_schema import load_stream
 
 HEADER = struct.Struct("<IHHQQQIIQ")
 MAGIC = 0x50494D52
+VERSION = 2
 HELLO, ARM, PERMIT, REVOKE, TRAJECTORY, STATUS = range(1, 7)
 ARM_PAYLOAD = struct.Struct("<QQQqQ")
 PERMIT_PAYLOAD = struct.Struct("<QQQq")
@@ -52,7 +53,7 @@ def _status(hello, seq, arm, progress):
         now, *adopted, FORWARDED if arm else 0, request, progress, 0, *zeros, *zeros,
         FORWARDED if arm else 0, 0, now - 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         HOLDING if arm else 0, 0, ARMED if arm else 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    header = HEADER.pack(MAGIC, 1, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
+    header = HEADER.pack(MAGIC, VERSION, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
     return header + payload
 
 

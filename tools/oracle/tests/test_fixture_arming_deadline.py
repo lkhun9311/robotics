@@ -18,6 +18,7 @@ import pytest
 
 HEADER = struct.Struct("<IHHQQQIIQ")
 MAGIC = 0x50494D52
+VERSION = 2
 HELLO, ARM, STATUS = 1, 2, 6
 ARM_PAYLOAD = struct.Struct("<QQQqQ")
 STATUS_PAYLOAD = struct.Struct("<q3Q4Q6d6dQQq11QIIHHBBBB6BBB")
@@ -38,7 +39,7 @@ def _idle_status(hello, seq):
     payload = STATUS_PAYLOAD.pack(
         now, 0, 0, 0, 0, 0, 0, 0, *zeros, *zeros, 0, 0, now - 1_000_000,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    header = HEADER.pack(MAGIC, 1, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
+    header = HEADER.pack(MAGIC, VERSION, STATUS, hello[0], hello[1], seq, len(payload), 0, now)
     return header + payload
 
 
