@@ -823,13 +823,15 @@ def judge_x7(obs):
     check(not hit, f"delayed seqs actuated on node 3: {hit}")
     # No actuation with an expired deadline: each actuated seq's RPDO2 was valid at the instant
     # (D5: valid_until in microseconds mod 2^32; the deadline is open while now < valid_until).
-    valid_until = {s: judges.decode("RPDO2", d)["valid_until_us"] for _, k, s, d in device
-                   if k == 2}
+    # The copy judged is the last one of the seq that reached vcan_device before the actuation.
+    # A copy that arrived later cannot be the one the drive used.
     expired = []
     for r in bank_records(obs, "actuated", 3):
-        check(r["seq"] in valid_until, f"node 3 actuated seq {r['seq']} that has no RPDO2 on "
-                                       f"vcan_device")
-        ahead = (valid_until[r["seq"]] - (r["t_ns"] // 1000) + 2**31) % 2**32 - 2**31
+        before = [d for t, k, s, d in device if k == 2 and s == r["seq"] and t < r["t_ns"] / 1e9]
+        check(before, f"node 3 actuated seq {r['seq']} that has no RPDO2 on vcan_device before "
+                      f"the actuation")
+        valid_until = judges.decode("RPDO2", before[-1])["valid_until_us"]
+        ahead = (valid_until - (r["t_ns"] // 1000) + 2**31) % 2**32 - 2**31
         if ahead <= 0:
             expired.append((r["seq"], ahead))
     check(not expired, f"node 3 actuated with an expired deadline: {expired[:3]}")

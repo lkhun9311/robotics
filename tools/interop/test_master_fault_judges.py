@@ -494,6 +494,25 @@ def test_x7_actuation_with_an_expired_deadline_fails():
     expect(obs, "FAIL", "expired deadline")
 
 
+def test_x7_expired_deadline_hidden_by_a_later_copy_fails():
+    """Every copy of one actuated seq that reached the drive before its actuation carries an
+    expired deadline; a valid copy that arrives 1 ms after the actuation cannot be the one the
+    drive used."""
+    obs = load("X7")
+    r = bank(obs, "actuated", 3)[30]
+    expired = ((r["t_ns"] // 1000) - 10) & 0xFFFFFFFF
+    copies = [f for f in obs["device"] if f[1] == 0x303 and
+              judges.decode("RPDO2", bytes.fromhex(f[2]))["command_seq"] == r["seq"]]
+    valid = copies[0][2]
+    for f in copies:
+        d = bytearray.fromhex(f[2])
+        d[0:4] = expired.to_bytes(4, "little")
+        f[2] = d.hex()
+    obs["device"].append([r["t_ns"] / 1e9 + 0.001, 0x303, valid])
+    obs["device"].sort(key=lambda f: f[0])
+    expect(obs, "FAIL", "expired deadline")
+
+
 def test_x7_too_few_live_arrivals_is_inconclusive():
     obs = load("X7")
     obs["harness"]["rules"] = obs["harness"]["rules"].replace("window 2300 3000",
