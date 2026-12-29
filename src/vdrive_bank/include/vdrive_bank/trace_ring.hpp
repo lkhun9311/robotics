@@ -127,7 +127,8 @@ std::string to_json(const TraceRecord& record);
 
 // Bounded SPSC ring. push is called by one thread (the control thread) and pop by one other
 // (the writer); neither ever waits for the other.
-class TraceRing {
+// The padding is deliberate: each counter has its own cache line, so the threads never share one.
+class TraceRing {  // NOLINT(clang-analyzer-optin.performance.Padding)
  public:
   static constexpr std::size_t kCapacity = 4096;
 

@@ -135,6 +135,8 @@ EOF
 run_tests() {
   local base=$1
   local rc=0 found
+  # Result files of an earlier run in the same build volume would otherwise count toward the floor.
+  colcon test-result --test-result-base "$base" --delete-yes > /dev/null
   colcon test --base-paths src --build-base "$base" --install-base "install/${base#build/}" \
     --return-code-on-test-failure || rc=$?
   colcon test-result --test-result-base "$base" --verbose | tee "$base/test-result.txt"
@@ -175,9 +177,10 @@ colcon build --base-paths src --build-base build/image --install-base install/im
 echo "== exported targets (an outside consumer at the compiler's default C++ standard) =="
 # The consumer sets no standard of its own: whatever its headers need must come from the
 # imported targets (INTERFACE_COMPILE_FEATURES).
-# One executable per package includes every installed public header of that package and links only
-# that package's target, so a header that needs a package its Config does not find_dependency fails
-# here instead of passing because the consumer happened to link it too.
+# One CMake project per package includes every installed public header of that package and links
+# only that package's target.
+# A separate project matters: in a shared one, an earlier find_package would already have found the
+# dependency a later package's Config forgot to find_dependency, and the omission would pass.
 # Test utilities are not library headers and are not included: hal_contract/testing/ (the gtest
 # contract suite) and canopen_master/testing/ (the in-memory drive bus, which needs drive_core,
 # a test dependency of canopen_master only).
@@ -186,23 +189,22 @@ rm -rf "$consumer"
 mkdir -p "$consumer"
 CONSUMED=(runtime_core canopen_codec drive_core socketcan_io vdrive_bank bus_fault_proxy hal_contract
   direct_backend canopen_master canopen_backend manager_ipc trajectory_core manager_fixture)
-{
-  echo 'cmake_minimum_required(VERSION 3.22)'
-  echo 'project(export_consumer LANGUAGES CXX)'
-  for pkg in "${CONSUMED[@]}"; do
-    echo "find_package($pkg REQUIRED)"
-    echo "add_executable(consumer_$pkg main_$pkg.cpp)"
-    echo "target_link_libraries(consumer_$pkg PRIVATE $pkg::$pkg)"
-  done
-} > "$consumer/CMakeLists.txt"
 for pkg in "${CONSUMED[@]}"; do
+  mkdir -p "$consumer/$pkg"
+  {
+    echo 'cmake_minimum_required(VERSION 3.22)'
+    echo "project(consumer_$pkg LANGUAGES CXX)"
+    echo "find_package($pkg REQUIRED)"
+    echo "add_executable(consumer_$pkg main.cpp)"
+    echo "target_link_libraries(consumer_$pkg PRIVATE $pkg::$pkg)"
+  } > "$consumer/$pkg/CMakeLists.txt"
   {
     (cd "install/release/$pkg/include" &&
       find . -name '*.hpp' -not -path './hal_contract/testing/*' -not -path './canopen_master/testing/*' |
       sort | sed 's|^\./\(.*\)|#include "\1"|')
     echo 'int main() { return 0; }'
-  } > "$consumer/main_$pkg.cpp"
-  if ! grep -q '^#include' "$consumer/main_$pkg.cpp"; then
+  } > "$consumer/$pkg/main.cpp"
+  if ! grep -q '^#include' "$consumer/$pkg/main.cpp"; then
     echo "FAIL: exported targets: no installed header of $pkg" >&2
     exit 1
   fi
@@ -212,8 +214,11 @@ done
   # shellcheck disable=SC1091
   source install/release/setup.bash
   set -u
-  cmake -S "$consumer" -B "$consumer/build" -DCMAKE_BUILD_TYPE=Release > "$consumer/configure.log"
-  cmake --build "$consumer/build"
+  for pkg in "${CONSUMED[@]}"; do
+    cmake -S "$consumer/$pkg" -B "$consumer/$pkg/build" -DCMAKE_BUILD_TYPE=Release \
+      > "$consumer/$pkg/configure.log"
+    cmake --build "$consumer/$pkg/build"
+  done
 )
 echo "exported targets: ${#CONSUMED[@]} packages, each linking only its own target"
 
@@ -379,6 +384,9 @@ fi
 (
   export TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
   rc=0
+  for pkg in "${TSAN_TESTED[@]}"; do
+    colcon test-result --test-result-base "build/tsan/$pkg" --delete-yes > /dev/null
+  done
   colcon test --base-paths src "${TSAN[@]}" --packages-select "${TSAN_TESTED[@]}" \
     --return-code-on-test-failure || rc=$?
   hal_total=0
