@@ -168,19 +168,22 @@ class ObjectDictionary:
         out = []
         for i in range(1, count + 1):
             entry = self.entry(index, i)
-            value = _try(lambda: entry.default().value) if entry else None
-            if value is None:
+            default = _try(entry.default) if entry else None
+            if default is None:
                 continue
+            value = _at_node_1(default)
             out.append(Mapped(value >> 16, (value >> 8) & 0xFF, value & 0xFF))
         return out
 
 
-def _resolved_count(count: Optional[Value]) -> int:
-    # A node-relative count resolves at node-ID 1, the lowest node a value must hold for.
+def _at_node_1(value: Value) -> int:
+    # A node-relative mapping value resolves at node-ID 1, the lowest node a value must hold for.
     # validate() rejects it anyway, because the PDO would then differ from node to node.
-    if count is None:
-        return 0
-    return count.value + (1 if count.node_relative else 0)
+    return value.value + (1 if value.node_relative else 0)
+
+
+def _resolved_count(count: Optional[Value]) -> int:
+    return 0 if count is None else _at_node_1(count)
 
 
 def _try(fn):
@@ -379,7 +382,11 @@ def _check_pdos(od):
                           "so the PDO would differ from node to node")
         for i in range(1, _resolved_count(count) + 1):
             entry = od.entry(pdo.map_index, i)
-            if entry is None or _try(lambda: entry.default().value) is None:
+            default = _try(entry.default) if entry else None
+            if default is not None and default.node_relative:
+                errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} is node-relative, "
+                              "so the PDO would differ from node to node")
+            if default is None:
                 errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} "
                               "is missing or has no valid value")
         allowed = RPDO_ACCESS if pdo.kind == "rpdo" else TPDO_ACCESS

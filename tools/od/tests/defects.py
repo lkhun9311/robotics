@@ -69,6 +69,11 @@ def node_relative_mapping_count(cfg):
     _set(cfg, "1600sub0", "DefaultValue", "$NODEID+3")
 
 
+def node_relative_mapping_entry(cfg):
+    # RPDO1 entry 2 becomes $NODEID+0x20200110, which is 0x20200111 at node 1: 17 bits of a 16-bit object.
+    _set(cfg, "1600sub2", "DefaultValue", "$NODEID+0x20200110")
+
+
 # Each broken copy and the message od.validate must report for it.
 MESSAGES = {
     "map_72_bits": r"RPDO1 maps 72 bits, more than 64",
@@ -78,6 +83,7 @@ MESSAGES = {
     "nodeid_suffix_form": r"0x1014:00 DefaultValue '0x80\+\$NODEID'.*write '\$NODEID\+0x\.\.\.'",
     "mapping_gap": r"RPDO1 entry 2 at 0x1600:02 is missing or has no valid value",
     "node_relative_mapping_count": r"RPDO1 entry 4 at 0x1600:04 is missing or has no valid value",
+    "node_relative_mapping_entry": r"RPDO1 entry 2 maps 0x2020:01 with 17 bits, but the object has 16",
 }
 
 
@@ -89,6 +95,7 @@ DEFECTS = {
     "nodeid_suffix_form": nodeid_suffix_form,
     "mapping_gap": mapping_gap,
     "node_relative_mapping_count": node_relative_mapping_count,
+    "node_relative_mapping_entry": node_relative_mapping_entry,
 }
 
 

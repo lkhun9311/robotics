@@ -2,7 +2,7 @@
 """Lely `dcfchk` (dcf-tools 2.3.5) as an independent lint of the drive EDS.
 
 Which tool checks what, as observed by running `dcfchk -n 1` on each broken copy in defects.py
-(only these seven defects are calibrated; dcfchk resolves PDO mappings only far enough to look
+(only these eight defects are calibrated; dcfchk resolves PDO mappings only far enough to look
 the mapped entries up, so it never judges a mapping's direction, mappability or length):
 
   defect               dcfchk -n 1                                       od.validate
@@ -13,6 +13,7 @@ the mapped entries up, so it never judges a mapping's direction, mappability or 
   nodeid_suffix_form   catches: "invalid DefaultValue in [1014]: 0x80+$NODEID" catches
   mapping_gap          misses (exit 0)                                   catches
   node_relative_mapping_count  misses (exit 0)                           catches
+  node_relative_mapping_entry  misses (exit 0)                           catches
 
 Without `-n`, dcfchk 2.3.5 cannot resolve `$NODEID` and exits 1 with a KeyError traceback on
 every copy, the clean EDS included, so a run without a node-ID would "catch" everything and
@@ -40,6 +41,7 @@ DCFCHK = {
     "nodeid_suffix_form": "invalid DefaultValue in [1014]: 0x80+$NODEID",
     "mapping_gap": None,
     "node_relative_mapping_count": None,
+    "node_relative_mapping_entry": None,
 }
 
 
