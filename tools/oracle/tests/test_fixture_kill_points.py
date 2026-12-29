@@ -270,7 +270,12 @@ def _check(point, n, permits, trace):
     _check_lines(trace.read_text(encoding="utf-8"))
     result = load_stream(trace, "manager")
     assert result.status == "incomplete", (point, n, result.error)
+    # The requested lease is the one declared and the one every permit was issued with.
+    begin = next(r for r in result.records if r["kind"] == "scenario_begin")
+    assert begin["lease_ns"] == LEASE_MS * 1_000_000, (point, n, begin["lease_ns"])
     issued = [r for r in result.records if r["kind"] == "permit_issued"]
+    for r in issued:
+        assert r["expires_ns"] - r["t_ns"] == LEASE_MS * 1_000_000, (point, n, r)
     by_attempt = {(r["link_session"], r["msg_seq"]): r for r in issued}
     for link_session, msg_seq, manager, session, generation, expires in permits:
         record = by_attempt.get((link_session, msg_seq))
