@@ -536,7 +536,8 @@ ci::return_type PermitTrajectoryController::update(const rclcpp::Time& /*time*/,
   // Records the full ring dropped, refused while the I/O thread ended, or lost after it (exit's
   // trace_overflow counts the first and the last).
   s.trace_drops = io_->trace().dropped() + trace_refused_ + io_->write_failures();
-  io_->status().write(s);
+  // Tagged with the epoch this update ran under: the I/O thread drops it once that link is gone.
+  io_->status().write(EpochStatus{observed, s});
   return ci::return_type::OK;
 }
 

@@ -245,6 +245,27 @@ TEST(DirectBackend, ConfigureEndsAPendingArm) {
   EXPECT_FALSE(r->ok);
 }
 
+// A re-arm whose hold ends while the joints still brake fails, as on CANopen.
+// It must not commit and report success with a hold that is already over.
+TEST(DirectBackend, ReArmWhoseHoldEndsWhileBrakingFails) {
+  Rig rig;
+  for (std::uint64_t k = 1; k <= 60; ++k) {
+    rig.command(k, rig.t + rc::milliseconds(500));
+    rig.tick();
+  }
+  ASSERT_FALSE(rig.backend.inhibited()) << "INCONCLUSIVE: latched before the re-arm";
+  ASSERT_GT(std::abs(rig.backend.joint_velocity()[0]), 0.5) << "INCONCLUSIVE: not moving";
+  rig.events.clear();
+  // Braking from about 1 rad/s at a_stop takes about 100 ms, longer than this hold.
+  rig.backend.arm({++rig.ids, rig.t + rc::milliseconds(1000)},
+                  hc::ArmRequest{kId, rig.t + rc::milliseconds(20), 2}, rig.t);
+  const std::uint64_t arm = rig.ids;
+  for (int i = 0; i < 200 && rig.backend.op_state(arm) == hc::OpState::kPending; ++i) rig.tick();
+  EXPECT_EQ(rig.backend.op_state(arm), hc::OpState::kFailed);
+  EXPECT_FALSE(rig.first(db::EventKind::kCommitted).has_value());
+  EXPECT_TRUE(rig.backend.inhibited());
+}
+
 // C18: deactivate confirms each stop from fresh samples before it succeeds.
 TEST(DirectBackend, DeactivateConfirmsEveryStop) {
   Rig rig;

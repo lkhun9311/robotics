@@ -100,10 +100,7 @@ void DirectBackend::configure(const hc::OpTicket& t, rc::MonoTime now) {
            "max_feedback_age must be in [20, 30] ms (the E3a drive profile)");
     return;
   }
-  const bool stopping = std::any_of(nodes_.begin(), nodes_.end(), [](const Node& n) {
-    return n.stop == hc::StopStatus::kStopping;
-  });
-  if (stopping) {
+  if (stop_unresolved()) {
     // C18: the stop keeps its tracking until it has an outcome.
     // Configure would erase it before that, so it is refused and nothing here changes.
     set_op(t.op_id, hc::OpState::kFailed,
@@ -234,6 +231,11 @@ void DirectBackend::submit(const hc::ApprovedCommand& command, rc::MonoTime /*no
   box_ = command;
 }
 
+bool DirectBackend::stop_unresolved() const {
+  return std::any_of(nodes_.begin(), nodes_.end(),
+                     [](const Node& n) { return n.stop == hc::StopStatus::kStopping; });
+}
+
 bool DirectBackend::can_apply(rc::MonoTime valid_until, rc::MonoTime now) const {
   return valid_until > now + kStep;
 }
@@ -351,6 +353,13 @@ void DirectBackend::progress_arm(rc::MonoTime t) {
   }
   if (!all_at_rest()) return;
   const hc::ArmRequest& r = arm_op_->request;
+  // A hold already over when the joints reach rest is never committed, as on CANopen.
+  // The failed arm latches the inhibit (C17).
+  if (rc::is_expired(t, r.hold_until)) {
+    fail_arm("the hold ends before the enable is confirmed");
+    latch(t);
+    return;
+  }
   for (std::size_t i = 0; i < hc::kJoints; ++i) {
     Node& n = nodes_[i];
     emit(t, i, EventKind::kCommitted, 0.0, std::nullopt, r.id);

@@ -127,6 +127,9 @@ class ArmSystem : public hardware_interface::SystemInterface {
                                                               std::string* error) = 0;
   // True while the current cycle's backend runs a thread of its own.
   virtual bool backend_running() const { return false; }
+  // True while the current cycle's backend still confirms a stop whose outcome is not known (C18).
+  // A backend without a thread of its own is first stepped to now.
+  virtual bool stop_unresolved() { return false; }
   // Ends the backend's thread within `timeout`; true once none runs.
   virtual bool stop_backend(runtime_core::Duration /*timeout*/) { return true; }
   // The Hal (and with it the backend) is about to be destroyed.
@@ -280,6 +283,7 @@ class DirectArmHw : public ArmSystem {
   std::unique_ptr<hal_contract::Backend> make_backend(const Params& params,
                                                       std::string* error) override;
   void forget_backend() override { direct_ = nullptr; }
+  bool stop_unresolved() override;
   void advance(runtime_core::MonoTime now) override;
   std::optional<hal_contract::OpResult> await(hal_contract::OpHandle op,
                                               runtime_core::Duration timeout) override;
