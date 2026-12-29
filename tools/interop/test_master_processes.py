@@ -9,6 +9,7 @@ deadlines; latencies are printed as measurements.
 import os
 import pathlib
 
+import cia301
 from conftest import HOST_IF, NODES, RELEASE, Proc, inconclusive
 
 CLI_BIN = pathlib.Path(os.environ.get(
@@ -128,7 +129,7 @@ def test_probe_slave_fails_activation(start_probe, capture, procs):
     controlwords = [f for f in frames if RPDO3 < f[1] <= RPDO3 + 6]
     if not controlwords:
         inconclusive("the master sent no controlword at all: activation was not attempted")
-    enables = [f for f in frames if RPDO3 < f[1] <= RPDO3 + 6 and f[2][:2] == b"\x0f\x00"]
+    enables = [f for f in controlwords if cia301.is_enable_operation(f[2])]
     assert not enables, f"Enable Operation sent: {enables[:3]}"
     commands = [f for f in frames
                 if RPDO1 < f[1] <= RPDO1 + 6 or RPDO2 < f[1] <= RPDO2 + 6]

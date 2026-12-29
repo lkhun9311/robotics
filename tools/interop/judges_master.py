@@ -112,18 +112,19 @@ def replay(obs, rules, tol):
     for direction in ("h2d", "d2h"):
         seen = [0] * len(rules)
         for f in judges.source_frames(obs, direction):
+            taken = False  # Later rules still count the frame an earlier rule took.
             for i, r in enumerate(rules):
                 if r["dir"] != direction or f[1] & r["mask"] != r["id"] & r["mask"]:
                     continue
                 n = seen[i]
                 seen[i] += 1
-                if n % r["every"] != r["offset"]:
+                if taken or n % r["every"] != r["offset"]:
                     continue
                 since = f[0] - t0
                 if r["from_s"] is not None and not r["from_s"] + tol <= since < r["to_s"] - tol:
                     continue
                 matched[i].append(f)
-                break
+                taken = True
     return matched
 
 
@@ -413,10 +414,11 @@ def group_confirmed(obs):
 
 def stop_times(obs, node, t_onset):
     """The instant the drive left motion: its own policy stop (bank quick_stop) or the master's
-    Quick Stop controlword (0x02) as it appeared on vcan_device, the earlier one; None if neither."""
+    Quick Stop controlword (0x02, with any bits CiA 402 ignores) as it appeared on vcan_device,
+    the earlier one; None if neither."""
     own = [r["t_ns"] / 1e9 for r in bank_records(obs, "quick_stop", node, t0=t_onset)]
     cw = [t for t, _, d in judges.frames(obs, "device", cia301.RPDO_BASE[3] + node, t_onset)
-          if d[:2] == b"\x02\x00"]
+          if cia301.is_quick_stop(d)]
     found = own[:1] + cw[:1]
     return min(found) if found else None
 
@@ -427,7 +429,20 @@ def no_motion_after_stop(obs, t_onset, nodes=NODES):
     for n in nodes:
         t_stop = stop_times(obs, n, t_onset)
         check(t_stop is not None, f"node {n} never stopped after the onset")
-        late = bank_records(obs, "actuated", n, t0=t_stop + 0.001)
+        # The drive's own stop is on the bank's clock and in the bank's trace order, so any
+        # actuation recorded after it is late, even in the same bank call.
+        # Only the controlword's capture stamp needs the 1 ms tolerance.
+        own = bank_records(obs, "quick_stop", n, t0=t_onset)
+        after_own = []
+        if own:
+            i = next(i for i, r in enumerate(obs["bank"]) if r is own[0])
+            after_own = [r for r in obs["bank"][i + 1:] if r.get("event") == "drive" and
+                         r["kind"] == "actuated" and r["node"] == n]
+        cw = [t for t, _, d in judges.frames(obs, "device", cia301.RPDO_BASE[3] + n, t_onset)
+              if cia301.is_quick_stop(d)]
+        after_cw = bank_records(obs, "actuated", n, t0=cw[0] + 0.001) if cw else []
+        late = sorted(after_own + [r for r in after_cw if r not in after_own],
+                      key=lambda r: r["t_ns"])
         check(not late, f"node {n} actuated seq {late[0]['seq']} {late[0]['t_ns'] / 1e9 - t_stop:.4f}"
                         f" s after it stopped" if late else "")
         out[n] = t_stop
@@ -635,7 +650,8 @@ def judge_x4(obs):
 
 def judge_x5(obs):
     """Node 5's SDO answers lost from before the arm: the arm's commit times out on node 5,
-    arming reports failure, and Enable Operation (0x0F) is never sent to any node."""
+    arming reports failure, and Enable Operation (0x0F, with any bits CiA 402 ignores) is never
+    sent to any node."""
     rules, matched = fault_rules(obs)
     need(len(rules) == 1 and rules[0]["dir"] == "d2h" and rules[0]["action"] == "drop" and
          rules[0]["id"] == cia301.SDO_TX_BASE + 5 and rules[0]["every"] == 1,
@@ -658,7 +674,7 @@ def judge_x5(obs):
     check(any(e["node"] == 5 for e in cli(obs, "sdo_timeout")) and
           all(e["node"] == 5 for e in cli(obs, "sdo_timeout")),
           f"SDO timeouts of nodes {sorted({e['node'] for e in cli(obs, 'sdo_timeout')})}")
-    enables = [f for f in cws if f[2][:2] == b"\x0f\x00"]
+    enables = [f for f in cws if cia301.is_enable_operation(f[2])]
     check(not enables, f"Enable Operation sent: {judges.hexes(enables[:3])}")
     check(not [e for e in cli(obs, "dispatch") if e["approved"]], "a command was dispatched")
     check(not [r for r in obs["bank"] if r.get("event") == "drive" and r["kind"] == "actuated"],
@@ -686,9 +702,21 @@ def rpdo_arrivals(obs, node, tag, t0=None, t1=None):
     return sorted(out)
 
 
+def held_arrivals(sent, device, delay_s):
+    """[(arrival t, seq)] of each frame of `sent` ([(t, cob, data)], the frames a delay rule held):
+    its first RPDO2 in `device` (rpdo_arrivals) with the same bytes one delay later."""
+    held = []
+    for t_sent, _, d in sent:
+        late = [(t, s) for t, k, s, dd in device if k == 2 and dd == d and
+                delay_s - judges.HELD_SLACK_S <= t - t_sent <= delay_s + judges.HELD_SLACK_S]
+        held += late[:1]
+    return held
+
+
 def judge_x6(obs):
-    """Every RPDO2 of every node held 60 ms (past the 48 ms lease): the drives stop on their own
-    (command timeout or expiry) before the first late frame arrives, which revokes the tag; every
+    """Every RPDO2 of every node held 60 ms (past the 48 ms lease), each one reaching vcan_device
+    unchanged one delay later: the drives stop on their own (command timeout or expiry) before
+    the first late frame arrives, which revokes the tag; every
     late frame is then one other-tag drop, never a not-valid one; the master sees the drives'
     stop, inhibits the group, and all six are confirmed stopped."""
     rules, matched = fault_rules(obs)
@@ -698,6 +726,7 @@ def judge_x6(obs):
          "the rule is not 'delay every RPDO2 past the lease'")
     tags, t_onset, t_armed = four_phases(obs, matched)
     t_inhibit = inhibit_latched(obs, t_onset)
+    delay_s = int(rules[0]["args"][0]) / 1000
     notes = []
     for n in NODES:
         own = bank_records(obs, "quick_stop", n, t0=t_onset)
@@ -709,6 +738,14 @@ def judge_x6(obs):
               f"node {n} stopped {t_stop - t_inhibit:.3f} s after the master's inhibit: the "
               f"drive's own stop must come first")
         arrivals = rpdo_arrivals(obs, n, tags[n], t_onset - 0.1)
+        sent = [f for f in matched[0] if f[1] == cia301.RPDO_BASE[2] + n and
+                judges.decode("RPDO2", f[2])["exec_tag"] == tags[n]]
+        held = held_arrivals(sent, arrivals, delay_s)
+        need(sent and len(held) == len(sent), f"node {n}: {len(sent)} RPDO2 delayed, {len(held)} "
+                                              f"on vcan_device one delay later")
+        t_first = min(t for t, _ in held)
+        check(t_stop < t_first, f"node {n} stopped after its first delayed RPDO2 arrived "
+                                f"({(t_stop - t_first) * 1000:.1f} ms later)")
         live = [a for a in arrivals if a[0] < t_stop and a[1] == 2 and a[0] > t_onset]
         not_valid = sum(r["count"] for r in bank_records(obs, "dropped", n)
                         if r["drop"] == judges.DROP_NOT_VALID)
@@ -760,13 +797,9 @@ def judge_x7(obs):
     tags, t_onset, t_armed = four_phases(obs, matched)
     tag = tags[3]
     delay_s = int(rules[0]["args"][0]) / 1000
-    delayed = [(t, d) for t, _, d in matched[0] if judges.decode("RPDO2", d)["exec_tag"] == tag]
+    delayed = [f for f in matched[0] if judges.decode("RPDO2", f[2])["exec_tag"] == tag]
     device = rpdo_arrivals(obs, 3, tag)
-    held = []  # (arrival time, seq) of each delayed frame, matched by its bytes one delay later
-    for t_sent, d in delayed:
-        late = [(t, s) for t, k, s, dd in device if k == 2 and dd == d and
-                delay_s - judges.HELD_SLACK_S <= t - t_sent <= delay_s + judges.HELD_SLACK_S]
-        held += late[:1]
+    held = held_arrivals(delayed, device, delay_s)
     need(len(held) == len(delayed), f"{len(delayed)} RPDO2 delayed, {len(held)} on vcan_device one "
                                     f"delay later")
     # A seq the master repeated in a later slot may also have an on-time copy: only a seq with
@@ -794,7 +827,10 @@ def judge_x7(obs):
     inhibited = [e for e in obs["cli"] if e.get("event") in ("stop", "faults") and
                  e["t"] < t_end and (e["event"] == "stop" or e["bits"])]
     check(not inhibited, f"the master stopped or faulted while the stream ran: {inhibited[:2]}")
-    tail = sorted(s for s in {r["seq"] for r in bank_records(obs, "actuated", 3)})[-1]
+    # The tail is the last approved seq, not node 3's last actuation, so a drive that stopped
+    # actuating cannot shorten the coverage below.
+    dispatched = {e["seq"] for e in cli(obs, "dispatch") if e["approved"]}
+    tail = max(dispatched)
     check(all(s > tail - judges.DELAY_TAIL_SEQS for s in trailing),
           f"delayed RPDO2 of seqs {trailing} reached node 3 after its stop, earlier than the last "
           f"{judges.DELAY_TAIL_SEQS} seqs")
@@ -806,13 +842,15 @@ def judge_x7(obs):
     check(not hit, f"delayed seqs actuated on node 3: {hit}")
     # No actuation with an expired deadline: each actuated seq's RPDO2 was valid at the instant
     # (D5: valid_until in microseconds mod 2^32; the deadline is open while now < valid_until).
-    valid_until = {s: judges.decode("RPDO2", d)["valid_until_us"] for _, k, s, d in device
-                   if k == 2}
+    # The copy judged is the last one of the seq that reached vcan_device before the actuation.
+    # A copy that arrived later cannot be the one the drive used.
     expired = []
     for r in bank_records(obs, "actuated", 3):
-        check(r["seq"] in valid_until, f"node 3 actuated seq {r['seq']} that has no RPDO2 on "
-                                       f"vcan_device")
-        ahead = (valid_until[r["seq"]] - (r["t_ns"] // 1000) + 2**31) % 2**32 - 2**31
+        before = [d for t, k, s, d in device if k == 2 and s == r["seq"] and t < r["t_ns"] / 1e9]
+        check(before, f"node 3 actuated seq {r['seq']} that has no RPDO2 on vcan_device before "
+                      f"the actuation")
+        valid_until = judges.decode("RPDO2", before[-1])["valid_until_us"]
+        ahead = (valid_until - (r["t_ns"] // 1000) + 2**31) % 2**32 - 2**31
         if ahead <= 0:
             expired.append((r["seq"], ahead))
     check(not expired, f"node 3 actuated with an expired deadline: {expired[:3]}")
@@ -820,13 +858,13 @@ def judge_x7(obs):
                if r["drop"] == judges.DROP_MISSING_HALF)
     check(gaps >= len(delayed_seqs), f"{len(delayed_seqs)} delayed seqs, only {gaps} missing-half "
                                      f"drops (the lone RPDO1)")
-    dispatched = {e["seq"] for e in cli(obs, "dispatch") if e["approved"]}
     for n in NODES:
-        if n == 3:
-            continue
         act = {r["seq"] for r in bank_records(obs, "actuated", n)}
-        check(not [s for s in dispatched if s not in act and s < tail - judges.DELAY_TAIL_SEQS],
-              f"node {n} missed dispatched seqs: the delay of node 3 reached another node")
+        skip = delayed_seqs if n == 3 else set()
+        missed = sorted(s for s in dispatched - skip if s not in act and
+                        s < tail - judges.DELAY_TAIL_SEQS)
+        check(not missed, f"node {n} missed dispatched seqs {missed[:4]}: the delay of node 3 "
+                          f"reached a seq it did not hold" if missed else "")
     # The stop observation: the stream ended and every drive stopped on its own, all confirmed.
     for n in NODES:
         own = bank_records(obs, "quick_stop", n)

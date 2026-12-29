@@ -108,6 +108,20 @@ TEST(Engine, OccurrenceCountIgnoresOtherIdentifiers) {
   EXPECT_TRUE(e.on_frame(Dir::kH2D, frame(0x200), ms(4)).empty());
 }
 
+// Each rule counts every frame of its direction and identifier, also the ones an earlier rule
+// took, so a later rule's `every` does not shift with the earlier rule's matches.
+TEST(Engine, OccurrenceCountIncludesFramesAnEarlierRuleTook) {
+  Engine e = make("h2d 0x200/0x7FF every 2 drop\nh2d 0x200/0x7FF every 2 offset 1 dup\n");
+  std::vector<std::size_t> sizes;
+  for (int n = 0; n < 8; ++n) {
+    const auto out = e.on_frame(Dir::kH2D, frame(0x200, static_cast<std::uint8_t>(n)), ms(n));
+    sizes.push_back(out.size());
+  }
+  EXPECT_EQ(sizes, (std::vector<std::size_t>{0, 2, 0, 2, 0, 2, 0, 2}));
+  EXPECT_EQ(e.counts()[0].matched, 4U);
+  EXPECT_EQ(e.counts()[1].matched, 4U);
+}
+
 TEST(Engine, DropWindowBoundaries) {
   Engine e = make("h2d 0x200/0x7FF window 100 200 drop\n", MonoTime{0});
   EXPECT_EQ(e.on_frame(Dir::kH2D, frame(0x200), us(99'999)).size(), 1U);

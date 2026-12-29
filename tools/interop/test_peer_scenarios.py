@@ -67,7 +67,8 @@ def test_peer_scenarios_run(scenario, start_bank, proxy, start_peer, inject_clie
         states = [e["state"] for e in peer.of("state", node=NODE)]
         for st in (OPERATIONAL, STOPPED, PRE_OPERATIONAL):
             assert st in states, (st, states)
-        assert len([e for e in peer.of("boot", node=NODE)]) >= 3, peer.of("boot", node=NODE)
+        boots = peer.of("boot", node=NODE)
+        assert len(boots) >= 3 and all(e["es"] == "" for e in boots), boots
 
     elif scenario == "sdo_suite":
         peer, done = run_scenario(start_peer, "sdo_suite", node=NODE)
@@ -199,6 +200,29 @@ def test_commit_and_enable_reports_the_statusword_read_by_sdo(start_bank, start_
         inconclusive(f"the rule dropped no TPDO1: {exit_record['rules']}")
 
 
+def test_nmt_sequence_with_a_failed_reboot_fails(start_bank, start_proxy, start_peer):
+    """The boot after Reset Communication fails (the answer to its upload of 0x1000 arrives with
+    another device type, so Lely's boot reports an error status): the scenario must fail, not
+    count the failed boot as a reboot."""
+    # Occurrence 0 of 0x583 answers the first boot's upload of 0x1000; occurrence 1 the reboot's.
+    # A dropped request is only retried, so the answer is corrupted instead (byte 4: the value).
+    proxy = start_proxy(
+        rules=f"d2h 0x{0x580 + NODE:03X}/0x7FF every 1000 offset 1 corrupt 4 0x01\n")
+    bank = start_bank()
+    bank.trace.wait_for(lambda r: r.get("event") == "start", 2, "bank start record")
+    peer = start_peer("nmt_sequence", node=NODE)
+    peer.wait_for(lambda e: e.get("event") in ("scenario_done", "scenario_failed"),
+                  PEER_DEADLINE_S + 5, "end of scenario nmt_sequence")
+    rc = peer.wait_exit(timeout=5)
+    exit_record = proxy.stop()
+    boots = peer.of("boot", node=NODE)
+    if [r["corrupted"] for r in exit_record["rules"]] != [1] or not any(e["es"] for e in boots):
+        inconclusive(f"no failed reboot: rules {exit_record['rules']}, boots {boots}")
+    assert not peer.of("scenario_done"), (boots, peer.of("scenario_done"))
+    failed = peer.of("scenario_failed")
+    assert rc == 1 and len(failed) == 1 and "boot" in failed[0]["reason"], (rc, failed, boots)
+
+
 def wait_booted(peer):
     peer.wait_for(lambda e: e.get("event") == "boot" and e.get("node") == NODE, 5,
                   f"boot of node {NODE}")
@@ -220,6 +244,23 @@ def test_console_quit_waits_for_the_commands_before_it(start_bank, proxy, start_
     assert order == ["sdo_ok", "cmd_done", "scenario_done"], peer.events[-10:]
     assert peer.of("cmd_done", n=1, ok=True), peer.of("cmd_done")
     assert [e["value"] for e in peer.of("sdo_ok", node=NODE, index=0x1000)] == [0x00020192]
+
+
+def test_console_runs_one_command_at_a_time(start_bank, proxy, start_peer):
+    """An SDO read and a controlword in one stdin batch: the controlword starts only after the
+    read is done (its cmd line follows the read's cmd_done), so the lines run in their order."""
+    bank = start_bank()
+    bank.trace.wait_for(lambda r: r.get("event") == "start", 2, "bank start record")
+    peer = start_peer("console", node=NODE)
+    wait_booted(peer)
+    peer.send(f"read {NODE} 0x1000 0 u32\ncw {NODE} 0x0006\nquit")  # One write: one batch.
+    peer.wait_for(lambda e: e.get("event") in ("scenario_done", "scenario_failed"), 5,
+                  "the end of the console")
+    assert peer.wait_exit(timeout=5) == 0, (peer.stderr[-500:], peer.events[-10:])
+    order = [(e["event"], e.get("n")) for e in peer.events
+             if e.get("event") in ("cmd", "sdo_ok", "cmd_done")]
+    assert order == [("cmd", 1), ("sdo_ok", None), ("cmd_done", 1), ("cmd", 2),
+                     ("cmd_done", 2), ("cmd", 3)], peer.events[-12:]
 
 
 def test_console_stopped_with_a_command_pending_is_not_a_success(start_bank, start_proxy,

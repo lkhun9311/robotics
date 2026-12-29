@@ -767,20 +767,22 @@ def source_frames(obs, direction):
 
 def expected_matches(obs, rules):
     """Per rule, the frames it acted on: first rule whose identifier and occurrence predicate
-    hold wins (B8); a rule counts the occurrences of its identifier among the frames that reach
-    it. Returns [[(t, cob, data), ...] per rule]."""
+    hold wins (B8); a rule counts every occurrence of its direction and identifier, also the
+    frames an earlier rule took.
+    Returns [[(t, cob, data), ...] per rule]."""
     matched = [[] for _ in rules]
     for direction in ("h2d", "d2h"):
         seen = [0] * len(rules)
         for f in source_frames(obs, direction):
+            taken = False
             for i, r in enumerate(rules):
                 if r["dir"] != direction or f[1] & r["mask"] != r["id"] & r["mask"]:
                     continue
                 n = seen[i]
                 seen[i] += 1
-                if n % r["every"] == r["offset"]:
+                if not taken and n % r["every"] == r["offset"]:
                     matched[i].append(f)
-                    break
+                    taken = True
     return matched
 
 

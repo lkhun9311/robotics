@@ -63,6 +63,16 @@ def add_bank(obs, r):
     obs["bank"].sort(key=lambda x: x.get("t_ns", 0))
 
 
+def test_replay_counts_the_frames_an_earlier_rule_took():
+    """Like the proxy (B8), each rule counts every frame of its direction and identifier, so two
+    `every 2` rules on one identifier act on 4 and 4 of 8 frames."""
+    obs = {"host": [[i * 0.01, 0x201, "00" * 8] for i in range(8)], "device": [],
+           "harness": {"epoch_ns": 0}}
+    matched = jm.replay(obs, jm.parse_rules("h2d 0x201/0x7FF every 2 drop\nh2d 0x201/0x7FF every 2 offset 1 dup\n"), 0)
+    assert [[f[0] for f in m] for m in matched] == [[0.0, 0.02, 0.04, 0.06],
+                                                     [0.01, 0.03, 0.05, 0.07]], matched
+
+
 @pytest.mark.parametrize("row", ROWS)
 def test_recorded_observation_passes(row):
     status, text = jm.verdict(load(row))
@@ -173,6 +183,21 @@ def test_actuation_after_a_stop_fails(row):
     obs = load(row)
     last = bank(obs, "actuated", 2)[-1]
     add_bank(obs, record("actuated", jm.stop_times(obs, 2, onset(obs)) + 0.05, 2, seq=last["seq"] + 1,
+                         tag=last["tag"]))
+    expect(obs, "FAIL", "after it stopped")
+
+
+@pytest.mark.parametrize("delay_s", (0.0005, 0.0))
+@pytest.mark.parametrize("row", ("X3", "X6"))
+def test_actuation_just_after_the_drives_own_stop_fails(row, delay_s):
+    """The drive's own stop and the actuation are both on the bank's clock, so no capture
+    tolerance applies: an actuation 0.5 ms later, or in the same bank call after the stop record,
+    is after the stop.
+    It repeats the last seq the drive actuated, so no other check of the row sees it."""
+    obs = load(row)
+    stop = bank(obs, "quick_stop", 3)[0]
+    last = bank(obs, "actuated", 3)[-1]
+    add_bank(obs, record("actuated", stop["t_ns"] / 1e9 + delay_s, 3, seq=last["seq"],
                          tag=last["tag"]))
     expect(obs, "FAIL", "after it stopped")
 
@@ -357,12 +382,26 @@ def test_x4_node_lost_not_raised_fails():
     expect(obs, "FAIL", "kNodeLost not raised")
 
 
-def test_x5_enable_operation_sent_fails():
+@pytest.mark.parametrize("data", ("0f00", "1f00", "0f01", "4f00"))
+def test_x5_enable_operation_sent_fails(data):
+    """CiA 402 decodes Enable Operation from bits 0-3 and 7 only, so bits 4-6 and 8-15 set
+    beside 0x000F are still Enable Operation."""
     obs = load("X5")
     t = onset(obs) + 0.1
-    obs["host"].append([t, 0x403, "0f00"])
+    obs["host"].append([t, 0x403, data])
     obs["host"].sort(key=lambda f: f[0])
     expect(obs, "FAIL", "Enable Operation sent")
+
+
+def test_x1_quick_stop_with_other_bits_is_a_stop():
+    """The master's Quick Stop sent as 0x000B (bit 1 set, bit 2 clear, bit 7 clear) is still a
+    Quick Stop; the judge must see the stop."""
+    obs = load("X1")
+    t0 = onset(obs)
+    for f in obs["device"]:
+        if 0x401 <= f[1] <= 0x406 and f[0] > t0 and f[2] == "0200":
+            f[2] = "0b00"
+    expect(obs, "PASS", "")
 
 
 def test_x5_arm_that_completed_fails():
@@ -418,6 +457,57 @@ def test_x6_master_stopping_before_the_drive_fails():
     expect(obs, "FAIL", "drive's own stop must come first")
 
 
+def test_x6_delayed_rpdo2_with_other_bytes_is_inconclusive():
+    """A delayed RPDO2 of node 3 that reaches vcan_device with another seq is not the frame the
+    rule held."""
+    obs = load("X6")
+    t0 = onset(obs)
+    for f in obs["device"]:
+        if f[1] == 0x303 and f[0] > t0 + 0.04:
+            d = bytearray.fromhex(f[2])
+            d[4] = (d[4] + 100) & 0xFF
+            f[2] = d.hex()
+    expect(obs, "INCONCLUSIVE", "on vcan_device one delay later")
+
+
+def test_x6_delayed_rpdo2_lost_is_inconclusive():
+    """Every delayed RPDO2 lost after the onset, with the other-tag drops it caused: the late
+    RPDO1 frames alone must not stand in for the delayed RPDO2."""
+    obs = load("X6")
+    t0 = onset(obs)
+    syncs = jm.device_syncs(obs)
+    lost = [f for f in obs["device"] if 0x301 <= f[1] <= 0x306 and f[0] > t0]
+    obs["device"] = [f for f in obs["device"] if f not in lost]
+    for f in lost:
+        t_sync = next(s for s in syncs if s > f[0])
+        r = next(r for r in bank(obs, "dropped", f[1] - 0x300)
+                 if r["drop"] == judges.DROP_OTHER_TAG and r["count"] > 0 and
+                 abs(r["t_ns"] / 1e9 - t_sync) < 0.004)
+        r["count"] -= 1
+    obs["bank"] = [r for r in obs["bank"] if not (r.get("kind") == "dropped" and
+                                                  r["count"] == 0)]
+    expect(obs, "INCONCLUSIVE", "on vcan_device one delay later")
+
+
+def test_x6_drive_stopping_after_a_delayed_arrival_fails():
+    """Node 1 stops 1 ms after its first delayed RPDO2 arrived, which the drive counted as one
+    not-valid drop, and the master's reaction moves with it, so the stop still precedes the
+    inhibit."""
+    obs = load("X6")
+    t0 = onset(obs)
+    first = min(f[0] for f in obs["device"] if f[1] == 0x301 and f[0] > t0)
+    stop = bank(obs, "quick_stop", 1)[0]
+    shift = first + 0.001 - stop["t_ns"] / 1e9
+    stop["t_ns"] = int((first + 0.001) * 1e9)
+    add_bank(obs, record("dropped", first + 0.0005, 1, drop=judges.DROP_NOT_VALID, count=1))
+    for e in obs["cli"]:
+        if e["t"] > t0 + 0.035:
+            e["t"] += shift
+            if "at_ns" in e:
+                e["at_ns"] += int(shift * 1e9)
+    expect(obs, "FAIL", "node 1 stopped after its first delayed RPDO2")
+
+
 def test_x7_delayed_seq_actuated_fails():
     obs = load("X7")
     matched = jm.replay(obs, jm.parse_rules(obs["harness"]["rules"]), jm.EDGE_S)[0][0]
@@ -441,6 +531,43 @@ def test_x7_actuation_with_an_expired_deadline_fails():
     r = bank(obs, "actuated", 3)[30]
     r["t_ns"] += 100_000_000  # Now past the 48 ms lease of its RPDO2.
     expect(obs, "FAIL", "expired deadline")
+
+
+def test_x7_expired_deadline_hidden_by_a_later_copy_fails():
+    """Every copy of one actuated seq that reached the drive before its actuation carries an
+    expired deadline; a valid copy that arrives 1 ms after the actuation cannot be the one the
+    drive used."""
+    obs = load("X7")
+    r = bank(obs, "actuated", 3)[30]
+    expired = ((r["t_ns"] // 1000) - 10) & 0xFFFFFFFF
+    copies = [f for f in obs["device"] if f[1] == 0x303 and
+              judges.decode("RPDO2", bytes.fromhex(f[2]))["command_seq"] == r["seq"]]
+    valid = copies[0][2]
+    for f in copies:
+        d = bytearray.fromhex(f[2])
+        d[0:4] = expired.to_bytes(4, "little")
+        f[2] = d.hex()
+    obs["device"].append([r["t_ns"] / 1e9 + 0.001, 0x303, valid])
+    obs["device"].sort(key=lambda f: f[0])
+    expect(obs, "FAIL", "expired deadline")
+
+
+def test_x7_no_actuation_after_the_onset_fails():
+    """No drive actuates after the onset: the coverage of the dispatched seqs must not end at
+    node 3's last actuation."""
+    obs = load("X7")
+    t0 = onset(obs)
+    obs["bank"] = [r for r in obs["bank"] if not (r.get("kind") == "actuated" and
+                                                  r["t_ns"] / 1e9 > t0)]
+    expect(obs, "FAIL", "missed dispatched seqs")
+
+
+def test_x7_node3_missing_an_on_time_seq_fails():
+    """Node 3 skips one seq whose RPDO2 was not delayed."""
+    obs = load("X7")
+    r = bank(obs, "actuated", 3)[-20]
+    obs["bank"].remove(r)
+    expect(obs, "FAIL", "node 3 missed dispatched seqs")
 
 
 def test_x7_too_few_live_arrivals_is_inconclusive():
@@ -546,7 +673,7 @@ def test_x7_delayed_frame_inside_the_start_slack_passes():
 
 def on_time_x7_edge_frame():
     """X7 with the last frame forwarded on time: its device copy is 20 us after the host one, its
-    not-valid drop is gone, and the proxy counts 17."""
+    not-valid drop is gone, node 3 actuates its seq at the next SYNC, and the proxy counts 17."""
     obs = load("X7")
     frame = place_at_edge(obs, "end")
     held = copies(obs, "device", frame)
@@ -557,6 +684,9 @@ def on_time_x7_edge_frame():
                 0 <= r["t_ns"] / 1e9 - t_arrival < 0.001)
     assert drop["count"] == 1, drop
     obs["bank"].remove(drop)
+    seq = judges.decode("RPDO2", frame[2])["command_seq"]
+    t_sync = next(t for t in jm.device_syncs(obs) if t > frame[0] + 20e-6)
+    add_bank(obs, record("actuated", t_sync, 3, seq=seq, tag=bank(obs, "actuated", 3)[0]["tag"]))
     obs["proxy_exit"]["rules"][0]["matched"] = 17
     return obs
 
