@@ -1,0 +1,34 @@
+name: Cleanup
+description: Refactoring, tooling, dependencies or CI upkeep with no change in behaviour
+labels: ["kind/cleanup"]
+body:
+  - type: textarea
+    id: purpose
+    attributes:
+      label: Purpose
+      description: What is in the way today and what it costs.
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Tasks
+      description: Small steps as checkboxes, one commit or PR each.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Observable conditions, each checked by a test, a command or a measurement; behaviour stays the same.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [ci, runtime, oracle, sim, evidence, upstream]
+    validations:
+      required: true

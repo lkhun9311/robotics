@@ -1,0 +1,70 @@
+name: Needs rebase
+
+# Labels an open pull request `needs-rebase` while it conflicts with its base, and removes the label once it no longer
+# does, as in the gpu-platform-control-plane repository.
+# A push to a base branch can make every PR against it conflict, so the push is what triggers the sweep.
+# A push to the PR itself re-checks that PR, except that GitHub runs no pull_request workflow while the PR conflicts;
+# the next base push or the hourly sweep labels that one.
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+# A sweep and a single-PR check use different groups, because a pending run in a group replaces the one before it and a
+# single-PR check must never displace a sweep.
+concurrency:
+  group: needs-rebase-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    # A run started by Dependabot or by a fork's pull request gets a read-only token, so it could not set the label.
+    # Those pull requests are checked by the next push to the base branch or by the hourly sweep.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Label conflicting pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ONE_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh label create needs-rebase -R "$REPO" --color B60205 \
+            --description "The pull request conflicts with its base branch" --force >/dev/null
+          if [ -n "$ONE_PR" ]; then prs="$ONE_PR"; else
+            prs=$(gh pr list -R "$REPO" --state open --limit 200 --json number --jq '.[].number')
+          fi
+          for pr in $prs; do
+            # GitHub computes mergeability lazily and answers UNKNOWN until it has, so the answer is asked for again.
+            state=UNKNOWN
+            for _ in 1 2 3 4 5 6; do
+              state=$(gh pr view "$pr" -R "$REPO" --json mergeable --jq .mergeable)
+              [ "$state" != UNKNOWN ] && break
+              sleep 10
+            done
+            has=$(gh pr view "$pr" -R "$REPO" --json labels --jq '[.labels[].name] | index("needs-rebase") != null')
+            case "$state" in
+              CONFLICTING)
+                [ "$has" = true ] || gh pr edit "$pr" -R "$REPO" --add-label needs-rebase
+                echo "#$pr conflicts with its base" ;;
+              MERGEABLE)
+                [ "$has" = false ] || gh pr edit "$pr" -R "$REPO" --remove-label needs-rebase
+                echo "#$pr merges cleanly" ;;
+              *)
+                # An unanswered state leaves the label as it was, rather than guessing either way.
+                echo "::warning::#$pr mergeability is still $state; its label is left unchanged" ;;
+            esac
+          done

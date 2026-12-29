@@ -1,0 +1,50 @@
+name: Issue area label
+
+# The issue forms ask for an area in a dropdown; this turns the answer into the matching area/* label.
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+# Runs for one issue go one at a time, so two quick edits cannot both read the old labels and both add an area.
+concurrency:
+  group: issue-area-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Add the area label from the form
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          # A form renders the dropdown as a "### Area" heading followed by the chosen option.
+          # The dropdown is the last field of every form, so the last such heading is the form's own, and a heading typed
+          # into an earlier answer cannot override it.
+          area=$(awk '/^### Area[[:space:]]*$/ {f=1; next} f && NF {v=$0; f=0} END {print v}' <<<"$BODY" |
+            tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          case "$area" in
+            ci|runtime|oracle|sim|evidence|upstream)
+              # One area per issue: an edit that changes the answer replaces the previous area label.
+              gh issue view "$ISSUE" -R "$REPO" --json labels --jq '.labels[].name' |
+                while IFS= read -r old; do
+                  case "$old" in
+                    area/ci|area/runtime|area/oracle|area/sim|area/evidence|area/upstream)
+                      [ "$old" = "area/$area" ] || gh issue edit "$ISSUE" -R "$REPO" --remove-label "$old" ;;
+                  esac
+                done
+              gh label create "area/$area" -R "$REPO" --color 0E8A16 --force >/dev/null
+              gh issue edit "$ISSUE" -R "$REPO" --add-label "area/$area" ;;
+            "")
+              echo "No area in the body; nothing to label." ;;
+            *)
+              echo "::warning::Unknown area '$area'; no label added." ;;
+          esac

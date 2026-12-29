@@ -1,0 +1,95 @@
+name: PR checks
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+# One run per pull request at a time, and a newer event replaces an older one, so two runs never race on the size label.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a conventional title, a kind label and an issue link
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BODY: ${{ github.event.pull_request.body }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          LC_ALL: C.UTF-8
+        run: |
+          status=0
+          # Labels are read as a JSON list, so a label with a space in it stays one label.
+          has_label() { jq -e --arg p "$1" 'any(.[]; startswith($p))' <<<"$LABELS" >/dev/null; }
+          # The same form as the commit subjects: a type, a colon and a lowercase subject, with no scope in brackets.
+          # Any lowercase letter counts, not only ASCII ones.
+          if ! grep -qP '^(feat|fix|test|docs|style|chore|refactor): [\p{Ll}\d]' <<<"$TITLE"; then
+            echo "::error::Title must read 'type: lowercase subject' with type feat, fix, test, docs, style, chore or refactor, and no (scope)."
+            status=1
+          fi
+          if ! has_label kind/; then
+            echo "::error::Add a kind/* label (bug, feature, cleanup, documentation, test, experiment)."
+            status=1
+          fi
+          # Dependabot's version bumps have no issue to link, and it rewrites its own body on every rebase.
+          # Only the issue link is waived for it; the kind label comes from .github/dependabot.yml.
+          if [[ "$AUTHOR" != "dependabot[bot]" ]] && ! grep -qiE '(^|[^[:alnum:]_])(fixes|closes|resolves|part of) #[0-9]+' <<<"$BODY"; then
+            echo "::error::Link the issue in the description with 'Fixes #N' or 'Part of #N'."
+            status=1
+          fi
+          # The body follows the gpu-platform-control-plane PR form; the repository keeps no template file because
+          # README.md is its only markdown file.
+          if [[ "$AUTHOR" != "dependabot[bot]" ]]; then
+            for heading in "What this PR does and why" "Which issue this PR is for" "How it was tested"; do
+              if ! grep -qF "#### $heading" <<<"$BODY"; then
+                echo "::error::Add the '#### $heading' section to the description."
+                status=1
+              fi
+            done
+          fi
+          if has_label do-not-merge/; then
+            echo "::error::A do-not-merge/* label is set."
+            status=1
+          fi
+          exit $status
+
+      - name: Set the size label from the diff
+        # A run started by Dependabot or from a fork gets a read-only token, so it could not set the label.
+        # The check above still decides the run; only the label is skipped.
+        if: >-
+          github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.additions }}
+          DELETED: ${{ github.event.pull_request.deletions }}
+        run: |
+          set -euo pipefail
+          # The labels are read now, not from the event, so a label another run set is seen.
+          LABELS=$(gh pr view "$PR" -R "$REPO" --json labels --jq '[.labels[].name]')
+          # Same thresholds as the Kubernetes size plugin, on added plus deleted lines.
+          n=$((CHANGED + DELETED))
+          if   [ "$n" -lt 10 ];   then size=XS
+          elif [ "$n" -lt 30 ];   then size=S
+          elif [ "$n" -lt 100 ];  then size=M
+          elif [ "$n" -lt 500 ];  then size=L
+          elif [ "$n" -lt 1000 ]; then size=XL
+          else size=XXL; fi
+          jq -r --arg keep "size/$size" '.[] | select(startswith("size/") and . != $keep)' <<<"$LABELS" |
+            while IFS= read -r old; do gh pr edit "$PR" -R "$REPO" --remove-label "$old"; done
+          if ! jq -e --arg keep "size/$size" 'index($keep) != null' <<<"$LABELS" >/dev/null; then
+            # A label must exist before it can be added.
+            gh label create "size/$size" -R "$REPO" --color EDEDED --force >/dev/null
+            gh pr edit "$PR" -R "$REPO" --add-label "size/$size"
+          fi
