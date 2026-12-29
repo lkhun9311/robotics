@@ -59,7 +59,8 @@ Master::Master(MasterConfig config) : config_(std::move(config)) {
     }
     slot_.at(id.value()) = static_cast<std::int16_t>(nodes_.size());
     nodes_.push_back(Node{id, HeartbeatConsumer{config_.heartbeat_timeout, config_.boot_timeout},
-                          SdoClient{id, config_.sdo_timeout}, std::nullopt, std::nullopt});
+                          SdoClient{id, config_.sdo_timeout}, std::nullopt, std::nullopt,
+                          std::nullopt});
   }
 }
 
@@ -137,6 +138,11 @@ std::optional<cc::NmtState> Master::nmt_state(cc::NodeId node) const {
   return n == nullptr ? std::nullopt : n->state;
 }
 
+std::optional<cc::NmtState> Master::nmt_state_since_command(cc::NodeId node) const {
+  const Node* n = find(node);
+  return n == nullptr ? std::nullopt : n->state_since_command;
+}
+
 std::optional<EmcyDetail> Master::last_emcy(cc::NodeId node) const {
   const Node* n = find(node);
   return n == nullptr ? std::nullopt : n->last_emcy;
@@ -211,6 +217,7 @@ void Master::apply_commands(MonoTime now, std::vector<cc::Frame>& out) {
   pending_consumer_.clear();
   for (const cc::NmtMessage& message : pending_nmt_) {
     out.push_back(cc::encode_nmt(message));
+    find(*message.target)->state_since_command.reset();
     if (message.command == cc::NmtCommand::kResetNode ||
         message.command == cc::NmtCommand::kResetCommunication) {
       Node* n = find(*message.target);
@@ -266,6 +273,7 @@ void Master::handle_heartbeat(Node& node, const cc::Frame& frame) {
   if (node.heartbeat.on_heartbeat(now_) == HeartbeatChange::kResumed) {
     emit(MasterEventKind::kHeartbeatResumed, node.id.value());
   }
+  node.state_since_command = heartbeat->state;
   if (heartbeat->state == cc::NmtState::kBootUp) {
     node.state = cc::NmtState::kBootUp;
     emit(MasterEventKind::kBoot, node.id.value());

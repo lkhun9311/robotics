@@ -1324,6 +1324,11 @@ void VdriveSession::poll(std::size_t i, MonoTime now) {
   t.round_out = true;
   t.round_left = 3;
   t.poll_failed = false;
+  // Taken when the round is requested, so its statusword is read after the heartbeat that showed
+  // the fence.
+  // A heartbeat counts only after Enter Pre-operational left the master (C10).
+  const std::optional<cc::NmtState> nmt = master_.nmt_state_since_command(config_.nodes[i]);
+  t.poll_fenced = nmt == cc::NmtState::kPreOperational || nmt == cc::NmtState::kStopped;
   t.next_round = now + config_.bus_period;
   const std::uint64_t gen = t.gen;
   const auto done = [this, i, gen](int which) {
@@ -1373,10 +1378,10 @@ void VdriveSession::poll_round_done(std::size_t i) {
     }
     // Never enabled only once the fence is seen to hold: in Pre-operational or Stopped no delayed
     // 0x0F can reach it any more (C10).
-    // Queuing Enter Pre-operational proves nothing, since the frame can be lost.
-    // Until a heartbeat shows the fence, polling goes on and the deadline leaves it unconfirmed.
-    const std::optional<cc::NmtState> nmt = master_.nmt_state(config_.nodes[i]);
-    if (nmt == cc::NmtState::kPreOperational || nmt == cc::NmtState::kStopped) {
+    // Queuing Enter Pre-operational proves nothing, since the frame can be lost, and neither does
+    // a heartbeat from before it was sent or a statusword read before that heartbeat.
+    // Until such a round arrives, polling goes on and the deadline leaves it unconfirmed.
+    if (t.poll_fenced) {
       resolve(i, StopStatus::kNotEnabled);
     }
     return;

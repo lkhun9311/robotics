@@ -1546,4 +1546,95 @@ TEST(Session, LostFenceLeavesTheStopUnconfirmed) {
   EXPECT_EQ(l.deactivate(), OpState::kFailed);
 }
 
+bool is_heartbeat(const WireFrame& w, std::size_t node) {
+  return !w.from_master && node_of(w.frame, 0x700) == node;
+}
+
+bool is_statusword_answer(const WireFrame& w, std::size_t node) {
+  const std::optional<SdoAt> s = sdo_response(w);
+  return s && s->node == node && s->sdo.type == cc::SdoType::kUploadResponse &&
+         s->sdo.address.index == 0x6041;
+}
+
+// The master still holds node 1's Pre-operational heartbeat from before activate: every later
+// Operational one is lost, and so is the fence.
+// That stale state proves no fence, so the stop ends unconfirmed and deactivate does not succeed.
+TEST(Session, StaleHeartbeatFromBeforeActivateProvesNoFence) {
+  canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
+  mc.heartbeat_timeout = milliseconds(5000);  // The lost heartbeats do not end the session.
+  BusLoop l(mc);
+  l.power_on();
+  l.run(milliseconds(150));
+  ASSERT_EQ(l.configure(), OpState::kSucceeded);
+  ASSERT_TRUE(
+      l.run_until([&] { return l.master.nmt_state(node_id(0)) == cc::NmtState::kPreOperational; },
+                  milliseconds(150)))
+      << "INCONCLUSIVE: no Pre-operational heartbeat before activate";
+  bool arming = false;
+  l.filter = [&](const WireFrame& w) {
+    if (is_heartbeat(w, 0)) return Fate::kDrop;
+    if (arming && is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) return Fate::kDrop;
+    return is_controlword(w, 0x0F, 0) ? Fate::kHold : Fate::kDeliver;
+  };
+  ASSERT_EQ(l.activate(), OpState::kSucceeded);
+  arming = true;
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_EQ(l.held.size(), 1U) << "INCONCLUSIVE: the enable was not captured";
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the fence was not lost";
+  ASSERT_EQ(l.master.nmt_state(node_id(0)), cc::NmtState::kPreOperational)
+      << "INCONCLUSIVE: the master's heartbeat state is not stale";
+  ASSERT_TRUE(l.run_until([&] { return l.session.feedback().stop[0] != StopStatus::kStopping; },
+                          milliseconds(300)))
+      << "INCONCLUSIVE: the stop of node 1 never ended";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.filter = nullptr;
+  l.deliver_from_master(l.held.front().frame);
+  l.step();
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
+// Node 1's first poll reads Switched On, but that answer is held while the delayed 0x0F enables
+// the node and the fence then takes effect.
+// The answer arrives after the heartbeat that shows the fence, yet it was read before it, so it
+// must not resolve the node as never enabled.
+TEST(Session, StatuswordReadBeforeTheFenceHeartbeatProvesNothing) {
+  canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
+  mc.sdo_timeout = milliseconds(1000);  // The held answer is still awaited when it arrives.
+  BusLoop l(mc);
+  bring_up(l);
+  bool held_answer = false;
+  l.filter = [&](const WireFrame& w) {
+    if (is_controlword(w, 0x0F, 0) || is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) {
+      return Fate::kHold;
+    }
+    if (!held_answer && is_statusword_answer(w, 0)) {
+      held_answer = true;
+      return Fate::kHold;
+    }
+    return Fate::kDeliver;
+  };
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_TRUE(l.run_until([&] { return held_answer; }, milliseconds(50)))
+      << "INCONCLUSIVE: no statusword answer of node 1 was held";
+  ASSERT_EQ(l.held.size(), 3U) << "INCONCLUSIVE: the enable, fence and answer were not all held";
+  l.filter = nullptr;
+  l.deliver_from_master(l.held[0].frame);  // The delayed 0x0F, before the fence.
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  l.deliver_from_master(l.held[1].frame);  // The fence.
+  ASSERT_TRUE(
+      l.run_until([&] { return l.master.nmt_state(node_id(0)) == cc::NmtState::kPreOperational; },
+                  milliseconds(150)))
+      << "INCONCLUSIVE: no heartbeat showed the fence";
+  ASSERT_EQ(l.session.feedback().stop[0], StopStatus::kStopping)
+      << "INCONCLUSIVE: the stop ended before the held answer";
+  l.deliver_from_drive(l.held[2].frame);  // Switched On, read before the fence.
+  l.run(milliseconds(300));
+  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+}
+
 }  // namespace

@@ -296,6 +296,8 @@ class VdriveSession {
     std::int32_t poll_velocity{};
     std::uint16_t poll_flags{};
     bool poll_failed{false};
+    // The round was requested after a heartbeat showed the fence (Pre-operational or Stopped).
+    bool poll_fenced{false};
     std::uint32_t rounds{0};
   };
 
