@@ -491,3 +491,11 @@ def test_a_rejected_reset_request_does_not_authorize_recovery():
                       transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
     v = judge(_fault_then(rejected_reset))
     assert v.result == FAIL and reasons(v, "without explicit reset and enable")
+
+
+def test_a_rejected_enable_request_does_not_authorize_rearming():
+    rejected_enable = [*ACCEPTED_RESET, ev(5 * MS, "enable_request"),
+                       ev(5 * MS, "event_rejected", event="ENABLE_REQUEST", state="READY"),
+                       transition(6 * MS, "READY", "ARMING", "ENABLE_REQUEST")]
+    v = judge(_fault_then(rejected_enable))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")
