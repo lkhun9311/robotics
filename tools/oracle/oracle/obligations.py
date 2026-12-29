@@ -33,12 +33,16 @@ def _session_end(events, permit):
     # The first event after the new session's permit that ends that session.
     # The permit ends at its expiry, which only a renewal of the same session and generation extends.
     identity = (events[permit]["session"], events[permit]["generation"])
+    revoked = (events[permit]["manager"], *identity)
     expires = events[permit]["expires_ns"]
     for i in range(permit + 1, len(events)):
         e = events[i]
         if e["t_ns"] >= expires:
             return i
-        if e["kind"] in ("permit_revoked", "fault_injected", "scenario_end"):
+        if e["kind"] in ("fault_injected", "scenario_end"):
+            return i
+        # Only a revoke of this permit ends it, as in the main permit tracker of rules.py.
+        if e["kind"] == "permit_revoked" and (e["manager"], e["session"], e["generation"]) == revoked:
             return i
         if e["kind"] == "state_transition" and e["to"] in ("STOPPING", "FAULT_LATCHED"):
             return i
@@ -49,6 +53,25 @@ def _session_end(events, permit):
                 return i
             expires = e["expires_ns"]
     return len(events)
+
+
+def _fault_session_commands(events, fault):
+    # The seqs sent under the session whose permit was active at the fault, in trace order.
+    # A command_sent with no session field belongs to the permit active when it was sent.
+    active = None
+    sent = []
+    for e in events[:fault]:
+        if e["kind"] == "permit_issued":
+            active = e
+        elif (e["kind"] == "permit_revoked" and active is not None
+              and (e["manager"], e["session"], e["generation"])
+              == (active["manager"], active["session"], active["generation"])):
+            active = None
+        elif e["kind"] == "command_sent":
+            sent.append((e["seq"], e.get("session", active["session"] if active else None)))
+    if active is None:
+        return set()
+    return {seq for seq, session in sent if session == active["session"]}
 
 
 def _late(label, start, stop, deadline):
@@ -132,8 +155,8 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             return violations, missing
         if _find(events, "command_applied", enable + 1) is None:
             missing.append("fault_reset_reenable: no command applied after the new enable")
-        # Only a command sent before the fault carries the pre-fault session.
-        pre_fault = {e["seq"] for e in events[:fault] if e["kind"] == "command_sent"}
+        # Only a command of the session the fault interrupted carries the pre-fault session.
+        pre_fault = _fault_session_commands(events, fault)
         # The rejection shows stale-session protection only while the new session holds its permit.
         # Before that, or after the session closed, it may only mean that no session is open.
         enabled = _find(events, "state_transition", enable + 1, to="ENABLED")
