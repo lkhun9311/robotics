@@ -175,3 +175,42 @@ def test_manager_stall_stop_logged_before_the_stall_does_not_count():
     events.insert(2, stop)
     _, missing = check("manager_stall", events, DEADLINE)
     assert any("no drive_local_stop after the stall" in m for m in missing)
+
+
+def _reenabled_then(*tail):
+    return [*_recovery(enable_before_reset=True), ev(30 * MS, "enable_request"), *_reenabled(30 * MS),
+            ev(31 * MS, "command_sent", seq=40), ev(31 * MS, "command_applied", seq=40), *tail]
+
+
+def test_a_stale_session_rejection_after_the_new_session_closed_does_not_count():
+    events = _reenabled_then(ev(35 * MS, "command_redelivered", seq=1),
+                             ev(36 * MS, "permit_revoked", manager=1, session=2, generation=2),
+                             ev(37 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_redelivery_after_the_new_permit_expired_does_not_count():
+    # The new permit expires at 78 ms and is never renewed.
+    events = _reenabled_then(ev(79 * MS, "command_redelivered", seq=1),
+                             ev(79 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_renewal_of_the_new_permit_keeps_the_window_open():
+    events = _reenabled_then(ev(70 * MS, "permit_issued", manager=1, session=2, generation=2, expires_ns=118 * MS),
+                             ev(79 * MS, "command_redelivered", seq=1),
+                             ev(79 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_manager_stall_stop_must_follow_the_last_applied_command():
+    # The drive stops at 11 ms but applies again at 12 ms and never stops after that.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(2 * MS, "command_applied", seq=1), ev(10 * MS, "fault_injected", name="manager_stall"),
+              ev(11 * MS, "drive_local_stop"), ev(12 * MS, "command_sent", seq=2),
+              ev(12 * MS, "command_applied", seq=2),
+              ev(48 * MS, "guard_block", seq=3, verdict="PERMIT_EXPIRED")]
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no drive_local_stop after the last applied command" in m for m in missing)
