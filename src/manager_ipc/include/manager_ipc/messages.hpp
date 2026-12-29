@@ -112,6 +112,11 @@ struct Status {
   std::uint64_t trace_drops{0};
   // Evaluation records accepted over a gap in their ordinals (a missed or torn record before).
   std::uint64_t hal_eval_gaps{0};
+  // Accepted evaluation records of the previous update's transaction whose relayed permit named
+  // another identity than its setpoint (the adopted one): verdicts kSend, and kIdentityMismatch.
+  // Both only grow, so a status the I/O thread replaced cannot hide one.
+  std::uint64_t hal_sends_foreign{0};
+  std::uint64_t hal_refusals_foreign{0};
   std::uint32_t point_index{0};
   std::uint32_t hal_faults{0};
   std::uint16_t origin{0};
@@ -134,7 +139,7 @@ inline constexpr std::size_t kArmPayload = 40;
 inline constexpr std::size_t kPermitPayload = 32;
 inline constexpr std::size_t kRevokePayload = 0;
 inline constexpr std::size_t kTrajectoryPayload = 72 + kMaxPoints * kJoints * 8;
-inline constexpr std::size_t kStatusPayload = 272;
+inline constexpr std::size_t kStatusPayload = 288;
 inline constexpr std::size_t kMaxDatagram = kHeaderSize + kTrajectoryPayload;
 
 }  // namespace manager_ipc
