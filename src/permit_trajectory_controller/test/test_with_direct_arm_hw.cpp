@@ -554,7 +554,7 @@ TEST(ControllerWithDirectArmHw, GenerationMismatchRefusedAtHal) {
   })) << "hal_refusals_foreign "
       << newest.hal_refusals_foreign << ", refusals " << refused;
   EXPECT_GT(refused, 0U);
-  EXPECT_EQ(newest.hal_sends_foreign, 0U);
+  EXPECT_EQ(newest.hal_sends_after_foreign, 0U);
   std::ignore = rig.finish();
   EXPECT_EQ(cycles[from].permit_generation, 2U) << "the foreign permit was not relayed unchanged";
   EXPECT_EQ(cycles[from].generation, 1U);

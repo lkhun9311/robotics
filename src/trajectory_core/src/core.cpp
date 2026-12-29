@@ -117,6 +117,7 @@ void ControllerCore::clear_authority() {
   terminal_seq_ = 0;
   goal_reached_ = false;
   goal_count_ = 0;
+  foreign_relayed_ = false;
 }
 
 void ControllerCore::on_activate(const Joints& measured) {
@@ -131,7 +132,7 @@ void ControllerCore::on_activate(const Joints& measured) {
   eval_ok_ = false;
   last_eval_ = {};
   last_goal_sample_ = {};
-  write_seen_ = false;
+  note_count_ = 0;
 }
 
 void ControllerCore::observe_epoch(std::uint64_t epoch) {
@@ -412,19 +413,37 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   const bool eval_ok = sealed && (!eval_baseline_ || (newer && e.ns >= last_eval_.ns) || restarted);
   if (eval_ok) {
     if (eval_baseline_ && newer && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
-    // Past the baseline, a record of no known write leaves some verdict unknown: another seq than
-    // the previous update's write, or a restart, which loses the verdicts before it.
-    const bool attributed = write_seen_ && e.seq == write_seq_;
+    // The record answers a write since the last accepted one that has its seq.
+    // A point written again keeps its seq under a new permit, so two such writes that disagree on
+    // what a verdict means leave it unattributed, as does no such write.
+    std::size_t last_match = 0;
+    std::optional<WriteNote> match;
+    bool ambiguous = false;
+    for (std::size_t i = 0; i < note_count_; ++i) {
+      const WriteNote& n = notes_[i];
+      if (n.seq != e.seq) continue;
+      if (match && (n.permit.present != match->permit.present || n.permit.id != match->permit.id ||
+                    n.foreign != match->foreign || n.after_foreign != match->after_foreign)) {
+        ambiguous = true;
+      }
+      if (!match) match = n;
+      last_match = i;
+    }
+    const bool attributed = match.has_value() && !ambiguous;
+    // Past the baseline, a record of no known write leaves some verdict unknown, as does a restart,
+    // which loses the verdicts before it.
     if (eval_baseline_ && (restarted || !attributed)) ++unattributed_;
     eval_baseline_ = true;
     last_eval_ = e;
-    // The record is the HAL's verdict on the previous update's write when it names that write's
-    // seq; only then is the permit it judged known.
-    if (attributed && write_foreign_) {
+    if (attributed) {
       const auto v = static_cast<hc::HalVerdict>(e.verdict);
-      if (v == hc::HalVerdict::kSend) ++sends_foreign_;
-      if (v == hc::HalVerdict::kIdentityMismatch) ++refusals_foreign_;
+      if (v == hc::HalVerdict::kSend && match->after_foreign) ++sends_after_foreign_;
+      if (v == hc::HalVerdict::kIdentityMismatch && match->foreign) ++refusals_foreign_;
     }
+    // The writes up to the answered one have their verdicts; the later ones wait for theirs.
+    const std::size_t done = match ? last_match + 1 : note_count_;
+    for (std::size_t i = done; i < note_count_; ++i) notes_[i - done] = notes_[i];
+    note_count_ -= done;
   }
   eval_ok_ = eval_ok;
   confirm(eval_ok, now);
@@ -551,11 +570,20 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
   }
 
   // A torn write counts too: the HAL may have taken it whole (write_failed()).
-  write_seen_ = out.tx.has_value();
   if (out.tx) {
     const hc::CommandTransaction& tx = out.tx->tx;
-    write_seq_ = tx.setpoint.snapshot.source_seq;
-    write_foreign_ = tx.permit.present == hc::kPresent && tx.permit.id != tx.setpoint.id;
+    WriteNote n{};
+    n.seq = tx.setpoint.snapshot.source_seq;
+    n.permit = tx.permit;
+    n.foreign = tx.permit.present == hc::kPresent && tx.permit.id != tx.setpoint.id;
+    foreign_relayed_ = foreign_relayed_ || n.foreign;
+    n.after_foreign = foreign_relayed_;
+    // Full, the oldest write goes: a record of it later is unattributed.
+    if (note_count_ == kWriteNotes) {
+      for (std::size_t i = 1; i < kWriteNotes; ++i) notes_[i - 1] = notes_[i];
+      --note_count_;
+    }
+    notes_[note_count_++] = n;
   }
 
   evaluate_goal(view);
@@ -641,7 +669,7 @@ mi::Status ControllerCore::status() const {
   s.hal_verdict = last_eval_.verdict;
   s.hal_eval_ok = eval_ok_;
   s.hal_eval_gaps = eval_gaps_;
-  s.hal_sends_foreign = sends_foreign_;
+  s.hal_sends_after_foreign = sends_after_foreign_;
   s.hal_refusals_foreign = refusals_foreign_;
   s.hal_evals_unattributed = unattributed_;
   s.hal_arm_state = last_view_.arm_state;

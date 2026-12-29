@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -239,12 +240,12 @@ class ControllerCore {
   std::uint64_t rejected_{0};
   std::uint64_t last_reject_msg_seq_{0};
   std::uint64_t eval_gaps_{0};  // records accepted over a gap in their ordinals (v5 D14)
-  // Verdicts kSend and kIdentityMismatch on a write whose permit named another identity than its
-  // setpoint (Status.hal_sends_foreign, hal_refusals_foreign).
-  std::uint64_t sends_foreign_{0};
+  // Status.hal_sends_after_foreign: kSend on a write made at or after the first write since the
+  // adoption that relayed a permit for another identity, whatever permit it carried.
+  std::uint64_t sends_after_foreign_{0};
+  // Status.hal_refusals_foreign: kIdentityMismatch on a write whose own permit was foreign.
   std::uint64_t refusals_foreign_{0};
   std::uint64_t unattributed_{0};  // records of no known write (Status.hal_evals_unattributed)
-  std::uint64_t write_seq_{0};     // the seq of the last update's write, if write_seen_
   runtime_core::MonoTime last_fresh_at_{};  // when the last fresh transaction was written
   runtime_core::MonoTime end_limit_{};
   runtime_core::MonoTime last_goal_sample_{};
@@ -284,10 +285,22 @@ class ControllerCore {
   bool has_pending_{false};  // pending_ holds next_index_'s transaction, not yet confirmed
   bool goal_reached_{false};
   bool eval_baseline_{false};
-  bool eval_ok_{false};        // the last update accepted its evaluation record
-  bool sent_point_{false};     // the last update wrote the pending point, fresh or again
-  bool write_seen_{false};     // the last update wrote a transaction
-  bool write_foreign_{false};  // its permit named another identity than its setpoint
+  bool eval_ok_{false};     // the last update accepted its evaluation record
+  bool sent_point_{false};  // the last update wrote the pending point, fresh or again
+  // A write since the adoption relayed a permit for another identity than its setpoint.
+  bool foreign_relayed_{false};
+
+  // The writes since the last accepted evaluation record, oldest first, each with what a verdict on
+  // it means; a record is attributed to the write of its seq only when every such write agrees.
+  struct WriteNote {
+    std::uint64_t seq{0};
+    hal_contract::PermitFields permit{};
+    bool foreign{false};        // its permit named another identity than its setpoint
+    bool after_foreign{false};  // made at or after the first foreign write of the adoption
+  };
+  static constexpr std::size_t kWriteNotes = 8;
+  std::array<WriteNote, kWriteNotes> notes_{};
+  std::size_t note_count_{0};
 };
 
 }  // namespace trajectory_core

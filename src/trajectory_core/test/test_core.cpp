@@ -1396,7 +1396,7 @@ TEST(Core, CountsVerdictsOnAForeignPermit) {
   CoreRig& rig = h.rig;
   auto counts = [&] {
     const mi::Status s = rig.core().status();
-    return std::pair{s.hal_sends_foreign, s.hal_refusals_foreign};
+    return std::pair{s.hal_sends_after_foreign, s.hal_refusals_foreign};
   };
   using Counts = std::pair<std::uint64_t, std::uint64_t>;
   rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
@@ -1468,6 +1468,54 @@ TEST(Core, RestartedOrdinalsAreUnattributed) {
   rig.update(at_ms(30));
   ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE: the restart was not taken";
   EXPECT_EQ(rig.core().status().hal_evals_unattributed, 1U);
+}
+
+// Once a write relayed a permit for another identity, a send on any later write counts, whatever
+// permit that write carried: the controller going back to the own permit is motion during the
+// block.
+TEST(Core, SendAfterAForeignPermitCountsUnderAnyPermit) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(15));
+  rig.update(at_ms(20));
+  rig.permit(kG1, at_ms(500).ns, at_ms(25));
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(30));
+  ASSERT_EQ(rig.core().status().hal_refusals_foreign, 1U) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 0U);
+  rig.update(at_ms(40));
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 1U) << "a send under the own permit again";
+}
+
+// A point written again keeps its seq when the permit changes, so a record of that seq answers one
+// of two writes under different permits: it is unattributed, never a send under either.
+TEST(Core, RecordOfASeqWrittenUnderTwoPermitsIsUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t seq, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, seq, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, seq, 1000 + ordinal, v)};
+  };
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  rig.view_.eval = record(1, seq_of(h.hold), hc::HalVerdict::kSend);
+  const Output p0 = rig.update(at_ms(10));
+  rig.view_.eval = record(2, seq_of(p0), hc::HalVerdict::kSend);
+  const Output p1 = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(p1).point_index, 1U) << "INCONCLUSIVE";
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(25));
+  const Output again = rig.update(at_ms(30));
+  ASSERT_FALSE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  ASSERT_EQ(seq_of(again), seq_of(p1)) << "INCONCLUSIVE: point 1 was not written again";
+  ASSERT_EQ(tx_of(again).tx.permit.id.generation.value, 9U) << "INCONCLUSIVE";
+  const std::uint64_t before = rig.core().status().hal_evals_unattributed;
+  rig.view_.eval = record(3, seq_of(p1), hc::HalVerdict::kSend);
+  rig.update(at_ms(40));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 0U);
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, before + 1);
 }
 
 }  // namespace

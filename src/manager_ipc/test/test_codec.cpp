@@ -60,7 +60,7 @@ mi::Status status() {
   s.link_drops = 14;
   s.trace_drops = 15;
   s.hal_eval_gaps = 20;
-  s.hal_sends_foreign = 21;
+  s.hal_sends_after_foreign = 21;
   s.hal_refusals_foreign = 22;
   s.hal_evals_unattributed = 23;
   s.point_index = 16;
@@ -281,7 +281,7 @@ TEST(Codec, StatusEvidenceCountersAtTheirOffsets) {
     return v;
   };
   EXPECT_EQ(u64_at(240), 20u) << "hal_eval_gaps";
-  EXPECT_EQ(u64_at(248), 21u) << "hal_sends_foreign";
+  EXPECT_EQ(u64_at(248), 21u) << "hal_sends_after_foreign";
   EXPECT_EQ(u64_at(256), 22u) << "hal_refusals_foreign";
   EXPECT_EQ(u64_at(264), 23u) << "hal_evals_unattributed";
 }

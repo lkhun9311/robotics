@@ -157,7 +157,7 @@ mi::Status counted(std::int64_t controller_ns, std::uint64_t sends, std::uint64_
   s.controller_ns = controller_ns;
   s.hal_verdict = verdict;
   s.hal_eval_ok = fresh;
-  s.hal_sends_foreign = sends;
+  s.hal_sends_after_foreign = sends;
   s.hal_refusals_foreign = refusals;
   return s;
 }

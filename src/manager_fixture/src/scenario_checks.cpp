@@ -66,7 +66,7 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
       if (awaiting_ && s.controller_ns > baseline_after_ns_) {
         baseline_ = true;
         baseline_ns_ = s.controller_ns;
-        sends_at_send_ = s.hal_sends_foreign;
+        sends_at_send_ = s.hal_sends_after_foreign;
         refusals_at_send_ = s.hal_refusals_foreign;
         gaps_at_send_ = s.hal_eval_gaps;
         unattributed_at_send_ = s.hal_evals_unattributed;
@@ -76,7 +76,12 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
     // Statuses arrive in the order the controller produced them; this only makes it explicit that
     // nothing older than the baseline counts.
     if (s.controller_ns <= baseline_ns_) continue;
-    if (s.hal_sends_foreign > sends_at_send_) accepted_ = true;
+    // The rule: once the controller relayed the foreign permit, the HAL sends nothing more, under
+    // that permit or any other, until the end.
+    // The controller counts a send on every write from its first foreign write on, whatever permit
+    // the write carried, and the manager stops renewing its own permit when it sends the foreign
+    // one, so any rise is motion during the block.
+    if (s.hal_sends_after_foreign > sends_at_send_) accepted_ = true;
     // A record missed, or one of no known write, since the send hides some write's verdict.
     if (s.hal_eval_gaps > gaps_at_send_ || s.hal_evals_unattributed > unattributed_at_send_) {
       gap_ = true;

@@ -112,13 +112,16 @@ struct Status {
   std::uint64_t trace_drops{0};
   // Evaluation records accepted over a gap in their ordinals (a missed or torn record before).
   std::uint64_t hal_eval_gaps{0};
-  // Accepted evaluation records of the previous update's transaction whose relayed permit named
-  // another identity than its setpoint (the adopted one): verdicts kSend, and kIdentityMismatch.
+  // Verdicts the controller tied to one of its writes by seq and relayed permit.
+  // hal_sends_after_foreign: kSend on a write made at or after the first write since the adoption
+  // whose permit named another identity than its setpoint, whatever permit that write carried.
+  // hal_refusals_foreign: kIdentityMismatch on a write whose own permit named another identity.
   // Both only grow, so a status the I/O thread replaced cannot hide one.
-  std::uint64_t hal_sends_foreign{0};
+  std::uint64_t hal_sends_after_foreign{0};
   std::uint64_t hal_refusals_foreign{0};
-  // Accepted evaluation records whose verdict is on no known write: the seq is not the previous
-  // update's write, or the ordinals restarted (a HAL reactivation loses the verdicts before it).
+  // Accepted evaluation records whose verdict is on no known write: no write since the last record
+  // has its seq, two such writes carried different permits, or the ordinals restarted (a HAL
+  // reactivation loses the verdicts before it).
   std::uint64_t hal_evals_unattributed{0};
   std::uint32_t point_index{0};
   std::uint32_t hal_faults{0};
