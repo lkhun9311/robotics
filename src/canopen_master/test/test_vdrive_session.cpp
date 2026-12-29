@@ -1122,6 +1122,23 @@ TEST(Session, DeactivateConfirmsStopBeforePreop) {
   EXPECT_FALSE(l.session.inhibited());
 }
 
+// The Enter Pre-operational of deactivate is lost: node 1 stays Operational, where an RPDO3 can
+// still reach it.
+// Its heartbeat keeps saying so, which latches the inhibit although the state never changes.
+TEST(Session, NodeLeftOperationalAfterDeactivateLatches) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  l.filter = [&](const WireFrame& w) {
+    return is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0) ? Fate::kDrop : Fate::kDeliver;
+  };
+  ASSERT_EQ(l.deactivate(), OpState::kSucceeded) << "INCONCLUSIVE: deactivate failed";
+  ASSERT_FALSE(l.session.inhibited()) << "INCONCLUSIVE: inhibited before any heartbeat";
+  l.run(milliseconds(300));  // Three heartbeats.
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the command was not lost";
+  EXPECT_TRUE(l.session.inhibited());
+}
+
 // ============================ command stream ============================
 
 TEST(Session, DispatchMarginBoundary) {

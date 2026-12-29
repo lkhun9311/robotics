@@ -15,7 +15,8 @@
 namespace canopen_master {
 
 enum class MasterEventKind : std::uint8_t {
-  kState,             // StateDetail: a heartbeat reported a different NMT state.
+  kState,             // StateDetail: a heartbeat reported a different NMT state, or one other
+                      // than the master's last NMT command to the node asked for (each time).
   kBoot,              // A boot-up message (heartbeat byte 0x00).
   kBootTimeout,       // No first heartbeat within the boot timeout (C7).
   kHeartbeatLost,     // No heartbeat within the consumer time after the last one (C7).
