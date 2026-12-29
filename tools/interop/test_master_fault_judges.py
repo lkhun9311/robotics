@@ -418,6 +418,57 @@ def test_x6_master_stopping_before_the_drive_fails():
     expect(obs, "FAIL", "drive's own stop must come first")
 
 
+def test_x6_delayed_rpdo2_with_other_bytes_is_inconclusive():
+    """A delayed RPDO2 of node 3 that reaches vcan_device with another seq is not the frame the
+    rule held."""
+    obs = load("X6")
+    t0 = onset(obs)
+    for f in obs["device"]:
+        if f[1] == 0x303 and f[0] > t0 + 0.04:
+            d = bytearray.fromhex(f[2])
+            d[4] = (d[4] + 100) & 0xFF
+            f[2] = d.hex()
+    expect(obs, "INCONCLUSIVE", "on vcan_device one delay later")
+
+
+def test_x6_delayed_rpdo2_lost_is_inconclusive():
+    """Every delayed RPDO2 lost after the onset, with the other-tag drops it caused: the late
+    RPDO1 frames alone must not stand in for the delayed RPDO2."""
+    obs = load("X6")
+    t0 = onset(obs)
+    syncs = jm.device_syncs(obs)
+    lost = [f for f in obs["device"] if 0x301 <= f[1] <= 0x306 and f[0] > t0]
+    obs["device"] = [f for f in obs["device"] if f not in lost]
+    for f in lost:
+        t_sync = next(s for s in syncs if s > f[0])
+        r = next(r for r in bank(obs, "dropped", f[1] - 0x300)
+                 if r["drop"] == judges.DROP_OTHER_TAG and r["count"] > 0 and
+                 abs(r["t_ns"] / 1e9 - t_sync) < 0.004)
+        r["count"] -= 1
+    obs["bank"] = [r for r in obs["bank"] if not (r.get("kind") == "dropped" and
+                                                  r["count"] == 0)]
+    expect(obs, "INCONCLUSIVE", "on vcan_device one delay later")
+
+
+def test_x6_drive_stopping_after_a_delayed_arrival_fails():
+    """Node 1 stops 1 ms after its first delayed RPDO2 arrived, which the drive counted as one
+    not-valid drop, and the master's reaction moves with it, so the stop still precedes the
+    inhibit."""
+    obs = load("X6")
+    t0 = onset(obs)
+    first = min(f[0] for f in obs["device"] if f[1] == 0x301 and f[0] > t0)
+    stop = bank(obs, "quick_stop", 1)[0]
+    shift = first + 0.001 - stop["t_ns"] / 1e9
+    stop["t_ns"] = int((first + 0.001) * 1e9)
+    add_bank(obs, record("dropped", first + 0.0005, 1, drop=judges.DROP_NOT_VALID, count=1))
+    for e in obs["cli"]:
+        if e["t"] > t0 + 0.035:
+            e["t"] += shift
+            if "at_ns" in e:
+                e["at_ns"] += int(shift * 1e9)
+    expect(obs, "FAIL", "node 1 stopped after its first delayed RPDO2")
+
+
 def test_x7_delayed_seq_actuated_fails():
     obs = load("X7")
     matched = jm.replay(obs, jm.parse_rules(obs["harness"]["rules"]), jm.EDGE_S)[0][0]

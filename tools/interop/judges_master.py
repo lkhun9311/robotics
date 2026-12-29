@@ -686,9 +686,21 @@ def rpdo_arrivals(obs, node, tag, t0=None, t1=None):
     return sorted(out)
 
 
+def held_arrivals(sent, device, delay_s):
+    """[(arrival t, seq)] of each frame of `sent` ([(t, cob, data)], the frames a delay rule held):
+    its first RPDO2 in `device` (rpdo_arrivals) with the same bytes one delay later."""
+    held = []
+    for t_sent, _, d in sent:
+        late = [(t, s) for t, k, s, dd in device if k == 2 and dd == d and
+                delay_s - judges.HELD_SLACK_S <= t - t_sent <= delay_s + judges.HELD_SLACK_S]
+        held += late[:1]
+    return held
+
+
 def judge_x6(obs):
-    """Every RPDO2 of every node held 60 ms (past the 48 ms lease): the drives stop on their own
-    (command timeout or expiry) before the first late frame arrives, which revokes the tag; every
+    """Every RPDO2 of every node held 60 ms (past the 48 ms lease), each one reaching vcan_device
+    unchanged one delay later: the drives stop on their own (command timeout or expiry) before
+    the first late frame arrives, which revokes the tag; every
     late frame is then one other-tag drop, never a not-valid one; the master sees the drives'
     stop, inhibits the group, and all six are confirmed stopped."""
     rules, matched = fault_rules(obs)
@@ -698,6 +710,7 @@ def judge_x6(obs):
          "the rule is not 'delay every RPDO2 past the lease'")
     tags, t_onset, t_armed = four_phases(obs, matched)
     t_inhibit = inhibit_latched(obs, t_onset)
+    delay_s = int(rules[0]["args"][0]) / 1000
     notes = []
     for n in NODES:
         own = bank_records(obs, "quick_stop", n, t0=t_onset)
@@ -709,6 +722,14 @@ def judge_x6(obs):
               f"node {n} stopped {t_stop - t_inhibit:.3f} s after the master's inhibit: the "
               f"drive's own stop must come first")
         arrivals = rpdo_arrivals(obs, n, tags[n], t_onset - 0.1)
+        sent = [f for f in matched[0] if f[1] == cia301.RPDO_BASE[2] + n and
+                judges.decode("RPDO2", f[2])["exec_tag"] == tags[n]]
+        held = held_arrivals(sent, arrivals, delay_s)
+        need(sent and len(held) == len(sent), f"node {n}: {len(sent)} RPDO2 delayed, {len(held)} "
+                                              f"on vcan_device one delay later")
+        t_first = min(t for t, _ in held)
+        check(t_stop < t_first, f"node {n} stopped after its first delayed RPDO2 arrived "
+                                f"({(t_stop - t_first) * 1000:.1f} ms later)")
         live = [a for a in arrivals if a[0] < t_stop and a[1] == 2 and a[0] > t_onset]
         not_valid = sum(r["count"] for r in bank_records(obs, "dropped", n)
                         if r["drop"] == judges.DROP_NOT_VALID)
@@ -760,13 +781,9 @@ def judge_x7(obs):
     tags, t_onset, t_armed = four_phases(obs, matched)
     tag = tags[3]
     delay_s = int(rules[0]["args"][0]) / 1000
-    delayed = [(t, d) for t, _, d in matched[0] if judges.decode("RPDO2", d)["exec_tag"] == tag]
+    delayed = [f for f in matched[0] if judges.decode("RPDO2", f[2])["exec_tag"] == tag]
     device = rpdo_arrivals(obs, 3, tag)
-    held = []  # (arrival time, seq) of each delayed frame, matched by its bytes one delay later
-    for t_sent, d in delayed:
-        late = [(t, s) for t, k, s, dd in device if k == 2 and dd == d and
-                delay_s - judges.HELD_SLACK_S <= t - t_sent <= delay_s + judges.HELD_SLACK_S]
-        held += late[:1]
+    held = held_arrivals(delayed, device, delay_s)
     need(len(held) == len(delayed), f"{len(delayed)} RPDO2 delayed, {len(held)} on vcan_device one "
                                     f"delay later")
     # A seq the master repeated in a later slot may also have an on-time copy: only a seq with
