@@ -234,3 +234,32 @@ def test_a_revoke_of_another_identity_does_not_close_the_new_session():
                              ev(35 * MS, "command_redelivered", seq=1),
                              ev(35 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
     assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def _stale_rejection(t, seq=1):
+    return [ev(t, "command_redelivered", seq=seq), ev(t, "command_rejected_drive", seq=seq, reason="stale_session")]
+
+
+def test_a_session_whose_permit_expired_before_the_fault_is_not_the_faulted_session():
+    # The pre-fault permit expires at 8 ms with no renewal, and the fault comes at 10 ms.
+    events = _reenabled_then(*_stale_rejection(35 * MS))
+    events[1]["expires_ns"] = 8 * MS
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_renewed_pre_fault_permit_keeps_its_session_the_faulted_one():
+    events = _reenabled_then(*_stale_rejection(35 * MS))
+    events[1]["expires_ns"] = 8 * MS
+    events.insert(2, ev(5 * MS, "permit_issued", manager=1, session=1, generation=1, expires_ns=20 * MS))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_stale_session_evidence_in_a_later_session_counts():
+    # Session 2 ends without evidence.
+    # Session 3, enabled later, rejects the faulted session's command.
+    events = _reenabled_then(tr(33 * MS, "ENABLED", "STOPPING", "TRAJECTORY_DONE"),
+                             ev(33 * MS, "permit_revoked", manager=1, session=2, generation=2),
+                             tr(34 * MS, "STOPPING", "READY", "STOP_CONFIRMED"), *_reenabled(40 * MS, 3, 3),
+                             *_stale_rejection(45 * MS))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
