@@ -427,7 +427,20 @@ def no_motion_after_stop(obs, t_onset, nodes=NODES):
     for n in nodes:
         t_stop = stop_times(obs, n, t_onset)
         check(t_stop is not None, f"node {n} never stopped after the onset")
-        late = bank_records(obs, "actuated", n, t0=t_stop + 0.001)
+        # The drive's own stop is on the bank's clock and in the bank's trace order, so any
+        # actuation recorded after it is late, even in the same bank call.
+        # Only the controlword's capture stamp needs the 1 ms tolerance.
+        own = bank_records(obs, "quick_stop", n, t0=t_onset)
+        after_own = []
+        if own:
+            i = next(i for i, r in enumerate(obs["bank"]) if r is own[0])
+            after_own = [r for r in obs["bank"][i + 1:] if r.get("event") == "drive" and
+                         r["kind"] == "actuated" and r["node"] == n]
+        cw = [t for t, _, d in judges.frames(obs, "device", cia301.RPDO_BASE[3] + n, t_onset)
+              if d[:2] == b"\x02\x00"]
+        after_cw = bank_records(obs, "actuated", n, t0=cw[0] + 0.001) if cw else []
+        late = sorted(after_own + [r for r in after_cw if r not in after_own],
+                      key=lambda r: r["t_ns"])
         check(not late, f"node {n} actuated seq {late[0]['seq']} {late[0]['t_ns'] / 1e9 - t_stop:.4f}"
                         f" s after it stopped" if late else "")
         out[n] = t_stop

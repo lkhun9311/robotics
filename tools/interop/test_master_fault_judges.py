@@ -177,6 +177,21 @@ def test_actuation_after_a_stop_fails(row):
     expect(obs, "FAIL", "after it stopped")
 
 
+@pytest.mark.parametrize("delay_s", (0.0005, 0.0))
+@pytest.mark.parametrize("row", ("X3", "X6"))
+def test_actuation_just_after_the_drives_own_stop_fails(row, delay_s):
+    """The drive's own stop and the actuation are both on the bank's clock, so no capture
+    tolerance applies: an actuation 0.5 ms later, or in the same bank call after the stop record,
+    is after the stop.
+    It repeats the last seq the drive actuated, so no other check of the row sees it."""
+    obs = load(row)
+    stop = bank(obs, "quick_stop", 3)[0]
+    last = bank(obs, "actuated", 3)[-1]
+    add_bank(obs, record("actuated", stop["t_ns"] / 1e9 + delay_s, 3, seq=last["seq"],
+                         tag=last["tag"]))
+    expect(obs, "FAIL", "after it stopped")
+
+
 @pytest.mark.parametrize("row", ("X1", "X2", "X3", "X4", "X6"))
 def test_unconfirmed_stop_fails(row):
     obs = load(row)
