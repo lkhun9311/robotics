@@ -41,11 +41,14 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         if not stall:
             missing.append("manager_stall: injection manager_stall not found")
         stall_t = stall["t_ns"] if stall else 0
-        if not any(e["kind"] == "command_applied" and e["t_ns"] < stall_t for e in events):
+        # The harness injects the stall before the manager step, so pre-stall evidence comes before it in
+        # trace order: a renewal logged at the stall's time but after it is the stalled manager's.
+        before = events[:next(i for i, e in enumerate(events) if e is stall)] if stall else []
+        if not any(e["kind"] == "command_applied" for e in before):
             missing.append("manager_stall: no command applied before the stall")
         if not _first(events, "guard_block", after=stall_t - 1, verdict="PERMIT_EXPIRED"):
             missing.append("manager_stall: no guard_block PERMIT_EXPIRED after the stall")
-        permits = [e for e in events if e["kind"] == "permit_issued" and e["t_ns"] <= stall_t]
+        permits = [e for e in before if e["kind"] == "permit_issued"]
         if stall and not permits:
             # The stop deadline runs from the last permit's expiry, so without one it cannot be measured.
             missing.append("manager_stall: no permit issued before the stall")
