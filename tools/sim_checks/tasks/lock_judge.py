@@ -98,6 +98,12 @@ def _supported(sample, head):
 
 def judge(stream, contacts, head, sample_dt):
     try:
+        dt = float(sample_dt)
+    except (TypeError, ValueError):
+        return Verdict("INCONCLUSIVE", ("bad_interval",))
+    if not (np.isfinite(dt) and dt > 0):
+        return Verdict("INCONCLUSIVE", ("bad_interval",))
+    try:
         s = np.ma.filled(np.ma.asarray(stream, dtype=float), np.nan)
     except (TypeError, ValueError):
         return Verdict("INCONCLUSIVE", ("malformed",))
@@ -106,8 +112,7 @@ def judge(stream, contacts, head, sample_dt):
     if not np.isfinite(s).all():
         return Verdict("INCONCLUSIVE", ("not_finite",))
     t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]
-    dt = float(sample_dt)
-    if not dt > 0 or np.abs(np.diff(t) - dt).max() > DT_REL_TOL * dt:
+    if np.abs(np.diff(t) - dt).max() > DT_REL_TOL * dt:
         return Verdict("INCONCLUSIVE", ("uneven_samples",))
     if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
         return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))

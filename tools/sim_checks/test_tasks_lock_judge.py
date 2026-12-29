@@ -103,3 +103,10 @@ def test_a_wide_excursion_through_the_hold_is_drift_even_if_it_ends_where_it_sta
     s[-1001:, 2] += 0.0009 * np.sin(np.linspace(0, 2 * np.pi, 1001))
     v = lock_judge.judge(s, c, HEAD, DT)
     assert v.verdict == "FAIL" and "settled" in v.failed, v
+
+
+def test_an_invalid_sampling_interval_is_inconclusive():
+    s, c = _lock()
+    for bad in (float("inf"), float("nan"), 0.0, -DT, "x", None):
+        v = lock_judge.judge(s, c, HEAD, bad)
+        assert v.verdict == "INCONCLUSIVE" and v.failed == ("bad_interval",), (bad, v)
