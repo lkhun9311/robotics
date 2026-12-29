@@ -974,6 +974,11 @@ void VdriveSession::commits_progress(MonoTime now) {
       fail("no feedback to hold", now);
       return;
     }
+    // The rule of a stop sample (C18): older than max_feedback_age is not the actual position.
+    if (now - s->sampled_at > config_.max_feedback_age) {
+      fail("the feedback to hold is stale", now);
+      return;
+    }
     hold_urad_[i] = s->position_urad;
   }
   holding_ = true;

@@ -464,6 +464,27 @@ TEST(Session, GenerationChangeDisablesBeforeCommit) {
   EXPECT_FALSE(l.session.inhibited());
 }
 
+// The hold is each node's actual position, so it is never taken from a stale sample.
+// Node 1's TPDOs are lost while its SDO still answers: the arm fails before it sends node 1 a hold
+// or Enable Operation.
+TEST(Session, ArmDoesNotHoldOnAStaleSample) {
+  BusLoop l;
+  bring_up(l);
+  l.filter = [&](const WireFrame& w) {
+    const std::uint16_t c = w.frame.cob_id;
+    return !w.from_master && (c == 0x181 || c == 0x281 || c == 0x381) ? Fate::kDrop
+                                                                      : Fate::kDeliver;
+  };
+  l.run(milliseconds(100));
+  const std::uint64_t mark = l.wire.back().order;
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  for (const WireFrame& w : l.wire) {
+    if (w.order <= mark) continue;
+    EXPECT_FALSE(rpdo1(w) && rpdo1(w)->node == 0) << "a hold was sent to node 1";
+    EXPECT_FALSE(is_controlword(w, 0x0F, 0)) << "node 1 was sent Enable Operation";
+  }
+}
+
 TEST(Session, ArmPhasesAreGroupWide) {
   canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
   mc.sdo_timeout = milliseconds(5000);  // The op deadline, not the SDO timeout, ends the arm.
