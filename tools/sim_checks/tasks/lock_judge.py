@@ -131,7 +131,8 @@ def judge(stream, contacts, head, sample_dt):
     speed = np.linalg.norm(np.diff(pos[w], axis=0), axis=1) / steps
     dots = np.clip(np.abs(np.sum(quat[w][1:] * quat[w][:-1], axis=1)), 0.0, 1.0)
     turn = 2.0 * np.arccos(dots) / steps
-    drift = float(np.linalg.norm(pos[w] - pos[-1], axis=1).max())
+    # The excursion is the diagonal of the box the hold's positions fill, so a swing that returns still counts.
+    drift = float(np.linalg.norm(pos[w].max(axis=0) - pos[w].min(axis=0)))
     turned = float((2.0 * np.arccos(np.clip(np.abs(quat[w] @ quat[-1]), 0.0, 1.0))).max())
     touched = [i for i in range(w.start, len(s)) if _foreign(contacts[i], head)]
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]

@@ -96,3 +96,10 @@ def test_a_portafilter_hanging_in_midair_is_not_locked():
     c[-1250:] = [[] for _ in range(1250)]
     v = lock_judge.judge(s, c, HEAD, DT)
     assert v.verdict == "FAIL" and "supported" in v.failed, v
+
+
+def test_a_wide_excursion_through_the_hold_is_drift_even_if_it_ends_where_it_started():
+    s, c = _lock()
+    s[-1001:, 2] += 0.0009 * np.sin(np.linspace(0, 2 * np.pi, 1001))
+    v = lock_judge.judge(s, c, HEAD, DT)
+    assert v.verdict == "FAIL" and "settled" in v.failed, v
