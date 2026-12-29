@@ -1757,4 +1757,65 @@ TEST(Session, StaleSwitchedOnAnswerAfterTheFenceEndsUnconfirmed) {
   EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
+// Node 1 is confirmed by the first arm and then disabled before the others confirm, so the arm
+// succeeds while node 1's latest sample shows Switched On.
+// A rearm started before node 1's next sample must still confirm node 1's stop before it forgets
+// that enable: Switched On after an enable proves nothing about the node's motion.
+// Without that, an inhibit at the commit reports node 1 as never enabled, and deactivate succeeds
+// with no stop confirmation for it.
+TEST(Session, RearmConfirmsTheStopOfANodeEnabledByTheEarlierArm) {
+  BusLoop l;
+  bring_up(l);
+  bool drop_others = true;
+  l.filter = [&](const WireFrame& w) {
+    bool other_tpdo = false;
+    for (const std::uint16_t base : std::array<std::uint16_t, 3>{0x180, 0x280, 0x380}) {
+      const std::optional<std::size_t> n = node_of(w.frame, base);
+      other_tpdo = other_tpdo || (!w.from_master && n && *n != 0);
+    }
+    return drop_others && other_tpdo ? Fate::kDrop : Fate::kDeliver;
+  };
+  const hal_contract::OpTicket t = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t, {kA, l.now + milliseconds(800), t.op_id});
+  ASSERT_TRUE(
+      l.run_until([&] { return l.session.node(0).armed_tag.has_value(); }, milliseconds(500)))
+      << "INCONCLUSIVE: node 1 never reported the armed tag";
+  drop_others = false;
+  l.deliver_from_master(cc::pack_rpdo3(node_id(0), od::Rpdo3{0x07}));  // Disable Operation.
+  l.to_next_sync();
+  ASSERT_EQ(l.session.op_state(t.op_id), OpState::kSucceeded) << "INCONCLUSIVE: the arm failed";
+  ASSERT_FALSE(l.session.inhibited()) << "INCONCLUSIVE: inhibited before the rearm";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kSwitchedOn)
+      << "INCONCLUSIVE: node 1 was not disabled";
+  const std::uint64_t mark = l.wire.back().order;
+  const hal_contract::OpTicket t2 = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t2, {kB, l.now + milliseconds(800), t2.op_id});
+  ASSERT_TRUE(l.run_until(
+      [&] {
+        return std::any_of(l.wire.begin(), l.wire.end(), [&](const WireFrame& w) {
+          const std::optional<SdoAt> s = sdo_request(w);
+          return w.order > mark && s && is_download(*s, 0x2010);
+        });
+      },
+      milliseconds(300)))
+      << "INCONCLUSIVE: the rearm never reached its commit";
+  // The commit starts only once every disable stop is confirmed, and node 1's confirmation reads
+  // its drive flags (C18).
+  std::uint64_t commit_at = 0;
+  bool flags_read0 = false;
+  for (const WireFrame& w : l.wire) {
+    const std::optional<SdoAt> s = sdo_request(w);
+    if (w.order <= mark || !s || commit_at != 0) continue;
+    if (is_download(*s, 0x2010)) commit_at = w.order;
+    flags_read0 = flags_read0 || (s->node == 0 && s->sdo.type == cc::SdoType::kUploadRequest &&
+                                  s->sdo.address.index == 0x2030 && s->sdo.address.sub == 5);
+  }
+  EXPECT_TRUE(flags_read0) << "the rearm committed without confirming the stop of node 1";
+  l.session.inhibit(l.now);
+  l.step();
+  if (l.deactivate() == OpState::kSucceeded) {
+    EXPECT_TRUE(flags_read0) << "deactivate succeeded without a stop confirmation for node 1";
+  }
+}
+
 }  // namespace

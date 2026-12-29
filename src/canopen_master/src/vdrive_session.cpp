@@ -787,6 +787,14 @@ void VdriveSession::start_arm(MonoTime now) {
   stop_streaming();
   hold_until_ = arm_request_.hold_until;
   hold_updates_ = 0;
+  // A node sent the enable by the earlier arm is stopped like an enabled one, whatever its latest
+  // sample shows: Switched On after an enable proves nothing about its motion.
+  std::array<bool, kSessionNodes> enabled{};
+  for (std::size_t i = 0; i < kSessionNodes; ++i) {
+    const std::optional<NodeSample>& s = join_.node(i);
+    enabled[i] = nodes_[i].enable_sent ||
+                 (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled);
+  }
   for (NodeState& n : nodes_) {
     n.enable_sent = false;
     n.confirmed = false;
@@ -800,18 +808,10 @@ void VdriveSession::start_arm(MonoTime now) {
   }
   // Phase 2: an enabled node is disabled and its stop confirmed before anything is committed.
   stage_ = ArmStage::kDisable;
-  bool any_enabled = false;
-  for (std::size_t i = 0; i < kSessionNodes; ++i) {
-    const std::optional<NodeSample>& s = join_.node(i);
-    if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
-      any_enabled = true;
-    }
-  }
-  if (any_enabled) {
+  if (std::any_of(enabled.begin(), enabled.end(), [](bool e) { return e; })) {
     for (std::size_t i = 0; i < kSessionNodes; ++i) {
       rpdo3(i, controlword::kSwitchOn);
-      const std::optional<NodeSample>& s = join_.node(i);
-      if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
+      if (enabled[i]) {
         begin_stop(i, kAcceptDisable, now);
       }
     }
