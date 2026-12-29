@@ -58,6 +58,12 @@ def nodeid_suffix_form(cfg):
     _set(cfg, "1014", "DefaultValue", "0x80+$NODEID")
 
 
+def mapping_gap(cfg):
+    # RPDO1 drops mapping entry 2 and lowers SubNumber to match, so the object itself stays consistent.
+    assert cfg.remove_section("1600sub2"), "defect targets missing [1600sub2]"
+    _set(cfg, "1600", "SubNumber", "3")
+
+
 # Each broken copy and the message od.validate must report for it.
 MESSAGES = {
     "map_72_bits": r"RPDO1 maps 72 bits, more than 64",
@@ -65,6 +71,7 @@ MESSAGES = {
     "read_only_in_rpdo": r"RPDO1 entry 1 maps 0x6064:00 \(access ro\), which is not RPDO-mappable",
     "missing_1018_sub1": r"0x1018:01 is missing",
     "nodeid_suffix_form": r"0x1014:00 DefaultValue '0x80\+\$NODEID'.*write '\$NODEID\+0x\.\.\.'",
+    "mapping_gap": r"RPDO1 entry 2 at 0x1600:02 is missing or has no valid value",
 }
 
 
@@ -74,6 +81,7 @@ DEFECTS = {
     "read_only_in_rpdo": read_only_in_rpdo,
     "missing_1018_sub1": missing_1018_sub1,
     "nodeid_suffix_form": nodeid_suffix_form,
+    "mapping_gap": mapping_gap,
 }
 
 

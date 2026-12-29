@@ -361,6 +361,13 @@ def _check_pdos(od):
             cob_ids.setdefault(pdo.cob_id, []).append(pdo.label)
         if pdo.transmission_type is None:
             errors.append(f"{pdo.label} has no valid transmission type at 0x{pdo.comm_index:04X}:02")
+        # Pdo.mapping skips an entry it cannot read, so a gap would silently shorten the PDO.
+        count = _try(lambda: od.entry(pdo.map_index, 0).default().value) or 0
+        for i in range(1, count + 1):
+            entry = od.entry(pdo.map_index, i)
+            if entry is None or _try(lambda: entry.default().value) is None:
+                errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} "
+                              "is missing or has no valid value")
         allowed = RPDO_ACCESS if pdo.kind == "rpdo" else TPDO_ACCESS
         for i, m in enumerate(pdo.mapping, 1):
             ref = f"0x{m.index:04X}:{m.sub:02X}"
