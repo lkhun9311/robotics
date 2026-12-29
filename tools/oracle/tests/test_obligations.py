@@ -47,6 +47,21 @@ def test_manager_stall_late_stop_is_a_violation():
     assert any("deadline" in v for v in violations)
 
 
+def test_manager_stall_apply_after_the_stall_is_not_pre_stall_evidence():
+    events = _stall(40 * MS)
+    events[1]["t_ns"] = 31 * MS
+    events.sort(key=lambda e: e["t_ns"])
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no command applied before the stall" in m for m in missing)
+
+
+def test_manager_stall_without_a_pre_stall_permit_cannot_measure_the_stop():
+    # With no permit before the stall there is no expiry to measure a stop 1 s late against.
+    events = _stall(1040 * MS)[1:]
+    violations, missing = check("manager_stall", events, DEADLINE)
+    assert violations == [] and any("no permit issued before the stall" in m for m in missing)
+
+
 def test_generation_switch_evidence():
     events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
               ev(2, "permit_issued", manager=1, session=1, generation=2, expires_ns=60 * MS),
