@@ -72,6 +72,13 @@ std::optional<NodeSample> FeedbackJoin::complete(Node& n, Partial& p) {
     return std::nullopt;  // Completed late: an older sample than the one already published.
   }
   n.latest = sample;
+  // A partial not newer than the published sample can only complete late, so it is dropped.
+  // Kept, it would wait for its seq to come round again and join that sample's TPDOs.
+  for (Partial& other : n.partials) {
+    if (other.used && !runtime_core::seq16_newer(other.sample.sample_seq, sample.sample_seq)) {
+      other = Partial{};
+    }
+  }
   for (std::size_t k = kHistory - 1; k > 0; --k) {
     n.history[k] = n.history[k - 1];
   }

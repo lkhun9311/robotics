@@ -1317,6 +1317,29 @@ TEST(FeedbackJoin, BootUpResetsNodeJoin) {
   EXPECT_TRUE(j.latest());
 }
 
+// A sample that lost its TPDO1 must not wait for the 16-bit sample_seq to come round again.
+// After the wrap, a new TPDO1 of the same seq would complete it with the old TPDO2 and TPDO3.
+TEST(FeedbackJoin, PartialDoesNotSurviveTheSeqWrap) {
+  FeedbackJoin j(kSkew);
+  MonoTime t = kT0;
+  j.on_tpdo(0, od::Tpdo2{111, 1, 0}, t);  // Seq 1: its TPDO1 is lost.
+  j.on_tpdo(0, od::Tpdo3{wire_us(t), 1, 0x0AAA}, t);
+  for (std::uint32_t k = 2; k <= 0x10000; ++k) {
+    t = t + kTBus;
+    feed(j, 0, static_cast<std::uint16_t>(k), t, t);
+  }
+  t = t + kTBus;
+  // Seq 1 again, a whole wrap later: its TPDO1 arrives first.
+  EXPECT_FALSE(j.on_tpdo(0, od::Tpdo1{0x0237, 777, 1}, t))
+      << "completed with a partial of the previous wrap";
+  j.on_tpdo(0, od::Tpdo2{0, 1, 0}, t);
+  const auto s = j.on_tpdo(0, od::Tpdo3{wire_us(t), 1, 0}, t);
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s->velocity_urad_s, 0);
+  EXPECT_EQ(s->applied_tag, 0);
+  EXPECT_EQ(s->sampled_at, t);
+}
+
 TEST(FeedbackJoin, ReorderedTpdosJoin) {
   FeedbackJoin j(kSkew);
   const MonoTime t = kT0;
