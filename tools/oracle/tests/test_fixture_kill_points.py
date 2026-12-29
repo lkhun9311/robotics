@@ -56,6 +56,40 @@ def _status(hello, seq, arm, progress):
     return header + payload
 
 
+def _receive(conn):
+    """Every datagram waiting on the non-blocking `conn`, and whether the peer has closed.
+
+    A peer that dies with our statuses still unread resets our end, and recv reports the reset
+    once, ahead of the datagrams the peer sent before it died.
+    Reading on past it collects those datagrams and then the end of the link.
+    """
+    datagrams = []
+    while True:
+        try:
+            data = conn.recv(65536)
+        except BlockingIOError:
+            return datagrams, False
+        except ConnectionResetError:
+            continue
+        if not data:
+            return datagrams, True
+        datagrams.append(data)
+
+
+def test_receive_keeps_reading_past_a_reset_to_the_end():
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    try:
+        ours.setblocking(False)
+        theirs.send(b"permit")
+        # A status the peer never read makes its close reset our end.
+        ours.send(b"status")
+        theirs.close()
+        assert _receive(ours) == ([b"permit"], True)
+    finally:
+        ours.close()
+        theirs.close()
+
+
 def _run(tmp_path, point, n):
     """One fixture run killed at `point` for the n-th permit; returns (permits, trace path)."""
     work = tmp_path / f"{point}-{n}"
@@ -82,15 +116,10 @@ def _run(tmp_path, point, n):
         deadline = time.monotonic() + 15
         last_status = 0.0
         closed = False
+        sending = True
         while not closed and time.monotonic() < deadline:
-            while True:
-                try:
-                    data = conn.recv(65536)
-                except BlockingIOError:
-                    break
-                if not data:
-                    closed = True
-                    break
+            datagrams, closed = _receive(conn)
+            for data in datagrams:
                 magic, _, kind, manager, link_session, msg_seq, _, _, _ = HEADER.unpack_from(data)
                 assert magic == MAGIC
                 body = data[HEADER.size:]
@@ -102,13 +131,14 @@ def _run(tmp_path, point, n):
                     permits.append((link_session, msg_seq, *PERMIT_PAYLOAD.unpack_from(body)))
             if closed:
                 break
-            if hello and time.monotonic() - last_status >= 0.005:
+            if sending and hello and time.monotonic() - last_status >= 0.005:
                 seq += 1
                 progress += 1
                 try:
                     conn.send(_status(hello, seq, arm, progress))
                 except (BrokenPipeError, ConnectionResetError):
-                    closed = True
+                    # The peer is gone, but what it sent before is still queued here.
+                    sending = False
                 last_status = time.monotonic()
             time.sleep(0.001)
         code = proc.wait(timeout=5)
