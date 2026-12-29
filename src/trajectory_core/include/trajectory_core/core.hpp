@@ -40,6 +40,8 @@
 //   D11  admission checks, in order: replay, identity, accept_by, period, count, finite, position
 //        limits, continuity with the current output, grid velocity and acceleration over [output,
 //        output, point 0, ..., last point, last point], end_limit, state holding or final_hold.
+//        end_limit must lie after now + count T: the terminal point is confirmed by the update
+//        after the one that wrote it, and that confirmation must come before end_limit (D12).
 //        The output stands still before point 0, so the step into point 0 is checked as an
 //        acceleration from rest (continuity_tol may exceed a_max T^2).
 //        A request that passes the replay check raises the high-water marks whatever follows.

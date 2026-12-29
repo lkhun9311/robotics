@@ -806,7 +806,39 @@ TEST(Core, EndLimitTooSoonBoundary) {
   EXPECT_EQ(try_admit(h.rig, s, at_ms(5)), code(RejectReason::kEndLimitTooSoon));
   s.trajectory_id = s.request_seq = 2;
   s.end_limit_ns = at_ms(5).ns + 3 * kTns;
+  EXPECT_EQ(try_admit(h.rig, s, at_ms(5)), code(RejectReason::kEndLimitTooSoon));
+  s.trajectory_id = s.request_seq = 3;
+  s.end_limit_ns = at_ms(5).ns + 3 * kTns + 1;
   EXPECT_EQ(try_admit(h.rig, s, at_ms(5)), 0);
+}
+
+// The shell accepts a trajectory in the update that writes its point 0, so the terminal point is
+// confirmed count periods after admission, by the update after the one that wrote it.
+// A trajectory admitted with the tightest end_limit must still reach final_hold when the HAL
+// applies every point.
+TEST(Core, TightestAdmittedEndLimitReachesFinalHold) {
+  Holding h;
+  TrajectorySpec s{kG1, 1, 1, offsets(kStart, 0, {0.0, 0.0, 0.0})};
+  s.end_limit_ns = at_ms(10).ns + 3 * kTns;
+  h.rig.permit(kG1, at_ms(50).ns, at_ms(10));
+  if (try_admit(h.rig, s, at_ms(10)) == 0) {
+    for (const std::int64_t t : {10, 20, 30, 40}) {
+      h.rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
+      h.rig.update(at_ms(t));
+    }
+    EXPECT_EQ(h.rig.core().status().output_state, mi::OutputState::kFinalHold)
+        << "admitted at end_limit = now + count T, and it cannot finish";
+    return;
+  }
+  ASSERT_EQ(last_reason(h.rig), code(RejectReason::kEndLimitTooSoon));
+  s.trajectory_id = s.request_seq = 2;
+  s.end_limit_ns = at_ms(10).ns + 3 * kTns + 1;
+  ASSERT_EQ(try_admit(h.rig, s, at_ms(10)), 0);
+  for (const std::int64_t t : {10, 20, 30, 40}) {
+    h.rig.permit(kG1, at_ms(t + 40).ns, at_ms(t));
+    h.rig.update(at_ms(t));
+  }
+  EXPECT_EQ(h.rig.core().status().output_state, mi::OutputState::kFinalHold);
 }
 
 TEST(Core, BusyUnlessHolding) {
@@ -952,8 +984,8 @@ TEST(Core, EndLimitFreezesOutput) {
   CoreRig& rig = h.rig;
   const auto pts = offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003});
   TrajectorySpec s{kG1, 1, 1, pts};
-  s.end_limit_ns = at_ms(5).ns + 6 * kTns;
-  ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  s.end_limit_ns = at_ms(65).ns;
+  ASSERT_EQ(try_admit(rig, s, at_ms(4)), 0);
   rig.update(at_ms(10));
   const Output last = rig.update(at_ms(20));  // point 1
   // The next update comes at end_limit with four points still unwritten.
@@ -980,8 +1012,8 @@ TEST(Core, EndLimitRepeatsTheLastConfirmedTransaction) {
   CoreRig& rig = h.rig;
   const auto pts = offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003});
   TrajectorySpec s{kG1, 1, 1, pts};
-  s.end_limit_ns = at_ms(5).ns + 6 * kTns;
-  ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  s.end_limit_ns = at_ms(65).ns;
+  ASSERT_EQ(try_admit(rig, s, at_ms(4)), 0);
   rig.update(at_ms(10));
   const Output confirmed = rig.update(at_ms(20));  // point 1
   const Output refused = rig.update(at_ms(30));    // point 2
@@ -1069,8 +1101,8 @@ TEST(Core, EndLimitNeverWritesATornPoint) {
   CoreRig& rig = h.rig;
   const auto pts = offsets(kStart, 0, {0.0, 0.0005, 0.0015, 0.0025, 0.003, 0.003});
   TrajectorySpec s{kG1, 1, 1, pts};
-  s.end_limit_ns = at_ms(5).ns + 6 * kTns;
-  ASSERT_EQ(try_admit(rig, s, at_ms(5)), 0);
+  s.end_limit_ns = at_ms(65).ns;
+  ASSERT_EQ(try_admit(rig, s, at_ms(4)), 0);
   rig.update(at_ms(10));
   const Output last = rig.update(at_ms(20));  // point 1, written whole
   const Output torn = rig.update(at_ms(30));  // point 2, torn, refused by the HAL
