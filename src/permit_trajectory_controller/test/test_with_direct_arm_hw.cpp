@@ -535,6 +535,22 @@ TEST(ControllerWithDirectArmHw, GenerationMismatchRefusedAtHal) {
   const std::size_t from = rig.cycles.size();
   for (int k = 0; k < 20; ++k) rig.renewed_cycle(m, foreign);
   const std::vector<tc::CycleRecord> cycles = rig.cycles;
+  // Status counts every refusal of a transaction that relayed the foreign permit, and no send.
+  std::uint64_t refused = 0;
+  for (std::size_t k = from + 1; k < cycles.size(); ++k) {
+    if (cycles[k].hal_eval_ok &&
+        static_cast<Verdict>(cycles[k].hal_verdict) == Verdict::kIdentityMismatch) {
+      ++refused;
+    }
+  }
+  mi::Status newest{};
+  EXPECT_TRUE(eventually([&] {
+    for (const auto& r : m.statuses()) newest = r.status;
+    return newest.hal_refusals_foreign == refused;
+  })) << "hal_refusals_foreign "
+      << newest.hal_refusals_foreign << ", refusals " << refused;
+  EXPECT_GT(refused, 0U);
+  EXPECT_EQ(newest.hal_sends_foreign, 0U);
   std::ignore = rig.finish();
   EXPECT_EQ(cycles[from].permit_generation, 2U) << "the foreign permit was not relayed unchanged";
   EXPECT_EQ(cycles[from].generation, 1U);

@@ -131,6 +131,7 @@ void ControllerCore::on_activate(const Joints& measured) {
   eval_ok_ = false;
   last_eval_ = {};
   last_goal_sample_ = {};
+  write_seen_ = false;
 }
 
 void ControllerCore::observe_epoch(std::uint64_t epoch) {
@@ -413,6 +414,13 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     if (eval_baseline_ && newer && e.ordinal - last_eval_.ordinal > 1) ++eval_gaps_;
     eval_baseline_ = true;
     last_eval_ = e;
+    // The record is the HAL's verdict on the previous update's write when it names that write's
+    // seq; only then is the permit it judged known.
+    if (write_seen_ && write_foreign_ && e.seq == write_seq_) {
+      const auto v = static_cast<hc::HalVerdict>(e.verdict);
+      if (v == hc::HalVerdict::kSend) ++sends_foreign_;
+      if (v == hc::HalVerdict::kIdentityMismatch) ++refusals_foreign_;
+    }
   }
   eval_ok_ = eval_ok;
   confirm(eval_ok, now);
@@ -538,6 +546,14 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
     }
   }
 
+  // A torn write counts too: the HAL may have taken it whole (write_failed()).
+  write_seen_ = out.tx.has_value();
+  if (out.tx) {
+    const hc::CommandTransaction& tx = out.tx->tx;
+    write_seq_ = tx.setpoint.snapshot.source_seq;
+    write_foreign_ = tx.permit.present == hc::kPresent && tx.permit.id != tx.setpoint.id;
+  }
+
   evaluate_goal(view);
   fill_cycle(view, now, out, suppressed, eval_ok);
   return out;
@@ -621,6 +637,8 @@ mi::Status ControllerCore::status() const {
   s.hal_verdict = last_eval_.verdict;
   s.hal_eval_ok = eval_ok_;
   s.hal_eval_gaps = eval_gaps_;
+  s.hal_sends_foreign = sends_foreign_;
+  s.hal_refusals_foreign = refusals_foreign_;
   s.hal_arm_state = last_view_.arm_state;
   s.hal_armed_request_id = last_view_.armed_request_id;
   s.hal_applied_seq = last_view_.applied_seq;

@@ -239,6 +239,11 @@ class ControllerCore {
   std::uint64_t rejected_{0};
   std::uint64_t last_reject_msg_seq_{0};
   std::uint64_t eval_gaps_{0};  // records accepted over a gap in their ordinals (v5 D14)
+  // Verdicts kSend and kIdentityMismatch on a write whose permit named another identity than its
+  // setpoint (Status.hal_sends_foreign, hal_refusals_foreign).
+  std::uint64_t sends_foreign_{0};
+  std::uint64_t refusals_foreign_{0};
+  std::uint64_t write_seq_{0};              // the seq of the last update's write, if write_seen_
   runtime_core::MonoTime last_fresh_at_{};  // when the last fresh transaction was written
   runtime_core::MonoTime end_limit_{};
   runtime_core::MonoTime last_goal_sample_{};
@@ -278,8 +283,10 @@ class ControllerCore {
   bool has_pending_{false};  // pending_ holds next_index_'s transaction, not yet confirmed
   bool goal_reached_{false};
   bool eval_baseline_{false};
-  bool eval_ok_{false};     // the last update accepted its evaluation record
-  bool sent_point_{false};  // the last update wrote the pending point, fresh or again
+  bool eval_ok_{false};        // the last update accepted its evaluation record
+  bool sent_point_{false};     // the last update wrote the pending point, fresh or again
+  bool write_seen_{false};     // the last update wrote a transaction
+  bool write_foreign_{false};  // its permit named another identity than its setpoint
 };
 
 }  // namespace trajectory_core

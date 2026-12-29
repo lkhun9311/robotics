@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "core_rig.hpp"
@@ -1386,6 +1387,42 @@ TEST(Core, RejectReasonNames) {
   EXPECT_STREQ(to_string(RejectReason::kReplay), "replay");
   EXPECT_STREQ(to_string(RejectReason::kBusy), "busy");
   EXPECT_STREQ(to_string(RejectReason::kEndLimitTooSoon), "end_limit_too_soon");
+}
+
+// Status counts the HAL's verdicts on a transaction that relayed a permit for another identity
+// than its setpoint's, each only once its evaluation record names that transaction's seq.
+TEST(Core, CountsVerdictsOnAForeignPermit) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  auto counts = [&] {
+    const mi::Status s = rig.core().status();
+    return std::pair{s.hal_sends_foreign, s.hal_refusals_foreign};
+  };
+  using Counts = std::pair<std::uint64_t, std::uint64_t>;
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(10));
+  rig.update(at_ms(20));
+  EXPECT_EQ(counts(), Counts(0, 0)) << "verdicts on the own permit";
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(25));
+  rig.update(at_ms(30));
+  EXPECT_EQ(counts(), Counts(0, 0)) << "the send evaluated here is of the own permit's write";
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(40));
+  EXPECT_EQ(counts(), Counts(0, 1));
+  rig.update(at_ms(50));
+  EXPECT_EQ(counts(), Counts(1, 1)) << "a send of the foreign permit's write";
+  rig.next_verdict_ = hc::HalVerdict::kNoPermit;
+  rig.update(at_ms(60));
+  EXPECT_EQ(counts(), Counts(1, 1)) << "another refusal";
+  // A record of another seq than the last write is not that write's verdict.
+  rig.auto_eval_ = false;
+  const std::uint64_t other = seq_of(rig.last_) + 7;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto ns = static_cast<std::uint64_t>(at_ms(70).ns);
+  rig.view_.eval = EvalRecord{100, other, ns, send, hc::evaluation_digest(100, other, ns, send)};
+  rig.update(at_ms(70));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(counts(), Counts(1, 1));
 }
 
 }  // namespace
