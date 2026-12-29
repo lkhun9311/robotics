@@ -62,6 +62,7 @@ mi::Status status() {
   s.hal_eval_gaps = 20;
   s.hal_sends_foreign = 21;
   s.hal_refusals_foreign = 22;
+  s.hal_evals_unattributed = 23;
   s.point_index = 16;
   s.hal_faults = 0x80000001;
   s.origin = 17;
@@ -256,21 +257,21 @@ TEST(Codec, CountAbove512Refused) {
 TEST(Codec, StatusEnumOutOfRangeRefused) {
   const auto good = mi::encode(header(1), status());
   ASSERT_TRUE(mi::decode_status(good).ok());
-  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 276..279;
-  // hal_eval_ok at 286, after the six stop bytes.
+  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 284..287;
+  // hal_eval_ok at 294, after the six stop bytes.
   auto b = good;
-  b[mi::kHeaderSize + 276] = 6;
+  b[mi::kHeaderSize + 284] = 6;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
   b = good;
-  b[mi::kHeaderSize + 279] = 2;
+  b[mi::kHeaderSize + 287] = 2;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
   b = good;
-  b[mi::kHeaderSize + 286] = 2;
+  b[mi::kHeaderSize + 294] = 2;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
 }
 
-// The two HAL counters follow hal_eval_gaps (payload offset 240), little-endian.
-TEST(Codec, StatusForeignPermitCountersAtTheirOffsets) {
+// The three HAL evidence counters follow hal_eval_gaps (payload offset 240), little-endian.
+TEST(Codec, StatusEvidenceCountersAtTheirOffsets) {
   const auto b = mi::encode(header(1), status());
   auto u64_at = [&](std::size_t at) {
     std::uint64_t v = 0;
@@ -282,6 +283,7 @@ TEST(Codec, StatusForeignPermitCountersAtTheirOffsets) {
   EXPECT_EQ(u64_at(240), 20u) << "hal_eval_gaps";
   EXPECT_EQ(u64_at(248), 21u) << "hal_sends_foreign";
   EXPECT_EQ(u64_at(256), 22u) << "hal_refusals_foreign";
+  EXPECT_EQ(u64_at(264), 23u) << "hal_evals_unattributed";
 }
 
 TEST(Codec, PayloadSizes) {
@@ -290,7 +292,7 @@ TEST(Codec, PayloadSizes) {
   EXPECT_EQ(mi::payload_size(mi::Kind::kPermit), 32u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kRevoke), 0u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kTrajectory), 24648u);
-  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 288u);
+  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 296u);
   EXPECT_FALSE(mi::payload_size(static_cast<mi::Kind>(0)).has_value());
   EXPECT_EQ(mi::kMaxDatagram, 24696u);
 }

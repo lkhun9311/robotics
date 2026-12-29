@@ -201,6 +201,7 @@ std::vector<std::uint8_t> encode(const Header& header, const Status& s) {
   w.put(s.hal_eval_gaps);
   w.put(s.hal_sends_foreign);
   w.put(s.hal_refusals_foreign);
+  w.put(s.hal_evals_unattributed);
   w.put(s.point_index);
   w.put(s.hal_faults);
   w.put(s.origin);
@@ -297,6 +298,7 @@ StatusDecodeResult decode_status(std::span<const std::uint8_t> datagram) {
   s.hal_eval_gaps = r.get<std::uint64_t>();
   s.hal_sends_foreign = r.get<std::uint64_t>();
   s.hal_refusals_foreign = r.get<std::uint64_t>();
+  s.hal_evals_unattributed = r.get<std::uint64_t>();
   s.point_index = r.get<std::uint32_t>();
   s.hal_faults = r.get<std::uint32_t>();
   s.origin = r.get<std::uint16_t>();

@@ -117,6 +117,9 @@ struct Status {
   // Both only grow, so a status the I/O thread replaced cannot hide one.
   std::uint64_t hal_sends_foreign{0};
   std::uint64_t hal_refusals_foreign{0};
+  // Accepted evaluation records whose verdict is on no known write: the seq is not the previous
+  // update's write, or the ordinals restarted (a HAL reactivation loses the verdicts before it).
+  std::uint64_t hal_evals_unattributed{0};
   std::uint32_t point_index{0};
   std::uint32_t hal_faults{0};
   std::uint16_t origin{0};
@@ -139,7 +142,7 @@ inline constexpr std::size_t kArmPayload = 40;
 inline constexpr std::size_t kPermitPayload = 32;
 inline constexpr std::size_t kRevokePayload = 0;
 inline constexpr std::size_t kTrajectoryPayload = 72 + kMaxPoints * kJoints * 8;
-inline constexpr std::size_t kStatusPayload = 288;
+inline constexpr std::size_t kStatusPayload = 296;
 inline constexpr std::size_t kMaxDatagram = kHeaderSize + kTrajectoryPayload;
 
 }  // namespace manager_ipc
