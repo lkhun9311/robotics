@@ -29,34 +29,51 @@ def _outcomes(events):
     return paired
 
 
-def _session_end(events, permit):
-    # The first event after the new session's permit that ends that session.
-    # The permit ends at its expiry, which only a renewal of the same session and generation extends.
-    identity = (events[permit]["session"], events[permit]["generation"])
-    revoked = (events[permit]["manager"], *identity)
-    expires = events[permit]["expires_ns"]
-    for i in range(permit + 1, len(events)):
-        e = events[i]
-        if e["t_ns"] >= expires:
-            return i
-        if e["kind"] in ("fault_injected", "scenario_end"):
-            return i
-        # Only a revoke of this permit ends it, as in the main permit tracker of rules.py.
-        if e["kind"] == "permit_revoked" and (e["manager"], e["session"], e["generation"]) == revoked:
-            return i
-        if e["kind"] == "state_transition" and e["to"] in ("STOPPING", "FAULT_LATCHED"):
-            return i
-        if e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
-            return i
-        if e["kind"] == "permit_issued":
-            if (e["session"], e["generation"]) != identity:
-                return i
-            expires = e["expires_ns"]
-    return len(events)
-
-
 def _identity(e):
     return e["manager"], e["session"], e["generation"]
+
+
+def _ends_window(e, identity, expires):
+    # Whether event e ends the window of the permit with this identity and expiry.
+    if e["t_ns"] >= expires or e["kind"] in ("fault_injected", "scenario_end"):
+        return True
+    # Only a revoke of this permit ends it, as in the main permit tracker of rules.py.
+    if e["kind"] == "permit_revoked":
+        return _identity(e) == identity
+    if e["kind"] == "state_transition":
+        return e["to"] in ("STOPPING", "FAULT_LATCHED")
+    if e["kind"] == "guard_block":
+        return e["verdict"] == "PERMIT_EXPIRED"
+    # Only a renewal with the same manager, session and generation keeps the window open.
+    return e["kind"] == "permit_issued" and _identity(e) != identity
+
+
+def _session_windows(events, start):
+    # The (permit, end) index ranges of the sessions after index start, in one pass over the trace.
+    # A window opens at the first permit issued after a transition to ENABLED.
+    # A renewal of the same identity extends its expiry, and any other end condition closes it.
+    # A new identity opens a window only after a fresh ENABLED, never merely because an old one closed.
+    windows = []
+    window = None
+    armed = False
+    for i in range(start, len(events)):
+        e = events[i]
+        if window is not None:
+            permit, identity, expires = window
+            if _ends_window(e, identity, expires):
+                windows.append((permit, i))
+                window = None
+            elif e["kind"] == "permit_issued":
+                window = (permit, identity, e["expires_ns"])
+                continue
+        if e["kind"] == "state_transition":
+            armed = e["to"] == "ENABLED"
+        elif e["kind"] == "permit_issued" and armed and window is None:
+            window = (i, _identity(e), e["expires_ns"])
+            armed = False
+    if window is not None:
+        windows.append((window[0], len(events)))
+    return windows
 
 
 def _fault_session_commands(events, fault):
@@ -114,9 +131,13 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         after = stall + 1 if stall is not None else 0
         if not any(e["kind"] == "command_applied" for e in before):
             missing.append("manager_stall: no command applied before the stall")
-        if _find(events, "guard_block", after, verdict="PERMIT_EXPIRED") is None:
-            missing.append("manager_stall: no guard_block PERMIT_EXPIRED after the stall")
         permits = [e for e in before if e["kind"] == "permit_issued"]
+        blocks = [e for e in events[after:] if e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED"]
+        if not blocks:
+            missing.append("manager_stall: no guard_block PERMIT_EXPIRED after the stall")
+        elif permits and all(e["t_ns"] < permits[-1]["expires_ns"] for e in blocks):
+            # A block before the permit expires shows a guard that blocks early, not the expiry path.
+            missing.append("manager_stall: no guard_block PERMIT_EXPIRED at or after the permit expiry")
         if stall is not None and not permits:
             # The stop deadline runs from the last permit's expiry, so without one it cannot be measured.
             missing.append("manager_stall: no permit issued before the stall")
@@ -167,15 +188,7 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         pre_fault = _fault_session_commands(events, fault)
         # The rejection shows stale-session protection only while a new session holds its permit.
         # Before that, or after the session closed, it may only mean that no session is open.
-        # Every permit issued in ENABLED after the new enable opens such a window.
-        windows = []
-        state = None
-        for i in range(enable + 1, len(events)):
-            e = events[i]
-            if e["kind"] == "state_transition":
-                state = e["to"]
-            elif e["kind"] == "permit_issued" and state == "ENABLED":
-                windows.append((i, _session_end(events, i)))
+        windows = _session_windows(events, enable + 1)
         outcomes = _outcomes(events)
 
         def stale_rejected(i, end):

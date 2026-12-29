@@ -263,3 +263,28 @@ def test_stale_session_evidence_in_a_later_session_counts():
                              tr(34 * MS, "STOPPING", "READY", "STOP_CONFIRMED"), *_reenabled(40 * MS, 3, 3),
                              *_stale_rejection(45 * MS))
     assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
+
+
+def test_manager_stall_permit_expired_block_before_the_expiry_is_not_evidence():
+    # The guard reports PERMIT_EXPIRED at 30 ms although the permit runs until 48 ms.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(10 * MS, "command_applied", seq=1), ev(30 * MS, "fault_injected", name="manager_stall"),
+              ev(30 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED"), ev(31 * MS, "drive_local_stop")]
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("PERMIT_EXPIRED at or after the permit expiry" in m for m in missing)
+
+
+def test_a_permit_from_another_manager_does_not_renew_the_new_session():
+    # Manager 2 issues the same session and generation.
+    # The window still closes at 78 ms, when manager 1's permit expires.
+    events = _reenabled_then(ev(70 * MS, "permit_issued", manager=2, session=2, generation=2, expires_ns=118 * MS),
+                             *_stale_rejection(79 * MS))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_permit_issued_after_expiry_without_re_enabling_opens_no_window():
+    events = _reenabled_then(ev(80 * MS, "permit_issued", manager=2, session=2, generation=2, expires_ns=128 * MS),
+                             *_stale_rejection(85 * MS))
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
