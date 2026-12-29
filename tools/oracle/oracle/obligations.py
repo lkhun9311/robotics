@@ -82,9 +82,12 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             return violations, missing
         if not _first(events, "command_applied", after=enable["t_ns"] - 1):
             missing.append("fault_reset_reenable: no command applied after the new enable")
-        redelivered = _first(events, "command_redelivered", after=enable["t_ns"] - 1)
-        if not redelivered or not _first(events, "command_rejected_drive", after=redelivered["t_ns"] - 1,
-                                         seq=redelivered["seq"], reason="stale_session"):
+        # Only a command sent before the fault carries the pre-fault session.
+        pre_fault = {e["seq"] for e in events if e["kind"] == "command_sent" and e["t_ns"] < fault["t_ns"]}
+        redeliveries = [e for e in events if e["kind"] == "command_redelivered"
+                        and e["t_ns"] >= enable["t_ns"] and e["seq"] in pre_fault]
+        if not any(_first(events, "command_rejected_drive", after=r["t_ns"] - 1, seq=r["seq"],
+                          reason="stale_session") for r in redeliveries):
             missing.append("fault_reset_reenable: no stale_session rejection of a redelivered command")
     else:
         missing.append(f"no obligations defined for scenario {scenario!r}")

@@ -71,15 +71,16 @@ def test_generation_switch_evidence():
     assert check("generation_switch", events[:3], DEADLINE)[1]
 
 
-def _recovery(enable_before_reset=False):
-    events = [ev(1, "enable_request"), ev(2, "command_applied", seq=1),
+def _recovery(enable_before_reset=False, redelivered_seq=1):
+    events = [ev(1, "enable_request"), ev(2, "command_sent", seq=1), ev(2, "command_applied", seq=1),
               ev(10 * MS, "fault_injected", name="injected_fault"),
               tr(12 * MS, "STOPPING", "FAULT_LATCHED", "STOP_CONFIRMED"),
               ev(20 * MS, "reset_request"), tr(20 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST")]
     if not enable_before_reset:
-        events += [ev(30 * MS, "enable_request"), ev(31 * MS, "command_applied", seq=40),
-                   ev(35 * MS, "command_redelivered", seq=1),
-                   ev(35 * MS, "command_rejected_drive", seq=1, reason="stale_session")]
+        events += [ev(30 * MS, "enable_request"), ev(31 * MS, "command_sent", seq=40),
+                   ev(31 * MS, "command_applied", seq=40),
+                   ev(35 * MS, "command_redelivered", seq=redelivered_seq),
+                   ev(35 * MS, "command_rejected_drive", seq=redelivered_seq, reason="stale_session")]
     return events
 
 
@@ -90,3 +91,9 @@ def test_fault_recovery_evidence():
 def test_initial_enable_does_not_count_as_recovery():
     _, missing = check("fault_reset_reenable", _recovery(enable_before_reset=True), DEADLINE)
     assert any("enable_request after the accepted reset" in m for m in missing)
+
+
+def test_redelivery_of_a_command_sent_after_the_fault_is_not_stale_session_evidence():
+    # Seq 40 belongs to the new session, so rejecting it does not show the pre-fault session is refused.
+    _, missing = check("fault_reset_reenable", _recovery(redelivered_seq=40), DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
