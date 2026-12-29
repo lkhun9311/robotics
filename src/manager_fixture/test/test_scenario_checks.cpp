@@ -271,3 +271,15 @@ TEST(ScenarioChecks, PermitBlockFailsOnAMissedEvaluation) {
   poll(b, {last});
   EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kEvalGap);
 }
+
+// An evaluation the controller could tie to no write since the send leaves a verdict unknown too.
+TEST(ScenarioChecks, PermitBlockFailsOnAnUnattributedEvaluation) {
+  mf::PermitBlock b = sent_block();
+  mi::Status lost = counted(kSentAt + 2'000'000, 0, 1);
+  lost.hal_evals_unattributed = 1;
+  poll(b, {counted(kSentAt + 1'000'000, 0, 1), lost});
+  mi::Status last = counted(kFinalNs, 0, 2);
+  last.hal_evals_unattributed = 1;
+  poll(b, {last});
+  EXPECT_EQ(b.outcome(rc::MonoTime{kFinalNs}), mf::BlockOutcome::kEvalGap);
+}

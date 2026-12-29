@@ -64,11 +64,14 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
       sends_at_send_ = s.hal_sends_foreign;
       refusals_at_send_ = s.hal_refusals_foreign;
       gaps_at_send_ = s.hal_eval_gaps;
+      unattributed_at_send_ = s.hal_evals_unattributed;
       continue;
     }
     if (s.hal_sends_foreign > sends_at_send_) accepted_ = true;
-    // A record missed since the send hides one write's verdict.
-    if (s.hal_eval_gaps > gaps_at_send_) gap_ = true;
+    // A record missed, or one of no known write, since the send hides some write's verdict.
+    if (s.hal_eval_gaps > gaps_at_send_ || s.hal_evals_unattributed > unattributed_at_send_) {
+      gap_ = true;
+    }
     // Every status, not only the newest: a later one of the same poll may no longer show the armed
     // identity adopted.
     seen_ = seen_ || shows_permit_block(s, armed_, refusals_at_send_);

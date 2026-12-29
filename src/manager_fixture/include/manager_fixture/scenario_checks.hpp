@@ -90,7 +90,7 @@ class PermitBlock {
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
   // kAccepted once Status.hal_sends_foreign rose above its value at the send, whatever follows.
-  // kEvalGap once Status.hal_eval_gaps rose above its value at the send.
+  // kEvalGap once Status.hal_eval_gaps or hal_evals_unattributed rose above its value at the send.
   // kDone needs the block and a final status: from an update that began kFinalAfter after the later
   // of run_until and the send (Status.controller_ns, host CLOCK_MONOTONIC like both), evaluated,
   // with the armed identity adopted.
@@ -109,6 +109,7 @@ class PermitBlock {
   std::uint64_t sends_at_send_{0};
   std::uint64_t refusals_at_send_{0};
   std::uint64_t gaps_at_send_{0};
+  std::uint64_t unattributed_at_send_{0};
   runtime_core::MonoTime run_until_{};
   runtime_core::MonoTime evidence_by_{};
 };
