@@ -55,4 +55,26 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
   return now >= deadline ? BlockOutcome::kNotObserved : BlockOutcome::kRunning;
 }
 
+void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
+  if (statuses.empty()) return;
+  const mi::Status& s = statuses.back();
+  if (!sent_) {
+    newest_ns_ = s.controller_ns;
+    return;
+  }
+  seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
+}
+
+void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTime run_until) {
+  sent_ = true;
+  armed_ = armed;
+  cutoff_ns_ = newest_ns_;
+  run_until_ = run_until;
+  evidence_by_ = at + kBlockEvidence;
+}
+
+BlockOutcome PermitBlock::outcome(rc::MonoTime now) const {
+  return block_outcome(seen_, now, run_until_, evidence_by_);
+}
+
 }  // namespace manager_fixture

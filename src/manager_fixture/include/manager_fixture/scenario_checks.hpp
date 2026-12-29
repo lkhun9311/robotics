@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include "manager_ipc/messages.hpp"
 #include "runtime_core/time.hpp"
@@ -66,5 +67,29 @@ enum class BlockOutcome { kRunning, kDone, kNotObserved };
 // block should have shown after the send.
 BlockOutcome block_outcome(bool block_seen, runtime_core::MonoTime now,
                            runtime_core::MonoTime run_until, runtime_core::MonoTime evidence_by);
+
+// generation_block: how long after the foreign permit the controller has to show the HAL's block.
+inline constexpr runtime_core::Duration kBlockEvidence = runtime_core::milliseconds(1000);
+
+// generation_block from its first status to its end, fed every status the manager reads.
+class PermitBlock {
+ public:
+  // The statuses one poll read, oldest first.
+  void on_poll(std::span<const manager_ipc::Status> statuses);
+  // The foreign permit went out at `at` while `armed` was the adopted identity, and the scenario's
+  // duration ends at `run_until`.
+  void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
+            runtime_core::MonoTime run_until);
+  BlockOutcome outcome(runtime_core::MonoTime now) const;
+
+ private:
+  bool sent_{false};
+  bool seen_{false};
+  manager_ipc::AuthorityId armed_{};
+  std::int64_t cutoff_ns_{0};
+  std::int64_t newest_ns_{0};
+  runtime_core::MonoTime run_until_{};
+  runtime_core::MonoTime evidence_by_{};
+};
 
 }  // namespace manager_fixture
