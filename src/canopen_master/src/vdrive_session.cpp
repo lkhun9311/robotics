@@ -1365,10 +1365,20 @@ void VdriveSession::poll_round_done(std::size_t i) {
   }
   const DriveState state = decode_statusword(t.poll_statusword);
   if (state == DriveState::kSwitchedOn) {
-    // Still in the Switched On of activate: the 0x0F never took effect.
-    // Fenced while not enabled: in Pre-operational no 0x0F can reach it any more (C10).
+    // Still in the Switched On of activate: the 0x0F has not taken effect yet.
     // A Switched On drive that moves is coasting without power, so its stop is not proven.
-    resolve(i, at_rest(t.poll_velocity) ? StopStatus::kNotEnabled : StopStatus::kUnconfirmed);
+    if (!at_rest(t.poll_velocity)) {
+      resolve(i, StopStatus::kUnconfirmed);
+      return;
+    }
+    // Never enabled only once the fence is seen to hold: in Pre-operational or Stopped no delayed
+    // 0x0F can reach it any more (C10).
+    // Queuing Enter Pre-operational proves nothing, since the frame can be lost.
+    // Until a heartbeat shows the fence, polling goes on and the deadline leaves it unconfirmed.
+    const std::optional<cc::NmtState> nmt = master_.nmt_state(config_.nodes[i]);
+    if (nmt == cc::NmtState::kPreOperational || nmt == cc::NmtState::kStopped) {
+      resolve(i, StopStatus::kNotEnabled);
+    }
     return;
   }
   if (state == DriveState::kNotReadyToSwitchOn || state == DriveState::kSwitchOnDisabled ||

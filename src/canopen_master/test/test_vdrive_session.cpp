@@ -1518,4 +1518,32 @@ TEST(Session, RebootDuringArmWithItsBootUpLostLeavesTheStopUnconfirmed) {
   expect_reboot_leaves_the_stop_unconfirmed(l, arm);
 }
 
+// The fence of a cancelled arm is lost: node 1 stays Operational, so a held 0x0F can still enable
+// it.
+// Switched On at rest is then no proof that nothing is left to stop, so the stop ends unconfirmed
+// and deactivate does not succeed after the held enable arrives.
+TEST(Session, LostFenceLeavesTheStopUnconfirmed) {
+  BusLoop l;
+  bring_up(l);
+  l.filter = [&](const WireFrame& w) {
+    if (is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0)) return Fate::kDrop;
+    return is_controlword(w, 0x0F, 0) ? Fate::kHold : Fate::kDeliver;
+  };
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  ASSERT_EQ(l.held.size(), 1U) << "INCONCLUSIVE: the enable was not captured";
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the fence was not lost";
+  ASSERT_TRUE(l.run_until([&] { return l.session.feedback().stop[0] != StopStatus::kStopping; },
+                          milliseconds(300)))
+      << "INCONCLUSIVE: the stop of node 1 never ended";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.filter = nullptr;
+  l.deliver_from_master(l.held.front().frame);
+  l.step();
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kOperationEnabled)
+      << "INCONCLUSIVE: the held enable did not take effect";
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
 }  // namespace
