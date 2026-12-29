@@ -124,6 +124,7 @@ constexpr const char* kWaitTimedOut = "the wait for the op timed out (C10)";
 constexpr const char* kShuttingDown = "the worker is shutting down";
 constexpr const char* kTooManyOps = "too many ops in flight in the worker";
 constexpr const char* kWorkerExited = "the worker exited before the op ended";
+constexpr const char* kWorkerFaulted = "the worker fault is latched";
 constexpr const char* kQueueFull = "the worker's op queue is full";
 constexpr const char* kMasterOnly = "a master-only worker has no session";
 
@@ -447,6 +448,9 @@ struct WorkerState {
     while (ops.pop(op)) {
       if (shutting_down) {
         publish_end(op.ticket.op_id, kStateFailed, kShuttingDown);  // Never started.
+      } else if ((lost || overflowed) && op.kind != OpKind::kDeactivate) {
+        // The worker fault latches for its lifetime, so nothing that leads to motion starts.
+        publish_end(op.ticket.op_id, kStateFailed, kWorkerFaulted);
       } else if (backend) {
         post_op(op, now);
       }

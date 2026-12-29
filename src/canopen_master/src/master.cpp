@@ -28,6 +28,21 @@ bool reserved_cob(std::uint32_t cob) {
          in(kSdoResponseBase) || in(kSdoRequestBase) || in(kHeartbeatBase);
 }
 
+// The NMT state a node enters on `command` (CiA 301); a reset ends in Pre-operational.
+cc::NmtState state_after(cc::NmtCommand command) {
+  switch (command) {
+    case cc::NmtCommand::kStart:
+      return cc::NmtState::kOperational;
+    case cc::NmtCommand::kStop:
+      return cc::NmtState::kStopped;
+    case cc::NmtCommand::kEnterPreOperational:
+    case cc::NmtCommand::kResetNode:
+    case cc::NmtCommand::kResetCommunication:
+      break;
+  }
+  return cc::NmtState::kPreOperational;
+}
+
 MasterEventKind sdo_kind(SdoStatus status) {
   switch (status) {
     case SdoStatus::kOk:
@@ -59,7 +74,8 @@ Master::Master(MasterConfig config) : config_(std::move(config)) {
     }
     slot_.at(id.value()) = static_cast<std::int16_t>(nodes_.size());
     nodes_.push_back(Node{id, HeartbeatConsumer{config_.heartbeat_timeout, config_.boot_timeout},
-                          SdoClient{id, config_.sdo_timeout}, std::nullopt, std::nullopt});
+                          SdoClient{id, config_.sdo_timeout}, std::nullopt, std::nullopt,
+                          std::nullopt});
   }
 }
 
@@ -211,6 +227,7 @@ void Master::apply_commands(MonoTime now, std::vector<cc::Frame>& out) {
   pending_consumer_.clear();
   for (const cc::NmtMessage& message : pending_nmt_) {
     out.push_back(cc::encode_nmt(message));
+    find(*message.target)->commanded = state_after(message.command);
     if (message.command == cc::NmtCommand::kResetNode ||
         message.command == cc::NmtCommand::kResetCommunication) {
       Node* n = find(*message.target);
@@ -268,8 +285,12 @@ void Master::handle_heartbeat(Node& node, const cc::Frame& frame) {
   }
   if (heartbeat->state == cc::NmtState::kBootUp) {
     node.state = cc::NmtState::kBootUp;
+    node.commanded.reset();  // A boot drops what the node was commanded.
     emit(MasterEventKind::kBoot, node.id.value());
-  } else if (node.state != heartbeat->state) {
+  } else if (node.state != heartbeat->state ||
+             (node.commanded && heartbeat->state != *node.commanded)) {
+    // A state other than the last command asked for is reported at every heartbeat, so a lost
+    // command does not go unnoticed while the state stays the same.
     node.state = heartbeat->state;
     emit(MasterEventKind::kState, node.id.value(), StateDetail{heartbeat->state});
   }

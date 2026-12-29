@@ -32,6 +32,7 @@ using canopen_master::MasterEvent;
 using canopen_master::MasterEventKind;
 using canopen_master::SdoResult;
 using canopen_master::SdoStatus;
+using canopen_master::StateDetail;
 using runtime_core::Duration;
 using runtime_core::milliseconds;
 using runtime_core::MonoTime;
@@ -234,6 +235,36 @@ TEST(Master, PreResetHeartbeatIsNotTheFirstAfterReset) {
   const auto boot = of_kind(events, MasterEventKind::kBootTimeout);
   ASSERT_EQ(boot.size(), 1U);
   EXPECT_EQ(boot[0].at, at(1020));
+}
+
+// A node that stays in another state than the master's last NMT command asked for is reported at
+// every heartbeat, not only when its state changes.
+// Without that, a lost NMT command leaves the node in its old state and nothing ever says so.
+TEST(Master, HeartbeatThatDisagreesWithTheCommandIsReportedEachTime) {
+  Master m(config({kNode2, kNode3}));
+  m.tick(at(0));
+  m.on_frame(frame(0x702, {0x7F}), at(10));
+  m.on_frame(frame(0x703, {0x7F}), at(10));
+  ASSERT_EQ(of_kind(m.drain_events(), MasterEventKind::kState).size(), 2U);
+  ASSERT_TRUE(m.nmt(cc::NmtCommand::kStart, kNode2));
+  // Handled before the Start leaves in this call: it predates the command.
+  EXPECT_EQ(m.on_frame(frame(0x702, {0x7F}), at(20)),
+            std::vector<cc::Frame>{frame(0x000, {0x01, 0x02})});
+  EXPECT_TRUE(of_kind(m.drain_events(), MasterEventKind::kState).empty());
+  // The Start was lost: node 2 keeps reporting Pre-operational.
+  for (const std::int64_t ms : {120, 220, 320}) {
+    m.on_frame(frame(0x702, {0x7F}), at(ms));
+    m.on_frame(frame(0x703, {0x7F}), at(ms));
+    const auto state = of_kind(m.drain_events(), MasterEventKind::kState);
+    ASSERT_EQ(state.size(), 1U) << ms;
+    EXPECT_EQ(state[0].node, 2);
+    EXPECT_EQ(std::get<StateDetail>(state[0].detail).state, cc::NmtState::kPreOperational);
+  }
+  // Once it agrees, only a change is reported again.
+  m.on_frame(frame(0x702, {0x05}), at(420));
+  EXPECT_EQ(of_kind(m.drain_events(), MasterEventKind::kState).size(), 1U);
+  m.on_frame(frame(0x702, {0x05}), at(520));
+  EXPECT_TRUE(of_kind(m.drain_events(), MasterEventKind::kState).empty());
 }
 
 // ---- Expedited SDO client (C8) ----

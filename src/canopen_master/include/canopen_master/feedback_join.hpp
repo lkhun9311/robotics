@@ -18,6 +18,8 @@
 //
 // A node's sample is complete when all three TPDOs of one sample_seq arrived, in any order.
 // The node's newest complete sample (seq16 order) is the one the robot feedback uses.
+// Publishing it drops the node's partial samples that are not newer, so a lost TPDO never waits
+// for its sample_seq to wrap round.
 // Its source time is TPDO3 sample_time_us, a 32-bit microsecond count of the shared CLOCK_MONOTONIC
 // domain (D5), unwrapped against the host time at reception; a receive time is never used as a
 // sample time.

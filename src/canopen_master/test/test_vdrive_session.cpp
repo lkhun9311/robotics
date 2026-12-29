@@ -295,6 +295,32 @@ TEST(Session, GenericNodeConfiguresWithoutExtensionReads) {
   EXPECT_FALSE(l.session.inhibited());
 }
 
+// Only an answer makes a node generic: a drive without an object aborts the read.
+// A probe read that got no answer (a lost frame) says nothing about the node, so configure fails
+// instead of confirming its stops later without the drive-flags check of a vdrive (C18).
+TEST(Session, UnansweredProbeReadFailsConfigure) {
+  BusLoop l;
+  bool dropped = false;
+  l.filter = [&](const WireFrame& w) {
+    const std::optional<SdoAt> s = sdo_response(w);
+    if (!dropped && s && s->node == 0 && s->sdo.address.index == 0x2012) {
+      dropped = true;
+      return Fate::kDrop;
+    }
+    return Fate::kDeliver;
+  };
+  l.power_on();
+  l.step();
+  EXPECT_EQ(l.configure(), OpState::kFailed);
+  ASSERT_TRUE(dropped) << "INCONCLUSIVE: no probe answer was lost";
+  EXPECT_NE(l.session.node(0).profile, NodeProfile::kGeneric);
+  // A configure whose reads are all answered finds the vdrive.
+  ASSERT_EQ(l.configure(), OpState::kSucceeded);
+  for (std::size_t i = 0; i < kNodes; ++i) {
+    EXPECT_EQ(l.session.node(i).profile, NodeProfile::kVirtual) << i;
+  }
+}
+
 TEST(Session, ActivateReachesSwitchedOnWithoutEnable) {
   BusLoop l;
   bring_up(l);
@@ -462,6 +488,27 @@ TEST(Session, GenerationChangeDisablesBeforeCommit) {
   EXPECT_EQ(violations, 0);
   for (const auto& d : l.drives) EXPECT_EQ(d->issuer().generation(), kB.generation.value);
   EXPECT_FALSE(l.session.inhibited());
+}
+
+// The hold is each node's actual position, so it is never taken from a stale sample.
+// Node 1's TPDOs are lost while its SDO still answers: the arm fails before it sends node 1 a hold
+// or Enable Operation.
+TEST(Session, ArmDoesNotHoldOnAStaleSample) {
+  BusLoop l;
+  bring_up(l);
+  l.filter = [&](const WireFrame& w) {
+    const std::uint16_t c = w.frame.cob_id;
+    return !w.from_master && (c == 0x181 || c == 0x281 || c == 0x381) ? Fate::kDrop
+                                                                      : Fate::kDeliver;
+  };
+  l.run(milliseconds(100));
+  const std::uint64_t mark = l.wire.back().order;
+  EXPECT_EQ(l.arm(kA, milliseconds(800)), OpState::kFailed);
+  for (const WireFrame& w : l.wire) {
+    if (w.order <= mark) continue;
+    EXPECT_FALSE(rpdo1(w) && rpdo1(w)->node == 0) << "a hold was sent to node 1";
+    EXPECT_FALSE(is_controlword(w, 0x0F, 0)) << "node 1 was sent Enable Operation";
+  }
 }
 
 TEST(Session, ArmPhasesAreGroupWide) {
@@ -1101,6 +1148,23 @@ TEST(Session, DeactivateConfirmsStopBeforePreop) {
   EXPECT_FALSE(l.session.inhibited());
 }
 
+// The Enter Pre-operational of deactivate is lost: node 1 stays Operational, where an RPDO3 can
+// still reach it.
+// Its heartbeat keeps saying so, which latches the inhibit although the state never changes.
+TEST(Session, NodeLeftOperationalAfterDeactivateLatches) {
+  BusLoop l;
+  bring_up_and_arm(l);
+  l.filter = [&](const WireFrame& w) {
+    return is_nmt(w, cc::NmtCommand::kEnterPreOperational, 0) ? Fate::kDrop : Fate::kDeliver;
+  };
+  ASSERT_EQ(l.deactivate(), OpState::kSucceeded) << "INCONCLUSIVE: deactivate failed";
+  ASSERT_FALSE(l.session.inhibited()) << "INCONCLUSIVE: inhibited before any heartbeat";
+  l.run(milliseconds(300));  // Three heartbeats.
+  ASSERT_EQ(l.drives[0]->nmt().state(), cc::NmtState::kOperational)
+      << "INCONCLUSIVE: the command was not lost";
+  EXPECT_TRUE(l.session.inhibited());
+}
+
 // ============================ command stream ============================
 
 TEST(Session, DispatchMarginBoundary) {
@@ -1315,6 +1379,29 @@ TEST(FeedbackJoin, BootUpResetsNodeJoin) {
   ASSERT_TRUE(j.node(2));
   EXPECT_EQ(j.node(2)->sample_seq, 1);
   EXPECT_TRUE(j.latest());
+}
+
+// A sample that lost its TPDO1 must not wait for the 16-bit sample_seq to come round again.
+// After the wrap, a new TPDO1 of the same seq would complete it with the old TPDO2 and TPDO3.
+TEST(FeedbackJoin, PartialDoesNotSurviveTheSeqWrap) {
+  FeedbackJoin j(kSkew);
+  MonoTime t = kT0;
+  j.on_tpdo(0, od::Tpdo2{111, 1, 0}, t);  // Seq 1: its TPDO1 is lost.
+  j.on_tpdo(0, od::Tpdo3{wire_us(t), 1, 0x0AAA}, t);
+  for (std::uint32_t k = 2; k <= 0x10000; ++k) {
+    t = t + kTBus;
+    feed(j, 0, static_cast<std::uint16_t>(k), t, t);
+  }
+  t = t + kTBus;
+  // Seq 1 again, a whole wrap later: its TPDO1 arrives first.
+  EXPECT_FALSE(j.on_tpdo(0, od::Tpdo1{0x0237, 777, 1}, t))
+      << "completed with a partial of the previous wrap";
+  j.on_tpdo(0, od::Tpdo2{0, 1, 0}, t);
+  const auto s = j.on_tpdo(0, od::Tpdo3{wire_us(t), 1, 0}, t);
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s->velocity_urad_s, 0);
+  EXPECT_EQ(s->applied_tag, 0);
+  EXPECT_EQ(s->sampled_at, t);
 }
 
 TEST(FeedbackJoin, ReorderedTpdosJoin) {
@@ -1668,6 +1755,67 @@ TEST(Session, StaleSwitchedOnAnswerAfterTheFenceEndsUnconfirmed) {
   l.run(milliseconds(300));
   EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
   EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+}
+
+// Node 1 is confirmed by the first arm and then disabled before the others confirm, so the arm
+// succeeds while node 1's latest sample shows Switched On.
+// A rearm started before node 1's next sample must still confirm node 1's stop before it forgets
+// that enable: Switched On after an enable proves nothing about the node's motion.
+// Without that, an inhibit at the commit reports node 1 as never enabled, and deactivate succeeds
+// with no stop confirmation for it.
+TEST(Session, RearmConfirmsTheStopOfANodeEnabledByTheEarlierArm) {
+  BusLoop l;
+  bring_up(l);
+  bool drop_others = true;
+  l.filter = [&](const WireFrame& w) {
+    bool other_tpdo = false;
+    for (const std::uint16_t base : std::array<std::uint16_t, 3>{0x180, 0x280, 0x380}) {
+      const std::optional<std::size_t> n = node_of(w.frame, base);
+      other_tpdo = other_tpdo || (!w.from_master && n && *n != 0);
+    }
+    return drop_others && other_tpdo ? Fate::kDrop : Fate::kDeliver;
+  };
+  const hal_contract::OpTicket t = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t, {kA, l.now + milliseconds(800), t.op_id});
+  ASSERT_TRUE(
+      l.run_until([&] { return l.session.node(0).armed_tag.has_value(); }, milliseconds(500)))
+      << "INCONCLUSIVE: node 1 never reported the armed tag";
+  drop_others = false;
+  l.deliver_from_master(cc::pack_rpdo3(node_id(0), od::Rpdo3{0x07}));  // Disable Operation.
+  l.to_next_sync();
+  ASSERT_EQ(l.session.op_state(t.op_id), OpState::kSucceeded) << "INCONCLUSIVE: the arm failed";
+  ASSERT_FALSE(l.session.inhibited()) << "INCONCLUSIVE: inhibited before the rearm";
+  ASSERT_EQ(l.drives[0]->cia402().state(), Cia402State::kSwitchedOn)
+      << "INCONCLUSIVE: node 1 was not disabled";
+  const std::uint64_t mark = l.wire.back().order;
+  const hal_contract::OpTicket t2 = l.ticket(hal_contract::kArmTimeout);
+  l.session.arm(t2, {kB, l.now + milliseconds(800), t2.op_id});
+  ASSERT_TRUE(l.run_until(
+      [&] {
+        return std::any_of(l.wire.begin(), l.wire.end(), [&](const WireFrame& w) {
+          const std::optional<SdoAt> s = sdo_request(w);
+          return w.order > mark && s && is_download(*s, 0x2010);
+        });
+      },
+      milliseconds(300)))
+      << "INCONCLUSIVE: the rearm never reached its commit";
+  // The commit starts only once every disable stop is confirmed, and node 1's confirmation reads
+  // its drive flags (C18).
+  std::uint64_t commit_at = 0;
+  bool flags_read0 = false;
+  for (const WireFrame& w : l.wire) {
+    const std::optional<SdoAt> s = sdo_request(w);
+    if (w.order <= mark || !s || commit_at != 0) continue;
+    if (is_download(*s, 0x2010)) commit_at = w.order;
+    flags_read0 = flags_read0 || (s->node == 0 && s->sdo.type == cc::SdoType::kUploadRequest &&
+                                  s->sdo.address.index == 0x2030 && s->sdo.address.sub == 5);
+  }
+  EXPECT_TRUE(flags_read0) << "the rearm committed without confirming the stop of node 1";
+  l.session.inhibit(l.now);
+  l.step();
+  if (l.deactivate() == OpState::kSucceeded) {
+    EXPECT_TRUE(flags_read0) << "deactivate succeeded without a stop confirmation for node 1";
+  }
 }
 
 }  // namespace

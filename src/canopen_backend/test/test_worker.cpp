@@ -29,6 +29,7 @@
 #include "canopen_backend/worker.hpp"
 #include "canopen_codec/codec.hpp"
 #include "canopen_master/testing/drive_bus.hpp"
+#include "drive_core/cia402.hpp"
 #include "hal_contract/faults.hpp"
 #include "hal_contract/records.hpp"
 #include "runtime_core/time.hpp"
@@ -614,6 +615,12 @@ class DriveBusTransport final : public cb::Transport {
     out.swap(rx_);
     return out;
   }
+  // A write error other than EAGAIN or ENOBUFS once `lose` is set: the transport is lost.
+  cb::TransportCounts counts() const override {
+    cb::TransportCounts c;
+    c.tx_other_error = lose ? 1 : 0;
+    return c;
+  }
   void route(const std::vector<canopen_master::testing::DriveFrame>& frames) {
     for (const canopen_master::testing::DriveFrame& d : frames) {
       const std::uint16_t cob = d.frame.cob_id;
@@ -625,6 +632,8 @@ class DriveBusTransport final : public cb::Transport {
     }
   }
 
+  bool lose{false};
+
  private:
   canopen_master::testing::DriveBus* bus_;
   const rc::MonoTime* now_;
@@ -632,7 +641,146 @@ class DriveBusTransport final : public cb::Transport {
   std::vector<cc::Frame> rx_;
 };
 
+// A logic-time worker over the DriveBus, past the drives' boot quarantine.
+struct DriveRig {
+  rc::MonoTime now = kT0;
+  std::uint64_t tpdos = 0;
+  canopen_master::testing::DriveBus bus{now};
+  DriveBusTransport* transport{nullptr};
+  std::unique_ptr<cb::Worker> w;
+
+  DriveRig() {
+    auto owned = std::make_unique<DriveBusTransport>(&bus, &now, &tpdos);
+    transport = owned.get();
+    w = std::make_unique<cb::Worker>(config(), std::move(owned));
+    transport->route(bus.power_on(now));
+    for (int k = 0; k < 100; ++k) wake();
+  }
+  void wake() {
+    now = now + kW;
+    transport->route(bus.tick(now));
+    w->run_once(now);
+  }
+  hc::OpState run_op(std::uint64_t op, rc::Duration limit) {
+    const rc::MonoTime end = now + limit;
+    while (w->op_state(op) == hc::OpState::kPending && now < end) wake();
+    return w->op_state(op);
+  }
+  int enabled() const {
+    int n = 0;
+    for (const auto& d : bus.drives) {
+      n += d->cia402().state() == drive_core::Cia402State::kOperationEnabled ? 1 : 0;
+    }
+    return n;
+  }
+};
+
 }  // namespace
+
+// A worker fault latches for the Worker's lifetime: a configure does not clear it.
+// So the faulted worker refuses configure, activate and arm, and no drive is enabled on it.
+TEST(Worker, FaultedWorkerRefusesTheLifecycle) {
+  DriveRig r;
+  r.transport->lose = true;
+  r.wake();
+  ASSERT_TRUE(r.w->poll(r.now).faults.has(hc::Fault::kTransportLost))
+      << "INCONCLUSIVE: the loss was not seen";
+  const hc::AuthorityId id{rc::ManagerInstance{1}, rc::SessionId{1}, rc::Generation{1}};
+  r.w->configure(hc::OpTicket{1, r.now + hc::kConfigureTimeout}, r.now);
+  EXPECT_EQ(r.run_op(1, hc::kConfigureTimeout), hc::OpState::kFailed);
+  r.w->activate(hc::OpTicket{2, r.now + hc::kActivateTimeout}, r.now);
+  EXPECT_EQ(r.run_op(2, hc::kActivateTimeout), hc::OpState::kFailed);
+  r.w->arm(hc::OpTicket{3, r.now + hc::kArmTimeout},
+           hc::ArmRequest{id, r.now + rc::milliseconds(900), 3}, r.now);
+  EXPECT_EQ(r.run_op(3, hc::kArmTimeout), hc::OpState::kFailed);
+  EXPECT_EQ(r.enabled(), 0);
+  EXPECT_TRUE(r.w->inhibited());
+}
+
+namespace {
+
+// The DriveBus on the wall clock, for the worker thread: the drives tick every W up to
+// CLOCK_MONOTONIC whenever the worker sends or polls.
+// Only the worker thread uses it while the thread runs; the test reads the drives after the join.
+class WallDriveBusTransport final : public cb::Transport {
+ public:
+  WallDriveBusTransport() : last_tick_(system_now()), bus_(last_tick_) {
+    route(bus_.power_on(last_tick_));
+  }
+  void send(const cc::Frame& frame) override {
+    const std::lock_guard<std::mutex> lock(mu_);
+    route(bus_.deliver(frame, catch_up()));
+  }
+  std::vector<cc::Frame> poll() override {
+    const std::lock_guard<std::mutex> lock(mu_);
+    catch_up();
+    std::vector<cc::Frame> out;
+    out.swap(rx_);
+    return out;
+  }
+  // The drives' CiA 402 states; call only after the worker thread was joined.
+  std::vector<drive_core::Cia402State> states() {
+    const std::lock_guard<std::mutex> lock(mu_);
+    std::vector<drive_core::Cia402State> out;
+    for (const auto& d : bus_.drives) out.push_back(d->cia402().state());
+    return out;
+  }
+
+ private:
+  rc::MonoTime catch_up() {
+    const rc::MonoTime t = system_now();
+    while (last_tick_ + kW <= t) {
+      last_tick_ = last_tick_ + kW;
+      route(bus_.tick(last_tick_));
+    }
+    return t;
+  }
+  void route(const std::vector<canopen_master::testing::DriveFrame>& frames) {
+    for (const canopen_master::testing::DriveFrame& d : frames) rx_.push_back(d.frame);
+  }
+
+  std::mutex mu_;
+  rc::MonoTime last_tick_;
+  canopen_master::testing::DriveBus bus_;
+  std::vector<cc::Frame> rx_;
+};
+
+}  // namespace
+
+// shutdown() of an armed worker stops the group first and exits only once every stop is resolved
+// (C13).
+// The drives are no longer Operation Enabled, and the last feedback shows each stop confirmed.
+TEST(Worker, ShutdownWhileArmedStopsTheGroupFirst) {
+  auto owned = std::make_unique<WallDriveBusTransport>();
+  WallDriveBusTransport* transport = owned.get();
+  cb::Worker w(config(), std::move(owned));
+  std::string error;
+  ASSERT_TRUE(w.start(&error)) << error;
+  // The drives' boot-ups are taken before configure, and their boot quarantine passes.
+  ASSERT_TRUE(w.await([&] { return w.stats().wakes >= 100; }, rc::milliseconds(5000)));
+  const auto run = [&](std::uint64_t op) {
+    const std::optional<hc::OpResult> r = w.wait(op, rc::milliseconds(5000));
+    if (r && !r->ok) ADD_FAILURE() << r->error;
+    return r && r->ok;
+  };
+  w.configure(hc::OpTicket{1, system_now() + hc::kConfigureTimeout}, system_now());
+  ASSERT_TRUE(run(1)) << "INCONCLUSIVE: configure failed";
+  w.activate(hc::OpTicket{2, system_now() + hc::kActivateTimeout}, system_now());
+  ASSERT_TRUE(run(2)) << "INCONCLUSIVE: activate failed";
+  const hc::AuthorityId id{rc::ManagerInstance{1}, rc::SessionId{1}, rc::Generation{1}};
+  const rc::MonoTime t = system_now();
+  w.arm(hc::OpTicket{3, t + hc::kArmTimeout}, hc::ArmRequest{id, t + rc::milliseconds(5000), 3}, t);
+  ASSERT_TRUE(run(3)) << "INCONCLUSIVE: arm failed";
+  ASSERT_FALSE(w.inhibited()) << "INCONCLUSIVE: inhibited before the shutdown";
+  ASSERT_TRUE(w.shutdown(rc::milliseconds(1000)));
+  for (const drive_core::Cia402State s : transport->states()) {
+    EXPECT_NE(s, drive_core::Cia402State::kOperationEnabled);
+  }
+  const hc::Feedback fb = w.poll(system_now());
+  for (std::size_t i = 0; i < fb.stop.size(); ++i) {
+    EXPECT_EQ(fb.stop[i], hc::StopStatus::kConfirmed) << i;
+  }
+}
 
 // forward_dispatch alone (v5 D14): an armed group under a new command every T_bus for 1 s, with
 // the drives' TPDOs on the bus, forwards only dispatch records, and the 256-slot event queue

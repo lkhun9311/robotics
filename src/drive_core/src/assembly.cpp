@@ -179,6 +179,16 @@ void CommandAssembler::mark_actuated(const Command& command) {
   follow_issuer();
   if (command.exec_tag != 0 && command.exec_tag == issuer_.current()) {
     last_actuated_ = command;
+    // A seq not newer than the actuated one is already refused by the last actuated seq.
+    // Forgetting its binding keeps the list for newer seqs, so it never meets a seq after the wrap.
+    for (Dropped& d : dropped_candidates_) {
+      if (d.used && !runtime_core::seq16_newer(d.seq, command.command_seq)) {
+        d = Dropped{};
+      }
+    }
+    if (dropped_floor_ && !runtime_core::seq16_newer(*dropped_floor_, command.command_seq)) {
+      dropped_floor_.reset();
+    }
   }
 }
 
@@ -246,6 +256,13 @@ AssemblyResult CommandAssembler::on_sync(std::uint32_t now_us) {
                                  newest->seq, newest->rpdo2.exec_tag};
       } else {
         ++dropped_.not_valid;
+      }
+    }
+    // D8: every RPDO1 this SYNC drops keeps its target bound, like an evicted one.
+    // The candidate is bound or actuated by the owner (mark_dropped, mark_actuated).
+    for (const Slot& slot : window_) {
+      if (slot.used && slot.has_rpdo1 && !(result.command && &slot == newest)) {
+        bind_dropped(slot.seq, slot.rpdo1.target_position);
       }
     }
   }

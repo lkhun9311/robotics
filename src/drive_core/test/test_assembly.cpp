@@ -483,3 +483,58 @@ TEST(Assembly, SupersededArrivingSeqKeepsItsTargetBound) {
 }
 
 }  // namespace
+
+// D8: a seq stays bound to its RPDO1 target when the SYNC drops it without actuating it.
+// That covers a lone RPDO1 (its RPDO2 lost), a newest pair whose deadline is closed, and a pair
+// superseded by a newer one that the owner then drops.
+// Another target for that seq later is two payloads for one seq.
+TEST(Assembly, SyncDropKeepsTheTargetBound) {
+  {
+    Drive d;
+    ASSERT_EQ(d.assembler.offer(r1(d.tag, 5, 1'000)), OfferResult::kAccepted);
+    ASSERT_EQ(actuate(d.assembler, kNow).dropped.missing_half, 1U);
+    EXPECT_EQ(d.assembler.offer(r1(d.tag, 5, 2'000)), OfferResult::kIntegrityViolation)
+        << "a lone RPDO1";
+    EXPECT_FALSE(actuate(d.assembler, kNow + 10'000).command.has_value());
+  }
+  {
+    Drive d;
+    ASSERT_EQ(d.assembler.offer(r1(d.tag, 5, 1'000)), OfferResult::kAccepted);
+    ASSERT_EQ(d.assembler.offer(r2(d.tag, 5, kNow)), OfferResult::kAccepted);  // Closed.
+    ASSERT_EQ(actuate(d.assembler, kNow).dropped.not_valid, 1U);
+    EXPECT_EQ(d.assembler.offer(r1(d.tag, 5, 2'000)), OfferResult::kIntegrityViolation)
+        << "a pair whose deadline was closed";
+  }
+  {
+    Drive d;
+    ASSERT_EQ(d.assembler.offer(r1(d.tag, 5, 1'000)), OfferResult::kAccepted);
+    ASSERT_EQ(d.assembler.offer(r2(d.tag, 5, kNow + 20'000)), OfferResult::kAccepted);
+    ASSERT_EQ(d.assembler.offer(r1(d.tag, 6, 2'000)), OfferResult::kAccepted);
+    ASSERT_EQ(d.assembler.offer(r2(d.tag, 6, kNow + 20'000)), OfferResult::kAccepted);
+    const AssemblyResult result = d.assembler.on_sync(kNow);
+    ASSERT_EQ(result.dropped.superseded, 1U);
+    ASSERT_TRUE(result.command.has_value());
+    d.assembler.mark_dropped(*result.command);  // Not Operation Enabled, say.
+    EXPECT_EQ(d.assembler.offer(r1(d.tag, 5, 3'000)), OfferResult::kIntegrityViolation)
+        << "a superseded pair";
+  }
+}
+
+// A seq bound by a SYNC drop is released once a newer seq is actuated, so the stream can use it
+// again after the 16-bit seq wrap.
+TEST(Assembly, SyncDropBindingEndsWithANewerActuation) {
+  Drive d;
+  ASSERT_EQ(d.assembler.offer(r1(d.tag, 5, 1'000)), OfferResult::kAccepted);  // RPDO2 lost.
+  ASSERT_EQ(actuate(d.assembler, kNow).dropped.missing_half, 1U);
+  std::uint32_t now = kNow;
+  for (std::uint32_t k = 6; k <= 5 + 0x10000; ++k) {
+    now += 10'000U;
+    const auto seq = static_cast<std::uint16_t>(k);
+    const auto target = static_cast<std::int32_t>(k % 1000U) + 2'000;
+    ASSERT_EQ(d.assembler.offer(r1(d.tag, seq, target)), OfferResult::kAccepted) << k;
+    ASSERT_EQ(d.assembler.offer(r2(d.tag, seq, now + 20'000U)), OfferResult::kAccepted) << k;
+    const AssemblyResult result = actuate(d.assembler, now);
+    ASSERT_FALSE(result.integrity_violation) << k;
+    ASSERT_TRUE(result.command.has_value()) << k;
+  }
+}

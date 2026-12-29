@@ -652,9 +652,15 @@ void VdriveSession::probe(std::size_t i, std::size_t k) {
               return;
             }
             if (r.status == SdoStatus::kOk) {
-              *into = r.value;  // A failed read stays empty: not a vdrive.
+              *into = r.value;
+            } else if (r.status != SdoStatus::kAbort) {
+              // Only the node's own abort (no such object) makes it generic.
+              // A read with no answer says nothing, and a vdrive taken for generic would have its
+              // stops confirmed without the drive-flags check (C18).
+              fail("a probe read got no answer", now_);
+              return;
             }
-            probe(i, k + 1);
+            probe(i, k + 1);  // An aborted read stays empty: not a vdrive.
           },
           epoch)) {
     fail("a probe request was refused", now_);
@@ -770,6 +776,9 @@ void VdriveSession::start_arm(MonoTime now) {
     fail("not active", now);
     return;
   }
+  if (!op_) {
+    return;  // Only start() calls this, with the op set.
+  }
   arm_request_ = op_->request;
   if (!(arm_request_.hold_until > now)) {
     fail("hold_until is not in the future", now);
@@ -781,6 +790,14 @@ void VdriveSession::start_arm(MonoTime now) {
   stop_streaming();
   hold_until_ = arm_request_.hold_until;
   hold_updates_ = 0;
+  // A node sent the enable by the earlier arm is stopped like an enabled one, whatever its latest
+  // sample shows: Switched On after an enable proves nothing about its motion.
+  std::array<bool, kSessionNodes> enabled{};
+  for (std::size_t i = 0; i < kSessionNodes; ++i) {
+    const std::optional<NodeSample>& s = join_.node(i);
+    enabled[i] = nodes_[i].enable_sent ||
+                 (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled);
+  }
   for (NodeState& n : nodes_) {
     n.enable_sent = false;
     n.confirmed = false;
@@ -794,18 +811,10 @@ void VdriveSession::start_arm(MonoTime now) {
   }
   // Phase 2: an enabled node is disabled and its stop confirmed before anything is committed.
   stage_ = ArmStage::kDisable;
-  bool any_enabled = false;
-  for (std::size_t i = 0; i < kSessionNodes; ++i) {
-    const std::optional<NodeSample>& s = join_.node(i);
-    if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
-      any_enabled = true;
-    }
-  }
-  if (any_enabled) {
+  if (std::any_of(enabled.begin(), enabled.end(), [](bool e) { return e; })) {
     for (std::size_t i = 0; i < kSessionNodes; ++i) {
       rpdo3(i, controlword::kSwitchOn);
-      const std::optional<NodeSample>& s = join_.node(i);
-      if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
+      if (enabled[i]) {
         begin_stop(i, kAcceptDisable, now);
       }
     }
@@ -972,6 +981,11 @@ void VdriveSession::commits_progress(MonoTime now) {
     const std::optional<NodeSample>& s = join_.node(i);
     if (!s) {
       fail("no feedback to hold", now);
+      return;
+    }
+    // The rule of a stop sample (C18): older than max_feedback_age is not the actual position.
+    if (now - s->sampled_at > config_.max_feedback_age) {
+      fail("the feedback to hold is stale", now);
       return;
     }
     hold_urad_[i] = s->position_urad;

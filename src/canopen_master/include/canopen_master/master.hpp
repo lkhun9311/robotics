@@ -154,6 +154,8 @@ class Master {
     SdoClient sdo;
     std::optional<canopen_codec::NmtState> state;
     std::optional<EmcyDetail> last_emcy;
+    // The state the last NMT command sent to the node asks for; cleared by a boot-up.
+    std::optional<canopen_codec::NmtState> commanded;
   };
   struct RxPdo {
     std::uint16_t cob;

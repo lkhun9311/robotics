@@ -142,7 +142,8 @@ enum class SessionPhase : std::uint8_t {
   kDeactivating,
 };
 
-// What the probe of configure read from one node (C2); std::nullopt for a read that failed.
+// What the probe of configure read from one node (C2); std::nullopt for a read the node aborted.
+// A read that got no answer (a timeout or a protocol error) fails the configure instead.
 struct Probe {
   std::optional<std::uint32_t> device_type;
   std::array<std::optional<std::uint32_t>, 4> identity{};  // 0x1018:01..04
