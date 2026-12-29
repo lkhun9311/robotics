@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -178,14 +179,14 @@ TEST(HalGuard, ContinuousSendsUseLastSentCommandAsReference) {
   EXPECT_EQ(g.check(f.input(next, 0.0014), next), rc::GuardVerdict::kSend);
 }
 
-// The device takes one command per period, the latest one approved.
-// Commands approved faster than that move it by their sum within one period, so a step is measured
-// over the time since the last approved command when that is shorter than the period.
-TEST(HalGuard, VelocityCountsTheTimeSinceTheLastSendWhenShorterThanThePeriod) {
+// The device takes the latest approved command once per period.
+// Commands approved faster than that move it by their sum within one period, so a new command may
+// be at most vel_max * period from the command approved one period before it.
+TEST(HalGuard, VelocityIsBoundedOverAnyWindowOfOnePeriod) {
   const Fixture f;
   rc::HalGuard<kN> g{config(), limits()};
   EXPECT_EQ(g.check(f.input(kNow, 0.0009), kNow), rc::GuardVerdict::kSend);
-  // 0.0009 rad more, 0.1 ms later: 9 rad/s, though it is 0.9 rad/s over one period.
+  // 0.0009 rad more, 0.1 ms later: 0.0018 rad within one period, 1.8 rad/s over it.
   const rc::MonoTime soon = kNow + rc::Duration{100'000};
   EXPECT_EQ(g.check(f.input(soon, 0.0018), soon), rc::GuardVerdict::kVelocityLimit);
   // Half the step in half the period keeps within v_max and still goes out.
@@ -193,6 +194,60 @@ TEST(HalGuard, VelocityCountsTheTimeSinceTheLastSendWhenShorterThanThePeriod) {
   EXPECT_EQ(g2.check(f.input(kNow, 0.00045), kNow), rc::GuardVerdict::kSend);
   const rc::MonoTime half = kNow + rc::Duration{500'000};
   EXPECT_EQ(g2.check(f.input(half, 0.0009), half), rc::GuardVerdict::kSend);
+}
+
+// A repeated hold moves nothing, so it does not shrink the next step's allowance.
+TEST(HalGuard, RepeatedHoldsDoNotShrinkTheAllowance) {
+  const Fixture f;
+  rc::HalGuard<kN> g{config(), limits()};
+  for (std::int64_t k = 0; k < 5; ++k) {
+    const rc::MonoTime t = kNow + rc::Duration{200'000 * k};
+    EXPECT_EQ(g.check(f.input(t, 0.0), t), rc::GuardVerdict::kSend) << k;
+  }
+  // vel_max * period from the hold one period before.
+  const rc::MonoTime next = kNow + rc::milliseconds(1);
+  EXPECT_EQ(g.check(f.input(next, 0.001), next), rc::GuardVerdict::kSend);
+}
+
+rc::GuardConfig ten_ms() { return rc::GuardConfig{rc::milliseconds(10), rc::milliseconds(5)}; }
+
+TEST(HalGuard, AFullStepOnePeriodAfterAHoldSentJustBeforeItPasses) {
+  const Fixture f;
+  rc::HalGuard<kN> g{ten_ms(), limits()};
+  EXPECT_EQ(g.check(f.input(kNow, 0.0), kNow), rc::GuardVerdict::kSend);
+  const rc::MonoTime hold = kNow + rc::milliseconds(9);
+  EXPECT_EQ(g.check(f.input(hold, 0.0), hold), rc::GuardVerdict::kSend);
+  // 0.01 rad 1 ms after the last hold, but one period after the first: 1 rad/s.
+  const rc::MonoTime next = kNow + rc::milliseconds(10);
+  EXPECT_EQ(g.check(f.input(next, 0.01), next), rc::GuardVerdict::kSend);
+}
+
+// The core's grid is capped at v_max / 2 and its moving writes are at least period / 2 apart (D12),
+// so its writes always pass.
+TEST(HalGuard, HalfStepsHalfAPeriodApartPass) {
+  const Fixture f;
+  rc::HalGuard<kN> g{ten_ms(), limits()};
+  EXPECT_EQ(g.check(f.input(kNow, 0.0), kNow), rc::GuardVerdict::kSend);
+  for (std::int64_t k = 1; k <= 4; ++k) {
+    const rc::MonoTime t = kNow + rc::milliseconds(5 * k);
+    EXPECT_EQ(g.check(f.input(t, 0.005 * static_cast<double>(k)), t), rc::GuardVerdict::kSend) << k;
+  }
+}
+
+// When every approval since one period ago no longer fits the history, the window cannot be
+// checked and the command is refused.
+TEST(HalGuard, RefusesWhenTheHistoryCannotReachBackOnePeriod) {
+  const Fixture f;
+  rc::HalGuard<kN> g{ten_ms(), limits()};
+  constexpr std::size_t kRing = rc::HalGuard<kN>::kHistory;
+  for (std::size_t k = 0; k <= kRing; ++k) {
+    const rc::MonoTime t = kNow + rc::Duration{100'000 * static_cast<std::int64_t>(k)};
+    EXPECT_EQ(g.check(f.input(t, 0.00001 * static_cast<double>(k + 1)), t), rc::GuardVerdict::kSend)
+        << k;
+  }
+  const rc::MonoTime t = kNow + rc::Duration{100'000 * static_cast<std::int64_t>(kRing + 1)};
+  EXPECT_EQ(g.check(f.input(t, 0.00001 * static_cast<double>(kRing + 2)), t),
+            rc::GuardVerdict::kVelocityLimit);
 }
 
 TEST(HalGuard, AfterABlockTheReferenceIsFeedbackAtRest) {
