@@ -110,6 +110,23 @@ def _fault_session_commands(events, fault):
     return {seq for seq, session in sent if session == active["session"]}
 
 
+def _live_permit(events, stall):
+    # The permit still live at the stall, or None when it was revoked, blocked or expired before it.
+    live = None
+    for e in events[:stall]:
+        if live is not None and e["t_ns"] >= live["expires_ns"]:
+            live = None
+        if e["kind"] == "permit_issued":
+            live = e
+        elif e["kind"] == "permit_revoked" and live is not None and _identity(e) == _identity(live):
+            live = None
+        elif e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
+            live = None
+    if live is not None and events[stall]["t_ns"] >= live["expires_ns"]:
+        return None
+    return live
+
+
 def _late(label, start, stop, deadline):
     if stop - start > deadline:
         return [f"{label}: took {stop - start} ns, deadline {deadline} ns"]
@@ -142,7 +159,9 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         after = stall + 1 if stall is not None else 0
         if not any(e["kind"] == "command_applied" for e in before):
             missing.append("manager_stall: no command applied before the stall")
-        permits = [e for e in before if e["kind"] == "permit_issued"]
+        issued = [e for e in before if e["kind"] == "permit_issued"]
+        live = _live_permit(events, stall) if stall is not None else None
+        permits = [live] if live is not None else []
         blocks = [e for e in events[after:] if e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED"]
         if not blocks:
             missing.append("manager_stall: no guard_block PERMIT_EXPIRED after the stall")
@@ -150,9 +169,12 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             # The first block decides: one before the permit expires is a premature verdict, not the expiry path.
             # A later block at the expiry does not undo it.
             missing.append("manager_stall: no guard_block PERMIT_EXPIRED at or after the permit expiry")
-        if stall is not None and not permits:
+        if stall is not None and not issued:
             # The stop deadline runs from the last permit's expiry, so without one it cannot be measured.
             missing.append("manager_stall: no permit issued before the stall")
+        elif stall is not None and not permits:
+            # A permit revoked or expired before the stall cannot be the one whose expiry the stop answers.
+            missing.append("manager_stall: no permit live at the stall")
         if stall is not None:
             # No trace record ends the stall, so it lasts to the end of the scenario.
             # A manager that issues, renews or revokes a permit in that time has not stalled.

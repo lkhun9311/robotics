@@ -332,3 +332,23 @@ def test_a_second_fault_before_the_first_permit_disarms_the_session_window():
               *_stale_rejection(40 * MS)]
     _, missing = check("fault_reset_reenable", events, DEADLINE)
     assert any("stale_session rejection" in m for m in missing)
+
+
+def _stall_with_permit_gone(*gone, stall_t=12 * MS, stop_t=13 * MS):
+    return [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+            ev(10 * MS, "command_applied", seq=1), *gone,
+            ev(stall_t, "fault_injected", name="manager_stall"),
+            ev(stop_t, "drive_local_stop"), ev(48 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED")]
+
+
+def test_manager_stall_with_the_permit_revoked_before_the_stall_is_not_evidence():
+    events = _stall_with_permit_gone(ev(11 * MS, "permit_revoked", manager=1, session=1, generation=1))
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no permit live at the stall" in m for m in missing)
+
+
+def test_manager_stall_starting_after_the_permit_expired_is_not_evidence():
+    events = _stall_with_permit_gone(stall_t=49 * MS, stop_t=50 * MS)
+    events.sort(key=lambda e: e["t_ns"])
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no permit live at the stall" in m for m in missing)
