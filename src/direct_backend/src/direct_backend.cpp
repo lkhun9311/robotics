@@ -141,6 +141,12 @@ rc::DeviceCapabilities DirectBackend::capabilities() const { return rc::direct_b
 void DirectBackend::activate(const hc::OpTicket& t, rc::MonoTime now) {
   now_ = now;
   supersede_deactivate(now);
+  if (active_) {
+    // A second activate would keep the arm and the command a new cycle is meant to clear.
+    // It is refused and nothing changes.
+    set_op(t.op_id, hc::OpState::kFailed, "already active");
+    return;
+  }
   active_ = configured_ && !inhibited_;
   if (active_) {
     // A new cycle starts with no stop result, as on CANopen.
@@ -492,7 +498,13 @@ void DirectBackend::sample(rc::MonoTime t) {
       s.mode[i] = nodes_[i].mode;
     }
     s.applied = applied_;
-    if (ring_size_ == kSampleRing) {  // the oldest in-flight sample is lost
+    // A full ring delivers the sample that is due before it makes room.
+    // Only an in-flight sample that is not yet due is lost.
+    if (ring_size_ == kSampleRing) {
+      if (ring_[ring_head_].at + delay_ <= t) {
+        latest_ = ring_[ring_head_];
+        count_rest(*latest_, t);
+      }
       ring_head_ = (ring_head_ + 1) % kSampleRing;
       --ring_size_;
     }

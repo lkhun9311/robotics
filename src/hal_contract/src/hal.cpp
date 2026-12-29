@@ -271,6 +271,9 @@ OpHandle Hal::configure(rc::MonoTime now) {
 OpHandle Hal::activate(rc::MonoTime now) {
   refresh();
   if (!configured_) return refuse_locally(OpKind::kActivate, "not configured");
+  // A second activate never reaches the backend.
+  // Its failure would clear active_ here while the backend stays active and finishes a pending arm.
+  if (active_) return refuse_locally(OpKind::kActivate, "already active");
   std::vector<rc::Missing> missing =
       rc::missing_capabilities(requirements_, backend_->capabilities());
   if (!missing.empty()) {
