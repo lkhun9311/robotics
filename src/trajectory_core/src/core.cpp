@@ -294,10 +294,12 @@ std::optional<RejectReason> ControllerCore::check(const mi::Trajectory& t, rc::M
       if (std::abs(second) / (dt * dt) > config_.a_max) return RejectReason::kAccelerationLimit;
     }
   }
+  // The terminal point is confirmed count periods after admission at the earliest, by the update
+  // after the one that wrote it, and a confirmation at or after end_limit is end_limit_exceeded.
   std::int64_t span = 0;
   std::int64_t done = 0;
   if (__builtin_mul_overflow(static_cast<std::int64_t>(n), config_.period.ns, &span) ||
-      __builtin_add_overflow(now.ns, span, &done) || done > t.end_limit_ns) {
+      __builtin_add_overflow(now.ns, span, &done) || done >= t.end_limit_ns) {
     return RejectReason::kEndLimitTooSoon;
   }
   if (state_ != State::kHolding && state_ != State::kFinalHold) return RejectReason::kBusy;
