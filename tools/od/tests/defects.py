@@ -74,6 +74,15 @@ def node_relative_mapping_entry(cfg):
     _set(cfg, "1600sub2", "DefaultValue", "$NODEID+0x20200110")
 
 
+def mapping_count_too_large(cfg):
+    # RPDO1 claims 65536 mapping entries, far above the CANopen maximum of 64.
+    _set(cfg, "1600sub0", "DefaultValue", "0x10000")
+
+
+def mapping_count_not_a_number(cfg):
+    _set(cfg, "1600sub0", "DefaultValue", "three")
+
+
 # Each broken copy and the message od.validate must report for it.
 MESSAGES = {
     "map_72_bits": r"RPDO1 maps 72 bits, more than 64",
@@ -84,6 +93,8 @@ MESSAGES = {
     "mapping_gap": r"RPDO1 entry 2 at 0x1600:02 is missing or has no valid value",
     "node_relative_mapping_count": r"RPDO1 entry 4 at 0x1600:04 is missing or has no valid value",
     "node_relative_mapping_entry": r"RPDO1 entry 2 maps 0x2020:01 with 17 bits, but the object has 16",
+    "mapping_count_too_large": r"RPDO1 entry count 65536 at 0x1600:00 is more than 64",
+    "mapping_count_not_a_number": r"RPDO1 has no valid entry count at 0x1600:00",
 }
 
 
@@ -96,6 +107,8 @@ DEFECTS = {
     "mapping_gap": mapping_gap,
     "node_relative_mapping_count": node_relative_mapping_count,
     "node_relative_mapping_entry": node_relative_mapping_entry,
+    "mapping_count_too_large": mapping_count_too_large,
+    "mapping_count_not_a_number": mapping_count_not_a_number,
 }
 
 
