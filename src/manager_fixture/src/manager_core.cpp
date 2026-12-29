@@ -393,8 +393,10 @@ Out ManagerCore::revoke(rc::MonoTime now) {
   last_write_time_ = now;
   permit_.reset();
   renew_ = false;
-  if (policy_.state() == rc::RobotState::kEnabled &&
-      !policy(rc::PolicyEvent::kDisableRequest, {}, now)) {
+  // From ARMING too: a revoked arming must not be confirmed by a later status.
+  const bool armed_or_arming =
+      policy_.state() == rc::RobotState::kEnabled || policy_.state() == rc::RobotState::kArming;
+  if (armed_or_arming && !policy(rc::PolicyEvent::kDisableRequest, {}, now)) {
     return {};
   }
   const mi::Header h = next_header(now);
