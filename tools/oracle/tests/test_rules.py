@@ -482,3 +482,12 @@ def test_a_new_session_reusing_the_current_generation_fails():
               sent(3 * MS, session=2, generation=1), applied(3 * MS, session=2, generation=1), end()]
     v = judge(events)
     assert v.result == FAIL and reasons(v, "reuses a closed session/generation")
+
+
+def test_a_rejected_reset_request_does_not_authorize_recovery():
+    rejected_reset = [ev(4 * MS, "reset_request"),
+                      ev(4 * MS, "event_rejected", event="RESET_REQUEST", state="FAULT_LATCHED"),
+                      transition(4 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST"),
+                      transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
+    v = judge(_fault_then(rejected_reset))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")

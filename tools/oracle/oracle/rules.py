@@ -194,6 +194,10 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
                 if not (open_fault["reset"] and open_fault["enable"]):
                     fails.append(f"t={t}: ENABLED after a fault without explicit reset and enable")
                 open_fault = None
+        elif kind == "event_rejected" and e.get("event") == "RESET_REQUEST":
+            # A rejected reset request authorizes nothing, and it withdraws any request still waiting.
+            if open_fault is not None:
+                open_fault["reset_requested"] = False
         elif kind == "reset_request":
             if open_fault is not None and open_fault["latched_t"] is not None:
                 open_fault["reset_requested"] = True
