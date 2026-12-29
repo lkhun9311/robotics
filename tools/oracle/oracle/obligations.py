@@ -103,6 +103,9 @@ def _fault_session_commands(events, fault):
             active = None
         elif e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
             active = None
+        elif e["kind"] == "state_transition" and e["from"] == "ENABLED" and e["to"] != "ENABLED":
+            # A session that left ENABLED has stopped, so a fault after that does not interrupt it.
+            active = None
         elif e["kind"] == "command_sent":
             sent.append((e["seq"], e.get("session", active["session"] if active else None)))
     if active is None or events[fault]["t_ns"] >= expires:

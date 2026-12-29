@@ -352,3 +352,13 @@ def test_manager_stall_starting_after_the_permit_expired_is_not_evidence():
     events.sort(key=lambda e: e["t_ns"])
     _, missing = check("manager_stall", events, DEADLINE)
     assert any("no permit live at the stall" in m for m in missing)
+
+
+def test_a_session_that_stopped_before_the_fault_is_not_the_faulted_session():
+    # The session leaves ENABLED before the fault and its permit is never revoked.
+    events = _recovery()
+    fault = next(i for i, e in enumerate(events) if e["kind"] == "fault_injected")
+    events[fault:fault] = [tr(5 * MS, "ENABLED", "STOPPING", "STOP_REQUEST"),
+                           tr(6 * MS, "STOPPING", "READY", "STOP_CONFIRMED")]
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
