@@ -50,7 +50,9 @@
 //                 counters (R5).
 //                 No allocation, lock, log or I/O; always OK (a policy event is never an ERROR).
 //   on_deactivate the last transaction with present 0 and no arm request, sealed.
-//   on_cleanup / on_shutdown  finish the I/O thread within 1 s; FAILURE (retryable) while it runs;
+//   on_cleanup / on_shutdown  finish the I/O thread within 1 s; FAILURE while it runs.
+//                 A failed cleanup is retryable.
+//                 A failed shutdown is not: rcl_lifecycle ends it in Finalized.
 //                 on_shutdown from Active first writes the on_deactivate transaction.
 //                 After a failed cleanup the thread is ending: on_activate then fails.
 //                 The highest manager instance seen is kept for the next configure (D7).
