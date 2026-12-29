@@ -559,8 +559,15 @@ TEST(Session, DelayedEnableAfterCancelDoesNotReenable) {
     EXPECT_EQ(l.drives[i]->nmt().state(), cc::NmtState::kPreOperational) << i;
     EXPECT_TRUE(l.session.node(i).fenced) << i;
   }
+  // Node 1 was sent the enable, so a disabled reading is no proof that it never enabled.
+  // Its stop ends unconfirmed rather than never enabled.
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
+// Nodes 4-6 were sent the enable, so Switched On at rest is no proof that it never took effect:
+// a delayed or replayed answer can look the same.
+// Their stops end unconfirmed, never as never enabled.
 TEST(Session, PartialEnableStopsPerState) {
   BusLoop l;
   bring_up(l);
@@ -580,10 +587,11 @@ TEST(Session, PartialEnableStopsPerState) {
       EXPECT_EQ(s, StopStatus::kConfirmed) << i;
       EXPECT_EQ(l.drives[i]->cia402().state(), Cia402State::kQuickStopActive) << i;
     } else {
-      EXPECT_EQ(s, StopStatus::kNotEnabled) << i;
+      EXPECT_EQ(s, StopStatus::kUnconfirmed) << i;
       EXPECT_EQ(l.drives[i]->cia402().state(), Cia402State::kSwitchedOn) << i;
     }
   }
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
 TEST(Session, OldCommandQueuedBeforeRearmIsDiscarded) {
@@ -1558,8 +1566,9 @@ bool is_statusword_answer(const WireFrame& w, std::size_t node) {
 
 // The master still holds node 1's Pre-operational heartbeat from before activate: every later
 // Operational one is lost, and so is the fence.
-// That stale state proves no fence, so the stop ends unconfirmed and deactivate does not succeed.
-TEST(Session, StaleHeartbeatFromBeforeActivateProvesNoFence) {
+// Node 1 was sent the enable, so no heartbeat makes Switched On at rest a proof of never enabled.
+// The stop ends unconfirmed and deactivate does not succeed after the held enable arrives.
+TEST(Session, StaleHeartbeatWithALostFenceEndsUnconfirmed) {
   canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
   mc.heartbeat_timeout = milliseconds(5000);  // The lost heartbeats do not end the session.
   BusLoop l(mc);
@@ -1599,9 +1608,9 @@ TEST(Session, StaleHeartbeatFromBeforeActivateProvesNoFence) {
 
 // Node 1's first poll reads Switched On, but that answer is held while the delayed 0x0F enables
 // the node and the fence then takes effect.
-// The answer arrives after the heartbeat that shows the fence, yet it was read before it, so it
-// must not resolve the node as never enabled.
-TEST(Session, StatuswordReadBeforeTheFenceHeartbeatProvesNothing) {
+// The stale answer arrives after the heartbeat that shows the fence.
+// Node 1 was sent the enable, so Switched On proves nothing and the stop ends unconfirmed.
+TEST(Session, StaleSwitchedOnAnswerAfterTheFenceEndsUnconfirmed) {
   canopen_master::MasterConfig mc = canopen_master::testing::default_master_config();
   mc.sdo_timeout = milliseconds(1000);  // The held answer is still awaited when it arrives.
   BusLoop l(mc);
@@ -1634,7 +1643,8 @@ TEST(Session, StatuswordReadBeforeTheFenceHeartbeatProvesNothing) {
       << "INCONCLUSIVE: the stop ended before the held answer";
   l.deliver_from_drive(l.held[2].frame);  // Switched On, read before the fence.
   l.run(milliseconds(300));
-  EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
 }
 
 }  // namespace

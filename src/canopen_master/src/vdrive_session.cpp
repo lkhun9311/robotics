@@ -996,6 +996,10 @@ void VdriveSession::start_deactivate(MonoTime now) {
       const std::optional<NodeSample>& s = join_.node(i);
       if (s && decode_statusword(s->statusword) == DriveState::kOperationEnabled) {
         begin_stop(i, kAcceptDisable, now);
+      } else if (nodes_[i].stop.status == StopStatus::kNone && nodes_[i].enable_sent) {
+        // A node sent the 0x0F in this activation is never reported as never enabled.
+        nodes_[i].stop.status = StopStatus::kUnconfirmed;
+        faults_.set(Fault::kStopUnconfirmed);
       } else if (nodes_[i].stop.status == StopStatus::kNone) {
         nodes_[i].stop.status = StopStatus::kNotEnabled;
       }
@@ -1324,11 +1328,6 @@ void VdriveSession::poll(std::size_t i, MonoTime now) {
   t.round_out = true;
   t.round_left = 3;
   t.poll_failed = false;
-  // Taken when the round is requested, so its statusword is read after the heartbeat that showed
-  // the fence.
-  // A heartbeat counts only after Enter Pre-operational left the master (C10).
-  const std::optional<cc::NmtState> nmt = master_.nmt_state_since_command(config_.nodes[i]);
-  t.poll_fenced = nmt == cc::NmtState::kPreOperational || nmt == cc::NmtState::kStopped;
   t.next_round = now + config_.bus_period;
   const std::uint64_t gen = t.gen;
   const auto done = [this, i, gen](int which) {
@@ -1369,28 +1368,11 @@ void VdriveSession::poll_round_done(std::size_t i) {
     return;
   }
   const DriveState state = decode_statusword(t.poll_statusword);
-  if (state == DriveState::kSwitchedOn) {
-    // Still in the Switched On of activate: the 0x0F has not taken effect yet.
-    // A Switched On drive that moves is coasting without power, so its stop is not proven.
-    if (!at_rest(t.poll_velocity)) {
-      resolve(i, StopStatus::kUnconfirmed);
-      return;
-    }
-    // Never enabled only once the fence is seen to hold: in Pre-operational or Stopped no delayed
-    // 0x0F can reach it any more (C10).
-    // Queuing Enter Pre-operational proves nothing, since the frame can be lost, and neither does
-    // a heartbeat from before it was sent or a statusword read before that heartbeat.
-    // Until such a round arrives, polling goes on and the deadline leaves it unconfirmed.
-    if (t.poll_fenced) {
-      resolve(i, StopStatus::kNotEnabled);
-    }
-    return;
-  }
   if (state == DriveState::kNotReadyToSwitchOn || state == DriveState::kSwitchOnDisabled ||
-      state == DriveState::kReadyToSwitchOn) {
-    // Below the Switched On of activate, and the master commands no lower state after the enable.
-    // It rebooted or dropped out on its own after 0x0F was sent, so it may have been enabled and
-    // moving, and its stop is not proven.
+      state == DriveState::kReadyToSwitchOn || state == DriveState::kSwitchedOn) {
+    // Only nodes sent the 0x0F are polled, and a disabled reading never proves it took no effect.
+    // A delayed or replayed answer, a lost fence or a reboot can all read the same.
+    // So the stop is not proven, and such a node is never reported as never enabled.
     resolve(i, StopStatus::kUnconfirmed);
     return;
   }

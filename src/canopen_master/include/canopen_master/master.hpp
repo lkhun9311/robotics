@@ -142,10 +142,6 @@ class Master {
   // The NMT state from the node's last heartbeat; std::nullopt before any, or after the master
   // reset the node. kBootUp after a boot-up message.
   std::optional<canopen_codec::NmtState> nmt_state(canopen_codec::NodeId node) const;
-  // The NMT state from the node's last heartbeat handled after the latest NMT command the master
-  // sent to it; std::nullopt before any such heartbeat.
-  // A heartbeat handled in the same call that sends the command came before it and does not count.
-  std::optional<canopen_codec::NmtState> nmt_state_since_command(canopen_codec::NodeId node) const;
   std::optional<HeartbeatStatus> heartbeat_status(canopen_codec::NodeId node) const;
   const MasterCounts& counts() const { return counts_; }
   // The node's last EMCY (every one is also a kEmcy event).
@@ -157,7 +153,6 @@ class Master {
     HeartbeatConsumer heartbeat;
     SdoClient sdo;
     std::optional<canopen_codec::NmtState> state;
-    std::optional<canopen_codec::NmtState> state_since_command;
     std::optional<EmcyDetail> last_emcy;
   };
   struct RxPdo {
