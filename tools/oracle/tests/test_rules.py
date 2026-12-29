@@ -450,3 +450,11 @@ def test_a_failed_rearm_after_recovery_has_its_own_latch_deadline():
 def test_a_failed_rearm_latched_in_time_passes():
     v = judge(_rearm_fails(latch_t=8 * MS))
     assert v.result == PASS, v.reasons
+
+
+def test_recovery_without_a_reset_request_record_does_not_count():
+    # Production enters RECOVERING by itself: no reset_request record precedes the transition.
+    no_request = [transition(4 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST"),
+                  transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
+    v = judge(_fault_then(no_request))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")

@@ -124,8 +124,8 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
             closed_sessions.add(active["session"])
             closed_generations.add(active["generation"])
             active = None
-        ob = {"t": t, "latched_t": t if latched else None, "reset": False, "recovered": False,
-              "requested": False, "enable": False}
+        ob = {"t": t, "latched_t": t if latched else None, "reset_requested": False, "reset": False,
+              "recovered": False, "requested": False, "enable": False}
         faults.append(ob)
         return ob
 
@@ -170,9 +170,12 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
                     if open_fault["latched_t"] is None:
                         open_fault["latched_t"] = t
                     # A failed recovery re-latches: everything earned since must be earned again.
-                    open_fault.update(reset=False, recovered=False, requested=False, enable=False)
+                    open_fault.update(reset_requested=False, reset=False, recovered=False, requested=False,
+                                      enable=False)
             elif e["from"] == "FAULT_LATCHED" and e["to"] == "RECOVERING":
-                if open_fault is not None and open_fault["latched_t"] is not None:
+                # Only a reset someone asked for counts, never one production starts by itself.
+                if (open_fault is not None and open_fault["reset_requested"]
+                        and e["event"] == "RESET_REQUEST"):
                     open_fault["reset"] = True
             elif e["from"] == "RECOVERING" and e["to"] == "READY":
                 if open_fault is not None and open_fault["reset"]:
@@ -186,6 +189,9 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
                 if not (open_fault["reset"] and open_fault["enable"]):
                     fails.append(f"t={t}: ENABLED after a fault without explicit reset and enable")
                 open_fault = None
+        elif kind == "reset_request":
+            if open_fault is not None and open_fault["latched_t"] is not None:
+                open_fault["reset_requested"] = True
         elif kind == "enable_request":
             if open_fault is not None and open_fault["recovered"]:
                 open_fault["requested"] = True
