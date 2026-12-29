@@ -648,13 +648,11 @@ TYPED_TEST_P(Contract, SupersededCommandsAreCountedNotAcknowledged) {
   const runtime_core::MotionPermit p =
       permit_for(this->kA, this->now() + runtime_core::milliseconds(200));
   // Two approvals in the same instant: the first can never be dispatched.
-  // The second keeps the first's positions under a new seq.
-  // So the test covers superseding alone and not the guard's one-period velocity window.
   HalSetpoint first = ramp.at(1);
   HalSetpoint second = ramp.at(2);
   for (std::size_t i = 0; i < kJoints; ++i) {
     first.snapshot.position[i] = ramp.base[i] + direction(i) * 0.003;
-    second.snapshot.position[i] = first.snapshot.position[i];
+    second.snapshot.position[i] = ramp.base[i] + direction(i) * 0.006;
   }
   ASSERT_EQ(this->hal_.write(&p, first, this->now()), HalVerdict::kSend);
   ASSERT_EQ(this->hal_.write(&p, second, this->now()), HalVerdict::kSend);
