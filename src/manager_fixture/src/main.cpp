@@ -248,6 +248,7 @@ class Link {
   // Waits up to `wait_ms` for statuses and hands each to the core.
   // Returns the number of statuses read, or nothing when the link closed or broke.
   std::optional<int> receive(int wait_ms) {
+    drained_.clear();
     pollfd p{conn_.fd(), POLLIN, 0};
     const int r = ::poll(&p, 1, wait_ms);
     if (r < 0 && errno != EINTR) return fail_link("poll_failed");
@@ -266,10 +267,14 @@ class Link {
       }
       last_status_seq_ = d.header.msg_seq;
       ++got;
+      drained_.push_back(d.status);
       if (!send(core_.on_status(d.status, now()))) return std::nullopt;
       if (core_.failed()) return std::nullopt;
     }
   }
+
+  // The statuses the last receive read, oldest first.
+  const std::vector<mi::Status>& drained() const { return drained_; }
 
  private:
   bool send_bytes(const std::vector<std::uint8_t>& bytes) {
@@ -292,6 +297,7 @@ class Link {
   mf::ManagerCore& core_;
   KillHook& hook_;
   std::uint64_t last_status_seq_{0};
+  std::vector<mi::Status> drained_;
   std::array<std::uint8_t, mi::kMaxDatagram> buffer_{};
 };
 
@@ -323,6 +329,10 @@ class Scenario {
     // A timed scenario may finish its last trajectory after the duration.
     give_up_ = started + run_for_ + (timed ? rc::milliseconds(30'000) : rc::Duration{});
   }
+
+  // Every status a poll read, before the step that follows it.
+  // Called right after the poll that read `statuses`, so now() is no earlier than any read.
+  void observe(const std::vector<mi::Status>& statuses) { block_.on_poll(statuses, now()); }
 
   Result step(rc::MonoTime t) {
     if (core_.failed()) return Result::kFailed;
@@ -363,14 +373,40 @@ class Scenario {
         return Result::kRunning;
       case Phase::kMoving:
         return moving(*s, t);
+      case Phase::kAwaitBaseline: {
+        if (!block_.baseline_ready()) {
+          return block_.baseline_overdue(t) ? fail("block_not_observed", t) : Result::kRunning;
+        }
+        phase_ = Phase::kBlocked;
+        const auto out = core_.foreign_permit(t);
+        if (out.empty() || !link_.send(out)) return fail("send_failed", t);
+        // Read after the send, so the final status is never one of a cycle that began before the
+        // permit was written.
+        block_.sent(core_.authority(), now(), started_ + run_for_);
+        return Result::kRunning;
+      }
       case Phase::kBlocked:
-        return t >= started_ + run_for_ ? Result::kDone : Result::kRunning;
+        // Exit 0 only with a counted refusal of the foreign permit, no counted send or missed
+        // evaluation, and a final status after the duration (D20).
+        switch (block_.outcome(t)) {
+          case mf::BlockOutcome::kRunning:
+            return Result::kRunning;
+          case mf::BlockOutcome::kDone:
+            return Result::kDone;
+          case mf::BlockOutcome::kNotObserved:
+            return fail("block_not_observed", t);
+          case mf::BlockOutcome::kAccepted:
+            return fail("foreign_permit_accepted", t);
+          case mf::BlockOutcome::kEvalGap:
+            return fail("hal_evaluation_missed", t);
+        }
+        return Result::kRunning;
     }
     return Result::kRunning;
   }
 
  private:
-  enum class Phase { kFirstStatus, kArming, kStale, kMoving, kBlocked };
+  enum class Phase { kFirstStatus, kArming, kStale, kMoving, kAwaitBaseline, kBlocked };
 
   Result fail(const char* reason, rc::MonoTime t) {
     core_.fail(reason, t);
@@ -404,9 +440,9 @@ class Scenario {
     if (a_.scenario == "generation_block" && here) {
       const std::uint64_t now_past = points_past_ + s.point_index;
       if (now_past >= 30) {
-        phase_ = Phase::kBlocked;
-        const auto out = core_.foreign_permit(t);
-        if (out.empty() || !link_.send(out)) return fail("send_failed", t);
+        // The foreign permit goes out once a status holds every verdict before this point.
+        phase_ = Phase::kAwaitBaseline;
+        block_.await_baseline(now());
         return Result::kRunning;
       }
     }
@@ -450,6 +486,7 @@ class Scenario {
   std::uint64_t rejected_before_{0};
   std::uint64_t points_past_{0};
   mf::StaleRefusals stale_;
+  mf::PermitBlock block_;
 };
 
 int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
@@ -499,6 +536,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
       if (!core.failed()) core.fail("link_down", now());
       return kExitFailed;
     }
+    scenario.observe(link.drained());
     const auto r = scenario.step(now());
     if (r == Scenario::Result::kFailed) return kExitFailed;
     if (r == Scenario::Result::kDone) return core.end(now()) ? kExitDone : kExitFailed;

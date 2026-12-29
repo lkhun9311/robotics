@@ -14,7 +14,7 @@ enum class DecodeError : std::uint8_t {
   kNone,
   kSize,        // shorter than a header, or not exactly header + the kind's payload
   kMagic,       // magic is not 0x50494D52
-  kVersion,     // version is not 1
+  kVersion,     // version is not kVersion
   kKind,        // unknown kind, or a kind this decoder does not take
   kReserved,    // a reserved field is not 0
   kCount,       // Trajectory.count above 512

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "core_rig.hpp"
@@ -1386,6 +1387,182 @@ TEST(Core, RejectReasonNames) {
   EXPECT_STREQ(to_string(RejectReason::kReplay), "replay");
   EXPECT_STREQ(to_string(RejectReason::kBusy), "busy");
   EXPECT_STREQ(to_string(RejectReason::kEndLimitTooSoon), "end_limit_too_soon");
+}
+
+// Status counts the HAL's verdicts on a transaction that relayed a permit for another identity
+// than its setpoint's, each only once its evaluation record names that transaction's seq.
+TEST(Core, CountsVerdictsOnAForeignPermit) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  auto counts = [&] {
+    const mi::Status s = rig.core().status();
+    return std::pair{s.hal_sends_after_foreign, s.hal_refusals_foreign};
+  };
+  using Counts = std::pair<std::uint64_t, std::uint64_t>;
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(10));
+  rig.update(at_ms(20));
+  EXPECT_EQ(counts(), Counts(0, 0)) << "verdicts on the own permit";
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(25));
+  rig.update(at_ms(30));
+  EXPECT_EQ(counts(), Counts(0, 0)) << "the send evaluated here is of the own permit's write";
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(40));
+  EXPECT_EQ(counts(), Counts(0, 1));
+  rig.update(at_ms(50));
+  EXPECT_EQ(counts(), Counts(1, 1)) << "a send of the foreign permit's write";
+  rig.next_verdict_ = hc::HalVerdict::kNoPermit;
+  rig.update(at_ms(60));
+  EXPECT_EQ(counts(), Counts(1, 1)) << "another refusal";
+  // A record of another seq than the last write is not that write's verdict.
+  rig.auto_eval_ = false;
+  const std::uint64_t other = seq_of(rig.last_) + 7;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto ns = static_cast<std::uint64_t>(at_ms(70).ns);
+  rig.view_.eval = EvalRecord{100, other, ns, send, hc::evaluation_digest(100, other, ns, send)};
+  rig.update(at_ms(70));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(counts(), Counts(1, 1));
+}
+
+// An accepted record that names another seq than the previous update's write is a verdict on no
+// known write: Status counts it as unattributed, and its verdict as neither send nor refusal.
+TEST(Core, RecordOfAnotherSeqIsUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto record = [&](std::uint64_t ordinal, std::uint64_t seq, std::int64_t ms) {
+    const auto ns = static_cast<std::uint64_t>(at_ms(ms).ns);
+    return EvalRecord{ordinal, seq, ns, send, hc::evaluation_digest(ordinal, seq, ns, send)};
+  };
+  rig.view_.eval = record(5, seq_of(h.hold), 10);
+  rig.update(at_ms(10));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  rig.view_.eval = record(6, seq_of(rig.last_), 20);
+  rig.update(at_ms(20));
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 0U) << "the previous write's record";
+  rig.view_.eval = record(7, seq_of(rig.last_) + 5, 30);
+  rig.update(at_ms(30));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 1U);
+  EXPECT_EQ(rig.core().status().hal_eval_gaps, 0U) << "the ordinals have no gap";
+}
+
+// Ordinals that restart (the HAL activated again) lose the verdicts between the last record read
+// and the restart, so the first record of the new activation counts as unattributed.
+TEST(Core, RestartedOrdinalsAreUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto send = static_cast<std::uint8_t>(hc::HalVerdict::kSend);
+  const auto record = [&](std::uint64_t ordinal, std::int64_t ms) {
+    const std::uint64_t seq = seq_of(rig.last_);
+    const auto ns = static_cast<std::uint64_t>(at_ms(ms).ns);
+    return EvalRecord{ordinal, seq, ns, send, hc::evaluation_digest(ordinal, seq, ns, send)};
+  };
+  rig.view_.eval = record(40, 10);
+  rig.update(at_ms(10));
+  rig.view_.eval = record(41, 20);
+  rig.update(at_ms(20));
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 0U);
+  rig.view_.eval = record(1, 30);
+  rig.update(at_ms(30));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE: the restart was not taken";
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, 1U);
+}
+
+// Once a write relayed a permit for another identity, a send on any later write counts, whatever
+// permit that write carried: the controller going back to the own permit is motion during the
+// block.
+TEST(Core, SendAfterAForeignPermitCountsUnderAnyPermit) {
+  Holding h;
+  CoreRig& rig = h.rig;
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(15));
+  rig.update(at_ms(20));
+  rig.permit(kG1, at_ms(500).ns, at_ms(25));
+  rig.next_verdict_ = hc::HalVerdict::kIdentityMismatch;
+  rig.update(at_ms(30));
+  ASSERT_EQ(rig.core().status().hal_refusals_foreign, 1U) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 0U);
+  rig.update(at_ms(40));
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 1U) << "a send under the own permit again";
+}
+
+// A point written again keeps its seq when the permit changes, so a record of that seq answers one
+// of two writes under different permits: it is unattributed, never a send under either.
+TEST(Core, RecordOfASeqWrittenUnderTwoPermitsIsUnattributed) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t seq, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, seq, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, seq, 1000 + ordinal, v)};
+  };
+  const Joints base = positions(h.hold);
+  const auto pts = offsets(base, 1, {0.0, 0.0005, 0.0015, 0.0025, 0.003});
+  rig.trajectory({kG1, 1, 1, pts}, at_ms(10));
+  rig.view_.eval = record(1, seq_of(h.hold), hc::HalVerdict::kSend);
+  const Output p0 = rig.update(at_ms(10));
+  rig.view_.eval = record(2, seq_of(p0), hc::HalVerdict::kSend);
+  const Output p1 = rig.update(at_ms(20));
+  ASSERT_EQ(tx_of(p1).point_index, 1U) << "INCONCLUSIVE";
+  rig.permit(authority(100, 1, 9), at_ms(500).ns, at_ms(25));
+  const Output again = rig.update(at_ms(30));
+  ASSERT_FALSE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  ASSERT_EQ(seq_of(again), seq_of(p1)) << "INCONCLUSIVE: point 1 was not written again";
+  ASSERT_EQ(tx_of(again).tx.permit.id.generation.value, 9U) << "INCONCLUSIVE";
+  const std::uint64_t before = rig.core().status().hal_evals_unattributed;
+  rig.view_.eval = record(3, seq_of(p1), hc::HalVerdict::kSend);
+  rig.update(at_ms(40));
+  ASSERT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  EXPECT_EQ(rig.core().status().hal_sends_after_foreign, 0U);
+  EXPECT_EQ(rig.core().status().hal_evals_unattributed, before + 1);
+}
+
+// A record of a later write skips the writes before it.
+// The HAL evaluates the command interfaces once per write() and numbers each evaluation, so a
+// skipped write was either overwritten before any evaluation, and never acted on, or evaluated
+// under a record the controller never read, which shows as a jump in the ordinals.
+// With `jump` the record comes two ordinals after the last one.
+struct SkipCounts {
+  std::uint64_t gaps{0};
+  std::uint64_t unattributed{0};
+};
+SkipCounts counts_after_a_skip(bool jump) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t seq, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, seq, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, seq, 1000 + ordinal, v)};
+  };
+  rig.view_.eval = record(1, seq_of(h.hold), hc::HalVerdict::kSend);
+  const Output held = rig.update(at_ms(10));
+  EXPECT_TRUE(held.tx.has_value()) << "INCONCLUSIVE: nothing was written at 10 ms";
+  const Joints base = positions(h.hold);
+  rig.trajectory({kG1, 1, 1, offsets(base, 1, {0.0, 0.0005})}, at_ms(15));
+  const Output p0 = rig.update(at_ms(20));
+  EXPECT_NE(seq_of(p0), seq_of(held)) << "INCONCLUSIVE: the first point was not written";
+  const SkipCounts before{rig.core().status().hal_eval_gaps,
+                          rig.core().status().hal_evals_unattributed};
+  rig.view_.eval = record(jump ? 3 : 2, seq_of(p0), hc::HalVerdict::kSend);
+  rig.update(at_ms(30));
+  EXPECT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  return {rig.core().status().hal_eval_gaps - before.gaps,
+          rig.core().status().hal_evals_unattributed - before.unattributed};
+}
+
+// The write at 10 ms was overwritten by the first point before the HAL evaluated it.
+TEST(Core, SkippedWriteWithoutAnEvaluationCountsNothing) {
+  const SkipCounts c = counts_after_a_skip(false);
+  EXPECT_EQ(c.gaps, 0U);
+  EXPECT_EQ(c.unattributed, 0U);
+}
+
+// The write at 10 ms was evaluated under a record the controller never read: that verdict is a gap.
+TEST(Core, SkippedWriteWithAnEvaluationCountsAGap) {
+  const SkipCounts c = counts_after_a_skip(true);
+  EXPECT_EQ(c.gaps, 1U);
+  EXPECT_EQ(c.unattributed, 0U);
 }
 
 }  // namespace

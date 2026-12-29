@@ -127,7 +127,6 @@ struct IoThread::State {
   // and a drop still advances the epoch at once.
   // The lines keep the order the I/O thread gives them.
   trajectory_core::SpscRing<Line, kLineSlots> lines;
-  std::atomic<bool> writer_stop{false};
 
   // ---- the I/O thread's own ----
   std::optional<mi::LinkOwner> owner_storage;
@@ -152,6 +151,8 @@ struct IoThread::State {
   bool exited{false};  // guarded by mu
   std::atomic<bool> stopping{false};
   std::atomic<bool> done{false};
+  // I/O thread to writer thread, with the other flags so the state carries no padding after it.
+  std::atomic<bool> writer_stop{false};
 
   rc::MonoTime now() const { return clock(); }
 

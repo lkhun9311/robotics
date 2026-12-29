@@ -60,6 +60,9 @@ mi::Status status() {
   s.link_drops = 14;
   s.trace_drops = 15;
   s.hal_eval_gaps = 20;
+  s.hal_sends_after_foreign = 21;
+  s.hal_refusals_foreign = 22;
+  s.hal_evals_unattributed = 23;
   s.point_index = 16;
   s.hal_faults = 0x80000001;
   s.origin = 17;
@@ -140,7 +143,7 @@ TEST(Codec, GoldenHeaderBytes) {
       -2};
   const std::vector<std::uint8_t> golden = {
       0x52, 0x4D, 0x49, 0x50,                          // magic 0x50494D52
-      0x01, 0x00,                                      // version 1
+      0x02, 0x00,                                      // version 2
       0x03, 0x00,                                      // kind kPermit
       0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,  // manager
       0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,  // link_session
@@ -205,7 +208,9 @@ TEST(Codec, WrongMagicVersionKindReservedRefused) {
   EXPECT_EQ(mi::decode(b).error, mi::DecodeError::kMagic);
 
   b = good;
-  put_u16(b, 4, 2);
+  put_u16(b, 4, 3);
+  EXPECT_EQ(mi::decode(b).error, mi::DecodeError::kVersion);
+  put_u16(b, 4, 1);
   EXPECT_EQ(mi::decode(b).error, mi::DecodeError::kVersion);
   put_u16(b, 4, 0);
   EXPECT_EQ(mi::decode(b).error, mi::DecodeError::kVersion);
@@ -254,17 +259,51 @@ TEST(Codec, CountAbove512Refused) {
 TEST(Codec, StatusEnumOutOfRangeRefused) {
   const auto good = mi::encode(header(1), status());
   ASSERT_TRUE(mi::decode_status(good).ok());
-  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 260..263;
-  // hal_eval_ok at 270, after the six stop bytes.
+  // output_state, then hal_verdict, hal_arm_state, goal_reached, at payload offsets 284..287;
+  // hal_eval_ok at 294, after the six stop bytes.
   auto b = good;
-  b[mi::kHeaderSize + 260] = 6;
+  b[mi::kHeaderSize + 284] = 6;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
   b = good;
-  b[mi::kHeaderSize + 263] = 2;
+  b[mi::kHeaderSize + 287] = 2;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
   b = good;
-  b[mi::kHeaderSize + 270] = 2;
+  b[mi::kHeaderSize + 294] = 2;
   EXPECT_EQ(mi::decode_status(b).error, mi::DecodeError::kValue);
+}
+
+// The three HAL evidence counters follow hal_eval_gaps (payload offset 240), little-endian.
+TEST(Codec, StatusEvidenceCountersAtTheirOffsets) {
+  const auto b = mi::encode(header(1), status());
+  auto u64_at = [&](std::size_t at) {
+    std::uint64_t v = 0;
+    for (std::size_t i = 0; i < 8; ++i) {
+      v |= static_cast<std::uint64_t>(b[mi::kHeaderSize + at + i]) << (8 * i);
+    }
+    return v;
+  };
+  EXPECT_EQ(u64_at(240), 20u) << "hal_eval_gaps";
+  EXPECT_EQ(u64_at(248), 21u) << "hal_sends_after_foreign";
+  EXPECT_EQ(u64_at(256), 22u) << "hal_refusals_foreign";
+  EXPECT_EQ(u64_at(264), 23u) << "hal_evals_unattributed";
+}
+
+// Version 2 is the status of 296 bytes; a version-1 peer sends the 272-byte one.
+// Its Hello is refused on the version, before any payload size, so the link drops with
+// decode_version on the first datagram instead of a payload-length error on the first status.
+TEST(Codec, PreviousVersionRefusedAtHello) {
+  const auto hello = mi::encode(header(1), mi::Hello{});
+  ASSERT_GE(hello.size(), 6u);
+  EXPECT_EQ(hello[4] | (hello[5] << 8), 2) << "the encoder writes version 2";
+  auto old_hello = hello;
+  put_u16(old_hello, 4, 1);
+  EXPECT_EQ(mi::decode(old_hello).error, mi::DecodeError::kVersion);
+  EXPECT_STREQ(mi::to_string(mi::decode(old_hello).error), "version");
+  auto old_status = mi::encode(header(2), status());
+  old_status.resize(mi::kHeaderSize + 272);
+  put_u16(old_status, 4, 1);
+  put_u32(old_status, 32, 272);
+  EXPECT_EQ(mi::decode_status(old_status).error, mi::DecodeError::kVersion);
 }
 
 TEST(Codec, PayloadSizes) {
@@ -273,7 +312,7 @@ TEST(Codec, PayloadSizes) {
   EXPECT_EQ(mi::payload_size(mi::Kind::kPermit), 32u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kRevoke), 0u);
   EXPECT_EQ(mi::payload_size(mi::Kind::kTrajectory), 24648u);
-  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 272u);
+  EXPECT_EQ(mi::payload_size(mi::Kind::kStatus), 296u);
   EXPECT_FALSE(mi::payload_size(static_cast<mi::Kind>(0)).has_value());
   EXPECT_EQ(mi::kMaxDatagram, 24696u);
 }

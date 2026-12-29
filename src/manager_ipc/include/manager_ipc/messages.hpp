@@ -15,7 +15,9 @@ namespace manager_ipc {
 using hal_contract::AuthorityId;
 
 inline constexpr std::uint32_t kMagic = 0x50494D52;
-inline constexpr std::uint16_t kVersion = 1;
+// Version 2 grew the status payload from 272 to 296 bytes (the three HAL evidence counters).
+// A peer of another version is refused at its first datagram (DecodeError::kVersion).
+inline constexpr std::uint16_t kVersion = 2;
 inline constexpr std::size_t kHeaderSize = 48;
 inline constexpr std::size_t kJoints = 6;
 inline constexpr std::size_t kMaxPoints = 512;
@@ -112,6 +114,17 @@ struct Status {
   std::uint64_t trace_drops{0};
   // Evaluation records accepted over a gap in their ordinals (a missed or torn record before).
   std::uint64_t hal_eval_gaps{0};
+  // Verdicts the controller tied to one of its writes by seq and relayed permit.
+  // hal_sends_after_foreign: kSend on a write made at or after the first write since the adoption
+  // whose permit named another identity than its setpoint, whatever permit that write carried.
+  // hal_refusals_foreign: kIdentityMismatch on a write whose own permit named another identity.
+  // Both only grow, so a status the I/O thread replaced cannot hide one.
+  std::uint64_t hal_sends_after_foreign{0};
+  std::uint64_t hal_refusals_foreign{0};
+  // Accepted evaluation records whose verdict is on no known write: no write since the last record
+  // has its seq, two such writes carried different permits, or the ordinals restarted (a HAL
+  // reactivation loses the verdicts before it).
+  std::uint64_t hal_evals_unattributed{0};
   std::uint32_t point_index{0};
   std::uint32_t hal_faults{0};
   std::uint16_t origin{0};
@@ -134,7 +147,7 @@ inline constexpr std::size_t kArmPayload = 40;
 inline constexpr std::size_t kPermitPayload = 32;
 inline constexpr std::size_t kRevokePayload = 0;
 inline constexpr std::size_t kTrajectoryPayload = 72 + kMaxPoints * kJoints * 8;
-inline constexpr std::size_t kStatusPayload = 272;
+inline constexpr std::size_t kStatusPayload = 296;
 inline constexpr std::size_t kMaxDatagram = kHeaderSize + kTrajectoryPayload;
 
 }  // namespace manager_ipc
