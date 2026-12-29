@@ -7,6 +7,67 @@
 
 namespace mf = manager_fixture;
 namespace mi = manager_ipc;
+namespace rc = runtime_core;
+
+namespace {
+
+const mi::AuthorityId kArmed{rc::ManagerInstance{7}, rc::SessionId{3}, rc::Generation{5}};
+constexpr std::int64_t kSentAt = 1'000'000;
+
+// A status after the foreign permit that shows the HAL refusing it.
+mi::Status blocked() {
+  mi::Status s;
+  s.controller_ns = kSentAt + 10'000'000;
+  s.adopted = kArmed;
+  s.hal_eval_ok = true;
+  s.hal_verdict = mf::kHalIdentityMismatch;
+  return s;
+}
+
+}  // namespace
+
+TEST(ScenarioChecks, PermitBlockNeedsTheHalIdentityRefusal) {
+  EXPECT_TRUE(mf::shows_permit_block(blocked(), kArmed, kSentAt));
+  mi::Status sent = blocked();
+  sent.hal_verdict = 0;
+  EXPECT_FALSE(mf::shows_permit_block(sent, kArmed, kSentAt)) << "the HAL still sends";
+  mi::Status other = blocked();
+  other.hal_verdict = mf::kHalIdentityMismatch - 1;
+  EXPECT_FALSE(mf::shows_permit_block(other, kArmed, kSentAt)) << "another verdict";
+  mi::Status unevaluated = blocked();
+  unevaluated.hal_eval_ok = false;
+  EXPECT_FALSE(mf::shows_permit_block(unevaluated, kArmed, kSentAt)) << "no fresh evaluation";
+}
+
+TEST(ScenarioChecks, PermitBlockNeedsTheArmedIdentityAndANewerStatus) {
+  mi::Status adopted_foreign = blocked();
+  adopted_foreign.adopted.generation = rc::Generation{6};
+  EXPECT_FALSE(mf::shows_permit_block(adopted_foreign, kArmed, kSentAt))
+      << "the foreign generation was adopted";
+  mi::Status before = blocked();
+  before.controller_ns = kSentAt;
+  EXPECT_FALSE(mf::shows_permit_block(before, kArmed, kSentAt))
+      << "the status read when the permit was sent";
+}
+
+// A short duration ends right after the foreign permit; without the block that is no success.
+TEST(ScenarioChecks, BlockOutcomeFailsWithoutTheBlock) {
+  const rc::MonoTime run_until{100};
+  const rc::MonoTime evidence_by{500};
+  EXPECT_EQ(mf::block_outcome(false, rc::MonoTime{200}, run_until, evidence_by),
+            mf::BlockOutcome::kRunning)
+      << "the block may still show";
+  EXPECT_EQ(mf::block_outcome(false, evidence_by, run_until, evidence_by),
+            mf::BlockOutcome::kNotObserved);
+  EXPECT_EQ(mf::block_outcome(false, rc::MonoTime{900}, rc::MonoTime{900}, evidence_by),
+            mf::BlockOutcome::kNotObserved)
+      << "a long duration that ended without the block";
+  EXPECT_EQ(mf::block_outcome(true, rc::MonoTime{200}, run_until, evidence_by),
+            mf::BlockOutcome::kDone);
+  EXPECT_EQ(mf::block_outcome(true, rc::MonoTime{50}, run_until, evidence_by),
+            mf::BlockOutcome::kRunning)
+      << "the duration has not ended";
+}
 
 namespace {
 

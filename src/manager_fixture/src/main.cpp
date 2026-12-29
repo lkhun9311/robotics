@@ -43,6 +43,8 @@ constexpr int kExitFailed = 1;
 constexpr int kExitUsage = 2;
 // The position bounds of bpath_controllers.yaml, which a target must respect.
 constexpr double kBound = 6.28319;
+// generation_block: how long after the foreign permit the controller has to show the HAL's block.
+constexpr rc::Duration kBlockEvidence = rc::milliseconds(1000);
 
 struct Args {
   std::string ipc;
@@ -364,7 +366,17 @@ class Scenario {
       case Phase::kMoving:
         return moving(*s, t);
       case Phase::kBlocked:
-        return t >= started_ + run_for_ ? Result::kDone : Result::kRunning;
+        // Exit 0 only with the block in a status newer than the foreign permit (D20).
+        block_seen_ = block_seen_ || mf::shows_permit_block(*s, core_.authority(), block_sent_ns_);
+        switch (mf::block_outcome(block_seen_, t, started_ + run_for_, t_block_by_)) {
+          case mf::BlockOutcome::kRunning:
+            return Result::kRunning;
+          case mf::BlockOutcome::kDone:
+            return Result::kDone;
+          case mf::BlockOutcome::kNotObserved:
+            return fail("block_not_observed", t);
+        }
+        return Result::kRunning;
     }
     return Result::kRunning;
   }
@@ -405,6 +417,8 @@ class Scenario {
       const std::uint64_t now_past = points_past_ + s.point_index;
       if (now_past >= 30) {
         phase_ = Phase::kBlocked;
+        block_sent_ns_ = s.controller_ns;
+        t_block_by_ = t + kBlockEvidence;
         const auto out = core_.foreign_permit(t);
         if (out.empty() || !link_.send(out)) return fail("send_failed", t);
         return Result::kRunning;
@@ -450,6 +464,9 @@ class Scenario {
   std::uint64_t rejected_before_{0};
   std::uint64_t points_past_{0};
   mf::StaleRefusals stale_;
+  bool block_seen_{false};
+  std::int64_t block_sent_ns_{0};
+  rc::MonoTime t_block_by_{};
 };
 
 int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {

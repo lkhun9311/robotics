@@ -4,6 +4,10 @@
 namespace manager_fixture {
 
 namespace mi = manager_ipc;
+namespace rc = runtime_core;
+
+static_assert(kHalIdentityMismatch ==
+              static_cast<std::uint8_t>(hal_contract::HalVerdict::kIdentityMismatch));
 
 Refusal refusal_of(const mi::Status& s, std::uint64_t rejected_before, std::uint64_t msg_seq,
                    std::uint16_t reason) {
@@ -36,6 +40,19 @@ StaleRefusals::Next StaleRefusals::on_status(const mi::Status& s) {
   }
   failure_ = stale_sent_ ? "stale_not_refused_for_identity" : "replay_not_refused_as_replay";
   return Next::kFailed;
+}
+
+bool shows_permit_block(const mi::Status& s, const mi::AuthorityId& armed,
+                        std::int64_t controller_ns_at_send) {
+  return s.controller_ns > controller_ns_at_send && s.adopted == armed && s.hal_eval_ok &&
+         s.hal_verdict == kHalIdentityMismatch;
+}
+
+BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_until,
+                           rc::MonoTime evidence_by) {
+  if (block_seen) return now >= run_until ? BlockOutcome::kDone : BlockOutcome::kRunning;
+  const rc::MonoTime deadline = run_until < evidence_by ? evidence_by : run_until;
+  return now >= deadline ? BlockOutcome::kNotObserved : BlockOutcome::kRunning;
 }
 
 }  // namespace manager_fixture

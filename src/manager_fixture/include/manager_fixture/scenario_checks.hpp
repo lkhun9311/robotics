@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "manager_ipc/messages.hpp"
+#include "runtime_core/time.hpp"
 
 // The evidence the scenarios of main.cpp take from the controller's Status before they move on.
 // Pure, so the tests drive them without a socket.
@@ -12,6 +13,8 @@ namespace manager_fixture {
 // trajectory_core::RejectReason values as relayed in Status.last_reject.
 inline constexpr std::uint16_t kRejectReplay = 1;
 inline constexpr std::uint16_t kRejectIdentityMismatch = 2;
+// hal_contract::HalVerdict::kIdentityMismatch as relayed in Status.hal_verdict.
+inline constexpr std::uint8_t kHalIdentityMismatch = 12;
 
 // How the controller answered one message the scenario expects it to refuse.
 enum class Refusal {
@@ -48,5 +51,20 @@ class StaleRefusals {
   std::uint64_t msg_seq_{0};
   const char* failure_{""};
 };
+
+// The HAL refused the relayed permit for its identity while the armed identity stayed adopted.
+// Only a status the controller produced after `controller_ns_at_send` counts, so a status read
+// before the foreign permit was sent is never taken as its block.
+bool shows_permit_block(const manager_ipc::Status& s, const manager_ipc::AuthorityId& armed,
+                        std::int64_t controller_ns_at_send);
+
+// generation_block after its foreign permit was sent.
+enum class BlockOutcome { kRunning, kDone, kNotObserved };
+
+// Done once the block was seen and the duration has ended.
+// Without the block it fails at the later of the duration's end and `evidence_by`, the time the
+// block should have shown after the send.
+BlockOutcome block_outcome(bool block_seen, runtime_core::MonoTime now,
+                           runtime_core::MonoTime run_until, runtime_core::MonoTime evidence_by);
 
 }  // namespace manager_fixture
