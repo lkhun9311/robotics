@@ -1452,6 +1452,29 @@ TEST(Session, RebootWhileMovingLeavesTheStopUnconfirmed) {
   EXPECT_NE(l.session.feedback().stop[0], StopStatus::kNotEnabled);
 }
 
+// A rearm confirms the stop of its disable stage and then enables the nodes again.
+// That confirmed stop belongs to the earlier enable, so a reboot while moving after the rearm
+// must still leave the stop unconfirmed, and deactivate must not succeed.
+TEST(Session, RebootAfterRearmDoesNotKeepTheDisableStop) {
+  BusLoop l;
+  bring_up_and_arm(l, kA);
+  ASSERT_EQ(l.arm(kB, milliseconds(800)), OpState::kSucceeded) << "INCONCLUSIVE: rearm failed";
+  Ramp r = ramp_from_here(l, kB, 1.0);
+  stream(l, r, milliseconds(300));
+  ASSERT_GT(l.drives[0]->joint().velocity_nrad_s, 500'000'000)
+      << "INCONCLUSIVE: node 1 is not moving";
+  for (const cc::Frame& f :
+       l.to_drive(0, cc::encode_nmt({cc::NmtCommand::kResetNode, node_id(0)}))) {
+    l.deliver_from_drive(f);
+  }
+  l.step();
+  ASSERT_TRUE(l.session.inhibited()) << "INCONCLUSIVE: the reboot did not latch";
+  EXPECT_EQ(l.session.feedback().stop[0], StopStatus::kUnconfirmed);
+  EXPECT_TRUE(l.session.feedback().faults.has(Fault::kStopUnconfirmed));
+  l.run(milliseconds(300));
+  EXPECT_EQ(l.deactivate(), OpState::kFailed);
+}
+
 // The enable of an earlier arm does not carry over: after deactivate and a new activate, a latch
 // before the next arm finds nodes that were never enabled in it.
 TEST(Session, AnEarlierArmIsForgottenOnActivate) {
