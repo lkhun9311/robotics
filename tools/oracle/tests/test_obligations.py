@@ -81,7 +81,8 @@ def test_generation_switch_evidence():
 
 
 def _recovery(enable_before_reset=False, redelivered_seq=1, redeliver_with_enable=False):
-    events = [ev(1, "enable_request"), ev(2, "command_sent", seq=1), ev(2, "command_applied", seq=1),
+    events = [ev(1, "enable_request"), ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(2, "command_sent", seq=1, session=1), ev(2, "command_applied", seq=1),
               ev(10 * MS, "fault_injected", name="injected_fault"),
               tr(12 * MS, "STOPPING", "FAULT_LATCHED", "STOP_CONFIRMED"),
               ev(20 * MS, "reset_request"), tr(20 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST")]
@@ -214,3 +215,22 @@ def test_manager_stall_stop_must_follow_the_last_applied_command():
               ev(48 * MS, "guard_block", seq=3, verdict="PERMIT_EXPIRED")]
     _, missing = check("manager_stall", events, DEADLINE)
     assert any("no drive_local_stop after the last applied command" in m for m in missing)
+
+
+def test_a_redelivered_command_of_an_older_session_is_not_stale_session_evidence():
+    # Seq 1 belongs to session 1, which closed before the fault hit session 3.
+    events = _reenabled_then(ev(35 * MS, "command_redelivered", seq=1),
+                             ev(35 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    fault = next(i for i, e in enumerate(events) if e["kind"] == "fault_injected")
+    events[fault:fault] = [ev(3, "permit_revoked", manager=1, session=1, generation=1),
+                           ev(4, "permit_issued", manager=1, session=3, generation=3, expires_ns=50 * MS),
+                           ev(5, "command_sent", seq=3, session=3), ev(5, "command_applied", seq=3)]
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_a_revoke_of_another_identity_does_not_close_the_new_session():
+    events = _reenabled_then(ev(33 * MS, "permit_revoked", manager=1, session=1, generation=1),
+                             ev(35 * MS, "command_redelivered", seq=1),
+                             ev(35 * MS, "command_rejected_drive", seq=1, reason="stale_session"))
+    assert check("fault_reset_reenable", events, DEADLINE) == ([], [])
