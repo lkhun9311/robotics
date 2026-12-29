@@ -56,11 +56,10 @@ class StaleRefusals {
   const char* failure_{""};
 };
 
-// The HAL refused the relayed permit for its identity while the armed identity stayed adopted.
-// Only a status the controller produced after `controller_ns_at_send` counts, so a status read
-// before the foreign permit was sent is never taken as its block.
+// The controller counted a HAL identity refusal of a foreign permit since the send
+// (Status.hal_refusals_foreign above `refusals_at_send`) while the armed identity stayed adopted.
 bool shows_permit_block(const manager_ipc::Status& s, const manager_ipc::AuthorityId& armed,
-                        std::int64_t controller_ns_at_send);
+                        std::uint64_t refusals_at_send);
 
 // generation_block after its foreign permit was sent.
 enum class BlockOutcome { kRunning, kDone, kNotObserved, kAccepted };
@@ -73,12 +72,8 @@ BlockOutcome block_outcome(bool block_seen, runtime_core::MonoTime now,
 
 // generation_block: how long after the foreign permit the controller has to show the HAL's block.
 inline constexpr runtime_core::Duration kBlockEvidence = runtime_core::milliseconds(1000);
-// The update that takes the foreign permit begins within one update and the I/O thread's 1 ms poll
-// of the send (the T + 1 ms detection allowance of D20).
-// The HAL's verdict on that update's write is read in the next update.
-inline constexpr runtime_core::Duration kPermitTakenWithin{kPeriod.ns + 1'000'000};
-// Success also needs a fresh refusal, of any kind, from an update that began within this of the
-// duration's end.
+// Success also needs a fresh evaluation, with no send counted, from an update that began within
+// this of the duration's end.
 // Four updates, the age past which the manager takes feedback as stale (renew_feedback_age).
 inline constexpr runtime_core::Duration kEndEvidence{4 * kPeriod.ns};
 
@@ -89,15 +84,13 @@ class PermitBlock {
   void on_poll(std::span<const manager_ipc::Status> statuses);
   // The foreign permit was written to the link by `at` while `armed` was the adopted identity, and
   // the scenario's duration ends at `run_until`.
-  // `at` is host CLOCK_MONOTONIC, the clock of Status.controller_ns, so only a status from a
-  // controller cycle that began after the send is taken as the block.
+  // The counters at the send are the newest status's read before this call.
+  // `at` is host CLOCK_MONOTONIC, the clock of Status.controller_ns, so a status near the end is
+  // never one from an update that began before the send.
   void sent(const manager_ipc::AuthorityId& armed, runtime_core::MonoTime at,
             runtime_core::MonoTime run_until);
-  // kAccepted from the first fresh send after the block, or from an update that began more than
-  // kPermitTakenWithin after the send, whatever follows.
-  // An earlier send may be the verdict on a transaction written before the controller took the
-  // permit, which Status cannot tell apart from an accepted foreign permit.
-  // kDone needs the block and a fresh refusal near the end (kEndEvidence); without both it ends
+  // kAccepted once Status.hal_sends_foreign rose above its value at the send, whatever follows.
+  // kDone needs the block and a fresh evaluation near the end (kEndEvidence); without both it ends
   // kNotObserved, so a controller gone silent after one block fails.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
@@ -108,7 +101,8 @@ class PermitBlock {
   bool end_seen_{false};
   manager_ipc::AuthorityId armed_{};
   std::int64_t cutoff_ns_{0};
-  std::int64_t taken_ns_{0};
+  std::uint64_t sends_at_send_{0};
+  std::uint64_t refusals_at_send_{0};
   runtime_core::MonoTime run_until_{};
   runtime_core::MonoTime evidence_by_{};
 };

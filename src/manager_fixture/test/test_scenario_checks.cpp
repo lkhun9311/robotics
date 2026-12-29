@@ -16,40 +16,33 @@ namespace {
 const mi::AuthorityId kArmed{rc::ManagerInstance{7}, rc::SessionId{3}, rc::Generation{5}};
 constexpr std::int64_t kSentAt = 1'000'000;
 
-// A status after the foreign permit that shows the HAL refusing it.
+// A status after the foreign permit that shows the controller counting the HAL's refusal of it.
 mi::Status blocked() {
   mi::Status s;
   s.controller_ns = kSentAt + 10'000'000;
   s.adopted = kArmed;
   s.hal_eval_ok = true;
   s.hal_verdict = mf::kHalIdentityMismatch;
+  s.hal_refusals_foreign = 3;
   return s;
 }
 
 }  // namespace
 
-TEST(ScenarioChecks, PermitBlockNeedsTheHalIdentityRefusal) {
-  EXPECT_TRUE(mf::shows_permit_block(blocked(), kArmed, kSentAt));
-  mi::Status sent = blocked();
-  sent.hal_verdict = 0;
-  EXPECT_FALSE(mf::shows_permit_block(sent, kArmed, kSentAt)) << "the HAL still sends";
-  mi::Status other = blocked();
-  other.hal_verdict = mf::kHalIdentityMismatch - 1;
-  EXPECT_FALSE(mf::shows_permit_block(other, kArmed, kSentAt)) << "another verdict";
-  mi::Status unevaluated = blocked();
-  unevaluated.hal_eval_ok = false;
-  EXPECT_FALSE(mf::shows_permit_block(unevaluated, kArmed, kSentAt)) << "no fresh evaluation";
+TEST(ScenarioChecks, PermitBlockNeedsTheForeignRefusalCount) {
+  EXPECT_TRUE(mf::shows_permit_block(blocked(), kArmed, 2));
+  EXPECT_FALSE(mf::shows_permit_block(blocked(), kArmed, 3)) << "no refusal since the send";
+  mi::Status uncounted = blocked();
+  uncounted.hal_refusals_foreign = 0;
+  EXPECT_FALSE(mf::shows_permit_block(uncounted, kArmed, 0))
+      << "a fresh identity refusal the controller did not count against the foreign permit";
 }
 
-TEST(ScenarioChecks, PermitBlockNeedsTheArmedIdentityAndANewerStatus) {
+TEST(ScenarioChecks, PermitBlockNeedsTheArmedIdentity) {
   mi::Status adopted_foreign = blocked();
   adopted_foreign.adopted.generation = rc::Generation{6};
-  EXPECT_FALSE(mf::shows_permit_block(adopted_foreign, kArmed, kSentAt))
+  EXPECT_FALSE(mf::shows_permit_block(adopted_foreign, kArmed, 2))
       << "the foreign generation was adopted";
-  mi::Status before = blocked();
-  before.controller_ns = kSentAt;
-  EXPECT_FALSE(mf::shows_permit_block(before, kArmed, kSentAt))
-      << "the status read when the permit was sent";
 }
 
 // A short duration ends right after the foreign permit; without the block that is no success.
@@ -154,14 +147,16 @@ namespace {
 const rc::MonoTime kRunUntil{kSentAt + 500'000'000};
 // After the duration's end and the block's evidence window, whichever is later.
 const rc::MonoTime kEnded = rc::MonoTime{kSentAt} + mf::kBlockEvidence;
-constexpr auto kHalInhibited = static_cast<std::uint8_t>(hal_contract::HalVerdict::kInhibited);
 
-// A status the controller produced at `controller_ns` with this verdict.
-mi::Status evaluated(std::int64_t controller_ns, std::uint8_t verdict, bool fresh = true) {
+// A status at `controller_ns` with the controller's foreign-permit counters at these values.
+mi::Status counted(std::int64_t controller_ns, std::uint64_t sends, std::uint64_t refusals,
+                   std::uint8_t verdict = mf::kHalIdentityMismatch, bool fresh = true) {
   mi::Status s = blocked();
   s.controller_ns = controller_ns;
   s.hal_verdict = verdict;
   s.hal_eval_ok = fresh;
+  s.hal_sends_foreign = sends;
+  s.hal_refusals_foreign = refusals;
   return s;
 }
 
@@ -170,88 +165,90 @@ void poll(mf::PermitBlock& b, std::initializer_list<mi::Status> statuses) {
   b.on_poll(v);
 }
 
-}  // namespace
-
-// A status produced before the foreign permit went out but read after it is not its block.
-TEST(ScenarioChecks, PermitBlockCountsOnlyStatusesProducedAfterTheSend) {
+// A rig whose newest status before the send had both counters at 0.
+mf::PermitBlock sent_block() {
   mf::PermitBlock b;
-  poll(b, {evaluated(kSentAt - 2'000'000, 0)});
+  poll(b, {counted(kSentAt - 1'000'000, 0, 0, mf::kHalSend)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  poll(b, {evaluated(kSentAt - 1'000'000, mf::kHalIdentityMismatch)});
-  EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt} + mf::kBlockEvidence), mf::BlockOutcome::kNotObserved);
+  return b;
 }
 
-// A refusal followed in the same poll by a status without a fresh evaluation still counts.
-TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
+}  // namespace
+
+// The counts at the send are the newest status's before it, so a refusal counted before the send
+// is not the block.
+TEST(ScenarioChecks, PermitBlockTakesTheCountsOfTheLastStatusBeforeTheSend) {
   mf::PermitBlock b;
+  poll(b, {counted(kSentAt - 2'000'000, 0, 2)});
+  poll(b, {counted(kSentAt - 1'000'000, 0, 3)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch),
-           evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch, false)});
-  // The end needs a fresh refusal, here one that is not the block.
-  poll(b, {evaluated(kRunUntil.ns, kHalInhibited)});
+  poll(b, {counted(kSentAt + 1'000'000, 0, 3), counted(kRunUntil.ns, 0, 3)});
+  EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
+}
+
+// The block in an earlier status of a poll counts even when a later one no longer shows the armed
+// identity adopted.
+TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
+  mf::PermitBlock b = sent_block();
+  mi::Status revoked = counted(kSentAt + 2'000'000, 0, 1);
+  revoked.adopted = {};
+  poll(b, {counted(kSentAt + 1'000'000, 0, 1), revoked});
+  poll(b, {counted(kRunUntil.ns, 0, 1)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
 }
 
-// One refusal is no success when the HAL sends again under the foreign permit afterwards.
+// One refusal is no success when the HAL sends under the foreign permit afterwards.
 TEST(ScenarioChecks, PermitBlockFailsWhenTheHalSendsAfterTheBlock) {
-  mf::PermitBlock b;
-  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
-  poll(b, {evaluated(kSentAt + 2'000'000, mf::kHalSend),
-           evaluated(kSentAt + 3'000'000, mf::kHalIdentityMismatch)});
+  mf::PermitBlock b = sent_block();
+  poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
+  poll(b, {counted(kSentAt + 2'000'000, 1, 1, mf::kHalSend), counted(kSentAt + 3'000'000, 1, 2)});
   EXPECT_EQ(b.outcome(rc::MonoTime{kSentAt + 4'000'000}), mf::BlockOutcome::kAccepted);
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted) << "it stays failed";
 }
 
-// A send from a cycle that began more than one update after the send evaluates a transaction that
-// carried the foreign permit, so it fails even before the first block.
-TEST(ScenarioChecks, PermitBlockFailsOnASendFromALaterCycleBeforeTheBlock) {
-  mf::PermitBlock b;
-  b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  const std::int64_t taken = kSentAt + mf::kPermitTakenWithin.ns;
-  poll(b, {evaluated(taken + 1, mf::kHalSend),
-           evaluated(taken + 2'000'000, mf::kHalIdentityMismatch)});
-  poll(b, {evaluated(kRunUntil.ns, mf::kHalIdentityMismatch)});
+// A send under the foreign permit counted in a status that itself shows no fresh send (the status
+// of that update was replaced) still fails the scenario.
+TEST(ScenarioChecks, PermitBlockFailsOnACountedForeignSend) {
+  mf::PermitBlock b = sent_block();
+  poll(b, {counted(kSentAt + 30'000'000, 1, 0, mf::kHalSend, false),
+           counted(kSentAt + 40'000'000, 1, 1)});
+  poll(b, {counted(kRunUntil.ns, 1, 9)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kAccepted);
 }
 
-// Within one update of the send, a send may evaluate a transaction written before the controller
-// took the permit, so it does not fail the scenario.
-TEST(ScenarioChecks, PermitBlockToleratesASendWithinOneUpdateOfTheSend) {
+// A fresh identity refusal is the block only when the controller counted it against the foreign
+// permit.
+TEST(ScenarioChecks, PermitBlockNeedsTheForeignRefusalCountToRise) {
   mf::PermitBlock b;
+  poll(b, {counted(kSentAt - 1'000'000, 0, 4, mf::kHalSend)});
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-  const std::int64_t taken = kSentAt + mf::kPermitTakenWithin.ns;
-  poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalSend), evaluated(taken, mf::kHalSend),
-           evaluated(taken + 2'000'000, mf::kHalIdentityMismatch)});
-  poll(b, {evaluated(kRunUntil.ns, mf::kHalIdentityMismatch)});
-  EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
+  poll(b, {counted(kSentAt + 20'000'000, 0, 4)});
+  poll(b, {counted(kRunUntil.ns, 0, 4)});
+  EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved);
 }
 
 // One early block is no success when the controller goes silent before the duration ends.
-TEST(ScenarioChecks, PermitBlockNeedsAFreshRefusalNearTheEnd) {
+TEST(ScenarioChecks, PermitBlockNeedsAFreshStatusNearTheEnd) {
   const std::int64_t near_end = kRunUntil.ns - mf::kEndEvidence.ns;
   {
-    mf::PermitBlock b;
-    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
-    poll(b, {evaluated(near_end + 1'000'000, mf::kHalIdentityMismatch, false)});
+    mf::PermitBlock b = sent_block();
+    poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
+    poll(b, {counted(near_end + 1'000'000, 0, 1, mf::kHalIdentityMismatch, false)});
     EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kRunning) << "a late status may still come";
     EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
         << "no fresh evaluation near the end";
   }
   {
-    mf::PermitBlock b;
-    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
-    poll(b, {evaluated(near_end - 1, mf::kHalIdentityMismatch)});
+    mf::PermitBlock b = sent_block();
+    poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
+    poll(b, {counted(near_end - 1, 0, 1)});
     EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
-        << "the last refusal came too early";
+        << "the last status came too early";
   }
   {
-    mf::PermitBlock b;
-    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
-    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
-    poll(b, {evaluated(near_end, mf::kHalIdentityMismatch)});
+    mf::PermitBlock b = sent_block();
+    poll(b, {counted(kSentAt + 1'000'000, 0, 1)});
+    poll(b, {counted(near_end, 0, 1)});
     EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
   }
 }

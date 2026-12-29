@@ -373,7 +373,8 @@ class Scenario {
       case Phase::kMoving:
         return moving(*s, t);
       case Phase::kBlocked:
-        // Exit 0 only with the block in a status newer than the foreign permit (D20).
+        // Exit 0 only with a counted refusal of the foreign permit, no counted send, and a fresh
+        // status near the end (D20).
         switch (block_.outcome(t)) {
           case mf::BlockOutcome::kRunning:
             return Result::kRunning;
@@ -427,8 +428,8 @@ class Scenario {
         phase_ = Phase::kBlocked;
         const auto out = core_.foreign_permit(t);
         if (out.empty() || !link_.send(out)) return fail("send_failed", t);
-        // Read after the send, so no status of a cycle that began before the permit was written
-        // counts.
+        // Read after the send, so the status near the end is never one of a cycle that began before
+        // the permit was written.
         block_.sent(core_.authority(), now(), started_ + run_for_);
         return Result::kRunning;
       }
