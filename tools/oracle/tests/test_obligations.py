@@ -80,16 +80,21 @@ def test_generation_switch_evidence():
     assert check("generation_switch", events[:3], DEADLINE)[1]
 
 
-def _recovery(enable_before_reset=False, redelivered_seq=1):
+def _recovery(enable_before_reset=False, redelivered_seq=1, redeliver_with_enable=False):
     events = [ev(1, "enable_request"), ev(2, "command_sent", seq=1), ev(2, "command_applied", seq=1),
               ev(10 * MS, "fault_injected", name="injected_fault"),
               tr(12 * MS, "STOPPING", "FAULT_LATCHED", "STOP_CONFIRMED"),
               ev(20 * MS, "reset_request"), tr(20 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST")]
     if not enable_before_reset:
-        events += [ev(30 * MS, "enable_request"), ev(31 * MS, "command_sent", seq=40),
-                   ev(31 * MS, "command_applied", seq=40),
-                   ev(35 * MS, "command_redelivered", seq=redelivered_seq),
-                   ev(35 * MS, "command_rejected_drive", seq=redelivered_seq, reason="stale_session")]
+        redelivery = [ev(30 * MS if redeliver_with_enable else 35 * MS, "command_redelivered", seq=redelivered_seq),
+                      ev(30 * MS if redeliver_with_enable else 35 * MS, "command_rejected_drive",
+                         seq=redelivered_seq, reason="stale_session")]
+        enabled = [tr(30 * MS, "READY", "ARMING", "ENABLE_REQUEST"),
+                   tr(30 * MS, "ARMING", "ENABLED", "ARMING_CONFIRMED"),
+                   ev(30 * MS, "permit_issued", manager=1, session=2, generation=2, expires_ns=78 * MS),
+                   ev(31 * MS, "command_sent", seq=40), ev(31 * MS, "command_applied", seq=40)]
+        events += [ev(30 * MS, "enable_request"),
+                   *(redelivery + enabled if redeliver_with_enable else enabled + redelivery)]
     return events
 
 
@@ -105,4 +110,10 @@ def test_initial_enable_does_not_count_as_recovery():
 def test_redelivery_of_a_command_sent_after_the_fault_is_not_stale_session_evidence():
     # Seq 40 belongs to the new session, so rejecting it does not show the pre-fault session is refused.
     _, missing = check("fault_reset_reenable", _recovery(redelivered_seq=40), DEADLINE)
+    assert any("stale_session rejection" in m for m in missing)
+
+
+def test_redelivery_before_the_new_session_is_enabled_is_not_stale_session_evidence():
+    # Rejected before the new permit, the redelivery may only show the old session closed, not that it is refused.
+    _, missing = check("fault_reset_reenable", _recovery(redeliver_with_enable=True), DEADLINE)
     assert any("stale_session rejection" in m for m in missing)

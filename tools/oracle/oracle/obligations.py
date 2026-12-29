@@ -87,8 +87,16 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
             missing.append("fault_reset_reenable: no command applied after the new enable")
         # Only a command sent before the fault carries the pre-fault session.
         pre_fault = {e["seq"] for e in events if e["kind"] == "command_sent" and e["t_ns"] < fault["t_ns"]}
-        redeliveries = [e for e in events if e["kind"] == "command_redelivered"
-                        and e["t_ns"] >= enable["t_ns"] and e["seq"] in pre_fault]
+        # The rejection shows stale-session protection only once the new session holds a permit.
+        # Before that it may only mean the old session closed, so the redelivery must follow ENABLED and
+        # the new permit in trace order.
+        start = next(i for i, e in enumerate(events) if e is enable)
+        enabled = next((i for i in range(start, len(events)) if events[i]["kind"] == "state_transition"
+                        and events[i]["to"] == "ENABLED"), None)
+        permit = None if enabled is None else next(
+            (i for i in range(enabled, len(events)) if events[i]["kind"] == "permit_issued"), None)
+        redeliveries = [] if permit is None else [e for e in events[permit + 1:] if e["kind"] == "command_redelivered"
+                                                  and e["seq"] in pre_fault]
         if not any(_first(events, "command_rejected_drive", after=r["t_ns"] - 1, seq=r["seq"],
                           reason="stale_session") for r in redeliveries):
             missing.append("fault_reset_reenable: no stale_session rejection of a redelivered command")
