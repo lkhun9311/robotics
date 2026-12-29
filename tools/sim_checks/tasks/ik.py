@@ -25,11 +25,13 @@ def top_down(yaw):
 def _rotation_error(current, target):
     """The rotation vector taking current to target, in world coordinates."""
     r = target @ current.T
-    angle = np.arccos(np.clip((np.trace(r) - 1.0) / 2.0, -1.0, 1.0))
-    if angle < 1e-9:
-        return np.zeros(3)
     axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
     norm = np.linalg.norm(axis)
+    # The angle comes from its sine and cosine together.
+    # Rounding near the identity then gives a tiny angle instead of passing for a half turn.
+    angle = np.arctan2(norm / 2.0, (np.trace(r) - 1.0) / 2.0)
+    if angle < 1e-9:
+        return np.zeros(3)
     if norm < 1e-9:
         # A half turn: any axis of the symmetric part works, take its dominant column.
         sym = (r + np.eye(3)) / 2.0
