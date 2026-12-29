@@ -81,6 +81,8 @@ struct AssemblyResult {
 //   validity_open(until, now, lease), otherwise it is dropped as not_valid; older complete pairs
 //   are dropped as superseded.
 //   A lone half is an ordinary gap.
+//   Every RPDO1 the SYNC drops (a lone half, a not_valid or superseded pair) keeps its target
+//   bound to its seq like a dropped candidate's (below).
 //   The window then clears.
 // - The last actuated seq advances only through mark_actuated, which the owner calls when it
 //   actually actuates the candidate: a candidate the owner drops (e.g. not Operation Enabled)
@@ -89,6 +91,8 @@ struct AssemblyResult {
 //   integrity violation.
 //   At most kWindowSlots dropped seqs are remembered; when an older one is evicted, every seq not
 //   newer than it is dropped as stale from then on.
+//   An actuation forgets the bound seqs and the stale floor not newer than its seq, which the last
+//   actuated seq already refuses.
 // Any change of the issuer's epoch (commit, revoke, expiry, reset communication, boot) clears
 // the window and the last actuated seq.
 // The issuer must outlive the assembler.
