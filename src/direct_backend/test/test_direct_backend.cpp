@@ -365,3 +365,31 @@ TEST(DirectBackend, StopIsNotConfirmedPastItsDeadline) {
   rig.tick();
   EXPECT_EQ(rig.backend.op_state(op), hc::OpState::kFailed);
 }
+
+// A second activate while the group is already active is refused and leaves the motion alone.
+// A cycle that started over would clear the command and the arm, so a success here would claim a
+// state the backend is not in.
+TEST(DirectBackend, ActivateWhileActiveIsRefused) {
+  Rig rig;
+  ASSERT_EQ(rig.backend.op_state(3), hc::OpState::kSucceeded) << "INCONCLUSIVE: arm did not finish";
+  rig.command(7, rig.t + rc::milliseconds(48));
+  rig.tick();
+  const std::uint64_t again = ++rig.ids;
+  rig.backend.activate({again, rig.t + rc::milliseconds(1000)}, rig.t);
+  EXPECT_EQ(rig.backend.op_state(again), hc::OpState::kFailed)
+      << "a second activate reported success while active";
+}
+
+// The sample ring holds 64 samples, so a delay of 64 x W is the longest the header promises.
+// The sample that falls due as the ring fills must be delivered, not evicted.
+TEST(DirectBackend, MaxFeedbackDelayStillDeliversSamples) {
+  db::DirectBackend backend(Rig::config());
+  rc::MonoTime t{1'000'000'000};
+  backend.configure({1, t + rc::milliseconds(3000)}, t);
+  backend.delay_feedback(rc::Duration{kW.ns * static_cast<std::int64_t>(db::kSampleRing)});
+  for (int i = 0; i < 200; ++i) {
+    t = t + kW;
+    backend.step(t);
+  }
+  EXPECT_NE(backend.poll(t).sampled_at.ns, 0) << "no sample arrived at the maximum delay";
+}
