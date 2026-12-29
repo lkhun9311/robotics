@@ -77,6 +77,10 @@ inline constexpr runtime_core::Duration kBlockEvidence = runtime_core::milliseco
 // of the send (the T + 1 ms detection allowance of D20).
 // The HAL's verdict on that update's write is read in the next update.
 inline constexpr runtime_core::Duration kPermitTakenWithin{kPeriod.ns + 1'000'000};
+// Success also needs a fresh refusal, of any kind, from an update that began within this of the
+// duration's end.
+// Four updates, the age past which the manager takes feedback as stale (renew_feedback_age).
+inline constexpr runtime_core::Duration kEndEvidence{4 * kPeriod.ns};
 
 // generation_block from its first status to its end, fed every status the manager reads.
 class PermitBlock {
@@ -93,12 +97,15 @@ class PermitBlock {
   // kPermitTakenWithin after the send, whatever follows.
   // An earlier send may be the verdict on a transaction written before the controller took the
   // permit, which Status cannot tell apart from an accepted foreign permit.
+  // kDone needs the block and a fresh refusal near the end (kEndEvidence); without both it ends
+  // kNotObserved, so a controller gone silent after one block fails.
   BlockOutcome outcome(runtime_core::MonoTime now) const;
 
  private:
   bool sent_{false};
   bool seen_{false};
   bool accepted_{false};
+  bool end_seen_{false};
   manager_ipc::AuthorityId armed_{};
   std::int64_t cutoff_ns_{0};
   std::int64_t taken_ns_{0};

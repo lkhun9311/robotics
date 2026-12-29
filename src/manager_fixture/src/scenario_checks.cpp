@@ -59,6 +59,10 @@ BlockOutcome block_outcome(bool block_seen, rc::MonoTime now, rc::MonoTime run_u
 void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
   if (!sent_) return;
   // Every status, not only the newest: a later one of the same poll may carry no fresh evaluation.
+  // The controller's I/O thread keeps only the newest status between sends (kStatusPeriod), so the
+  // status of an update it replaced never arrives here.
+  // A one-update send under the foreign permit can vanish that way; Status has no sticky count of
+  // HAL verdicts to show it.
   for (const mi::Status& s : statuses) {
     // Status names neither the permit nor the transaction the verdict is for, so a send counts as
     // one under the foreign permit by when its update began.
@@ -67,6 +71,12 @@ void PermitBlock::on_poll(std::span<const mi::Status> statuses) {
     const bool foreign = seen_ ? s.controller_ns > cutoff_ns_ : s.controller_ns > taken_ns_;
     if (foreign && s.hal_eval_ok && s.hal_verdict == kHalSend) accepted_ = true;
     seen_ = seen_ || shows_permit_block(s, armed_, cutoff_ns_);
+    // A refusal near the end, mismatch or a latched inhibit: the HAL still evaluates and still
+    // refuses.
+    if (s.controller_ns > cutoff_ns_ && s.hal_eval_ok && s.hal_verdict != kHalSend &&
+        s.controller_ns >= (run_until_ - kEndEvidence).ns) {
+      end_seen_ = true;
+    }
   }
 }
 
@@ -81,7 +91,10 @@ void PermitBlock::sent(const mi::AuthorityId& armed, rc::MonoTime at, rc::MonoTi
 
 BlockOutcome PermitBlock::outcome(rc::MonoTime now) const {
   if (accepted_) return BlockOutcome::kAccepted;
-  return block_outcome(seen_, now, run_until_, evidence_by_);
+  // A refusal from an update that began after run_until may still come for a while.
+  const rc::MonoTime end_by = run_until_ + kEndEvidence;
+  return block_outcome(seen_ && end_seen_, now, run_until_,
+                       evidence_by_ < end_by ? end_by : evidence_by_);
 }
 
 }  // namespace manager_fixture

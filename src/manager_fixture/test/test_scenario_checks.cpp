@@ -152,6 +152,9 @@ TEST(ScenarioChecks, StaleRefusalsFailOnAnyOtherRefusal) {
 namespace {
 
 const rc::MonoTime kRunUntil{kSentAt + 500'000'000};
+// After the duration's end and the block's evidence window, whichever is later.
+const rc::MonoTime kEnded = rc::MonoTime{kSentAt} + mf::kBlockEvidence;
+constexpr auto kHalInhibited = static_cast<std::uint8_t>(hal_contract::HalVerdict::kInhibited);
 
 // A status the controller produced at `controller_ns` with this verdict.
 mi::Status evaluated(std::int64_t controller_ns, std::uint8_t verdict, bool fresh = true) {
@@ -184,6 +187,8 @@ TEST(ScenarioChecks, PermitBlockReadsEveryStatusOfAPoll) {
   b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
   poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch),
            evaluated(kSentAt + 2'000'000, mf::kHalIdentityMismatch, false)});
+  // The end needs a fresh refusal, here one that is not the block.
+  poll(b, {evaluated(kRunUntil.ns, kHalInhibited)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
 }
 
@@ -220,4 +225,33 @@ TEST(ScenarioChecks, PermitBlockToleratesASendWithinOneUpdateOfTheSend) {
            evaluated(taken + 2'000'000, mf::kHalIdentityMismatch)});
   poll(b, {evaluated(kRunUntil.ns, mf::kHalIdentityMismatch)});
   EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
+}
+
+// One early block is no success when the controller goes silent before the duration ends.
+TEST(ScenarioChecks, PermitBlockNeedsAFreshRefusalNearTheEnd) {
+  const std::int64_t near_end = kRunUntil.ns - mf::kEndEvidence.ns;
+  {
+    mf::PermitBlock b;
+    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
+    poll(b, {evaluated(near_end + 1'000'000, mf::kHalIdentityMismatch, false)});
+    EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kRunning) << "a late status may still come";
+    EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
+        << "no fresh evaluation near the end";
+  }
+  {
+    mf::PermitBlock b;
+    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
+    poll(b, {evaluated(near_end - 1, mf::kHalIdentityMismatch)});
+    EXPECT_EQ(b.outcome(kEnded), mf::BlockOutcome::kNotObserved)
+        << "the last refusal came too early";
+  }
+  {
+    mf::PermitBlock b;
+    b.sent(kArmed, rc::MonoTime{kSentAt}, kRunUntil);
+    poll(b, {evaluated(kSentAt + 1'000'000, mf::kHalIdentityMismatch)});
+    poll(b, {evaluated(near_end, mf::kHalIdentityMismatch)});
+    EXPECT_EQ(b.outcome(kRunUntil), mf::BlockOutcome::kDone);
+  }
 }
