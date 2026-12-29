@@ -62,8 +62,14 @@ std::optional<MonoTime> Engine::next_due() const {
 std::vector<Out> Engine::on_frame(Dir dir, const Frame& frame, MonoTime now) {
   std::vector<Out> out;
   release_due(now, out);
+  // Every rule sees the frame, so each counts all occurrences of its direction and identifier.
+  // The first rule whose predicates hold acts on it.
+  std::optional<std::size_t> first;
   for (std::size_t i = 0; i < rules_.size(); ++i) {
-    if (!applies(i, dir, frame, now)) continue;
+    if (applies(i, dir, frame, now) && !first) first = i;
+  }
+  if (first) {
+    const std::size_t i = *first;
     const Rule& rule = rules_[i];
     RuleCounts& c = counts_[i];
     ++c.matched;

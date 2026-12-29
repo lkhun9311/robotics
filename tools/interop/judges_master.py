@@ -112,18 +112,19 @@ def replay(obs, rules, tol):
     for direction in ("h2d", "d2h"):
         seen = [0] * len(rules)
         for f in judges.source_frames(obs, direction):
+            taken = False  # Later rules still count the frame an earlier rule took.
             for i, r in enumerate(rules):
                 if r["dir"] != direction or f[1] & r["mask"] != r["id"] & r["mask"]:
                     continue
                 n = seen[i]
                 seen[i] += 1
-                if n % r["every"] != r["offset"]:
+                if taken or n % r["every"] != r["offset"]:
                     continue
                 since = f[0] - t0
                 if r["from_s"] is not None and not r["from_s"] + tol <= since < r["to_s"] - tol:
                     continue
                 matched[i].append(f)
-                break
+                taken = True
     return matched
 
 

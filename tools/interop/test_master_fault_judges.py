@@ -63,6 +63,16 @@ def add_bank(obs, r):
     obs["bank"].sort(key=lambda x: x.get("t_ns", 0))
 
 
+def test_replay_counts_the_frames_an_earlier_rule_took():
+    """Like the proxy (B8), each rule counts every frame of its direction and identifier, so two
+    `every 2` rules on one identifier act on 4 and 4 of 8 frames."""
+    obs = {"host": [[i * 0.01, 0x201, "00" * 8] for i in range(8)], "device": [],
+           "harness": {"epoch_ns": 0}}
+    matched = jm.replay(obs, jm.parse_rules("h2d 0x201/0x7FF every 2 drop\nh2d 0x201/0x7FF every 2 offset 1 dup\n"), 0)
+    assert [[f[0] for f in m] for m in matched] == [[0.0, 0.02, 0.04, 0.06],
+                                                     [0.01, 0.03, 0.05, 0.07]], matched
+
+
 @pytest.mark.parametrize("row", ROWS)
 def test_recorded_observation_passes(row):
     status, text = jm.verdict(load(row))
