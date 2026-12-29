@@ -1518,5 +1518,52 @@ TEST(Core, RecordOfASeqWrittenUnderTwoPermitsIsUnattributed) {
   EXPECT_EQ(rig.core().status().hal_evals_unattributed, before + 1);
 }
 
+// A record of a later write skips the writes before it.
+// The HAL evaluates the command interfaces once per write() and numbers each evaluation, so a
+// skipped write was either overwritten before any evaluation, and never acted on, or evaluated
+// under a record the controller never read, which shows as a jump in the ordinals.
+// With `jump` the record comes two ordinals after the last one.
+struct SkipCounts {
+  std::uint64_t gaps{0};
+  std::uint64_t unattributed{0};
+};
+SkipCounts counts_after_a_skip(bool jump) {
+  Holding h{false};
+  CoreRig& rig = h.rig;
+  const auto record = [](std::uint64_t ordinal, std::uint64_t seq, hc::HalVerdict verdict) {
+    const auto v = static_cast<std::uint8_t>(verdict);
+    return EvalRecord{ordinal, seq, 1000 + ordinal, v,
+                      hc::evaluation_digest(ordinal, seq, 1000 + ordinal, v)};
+  };
+  rig.view_.eval = record(1, seq_of(h.hold), hc::HalVerdict::kSend);
+  const Output held = rig.update(at_ms(10));
+  EXPECT_TRUE(held.tx.has_value()) << "INCONCLUSIVE: nothing was written at 10 ms";
+  const Joints base = positions(h.hold);
+  rig.trajectory({kG1, 1, 1, offsets(base, 1, {0.0, 0.0005})}, at_ms(15));
+  const Output p0 = rig.update(at_ms(20));
+  EXPECT_NE(seq_of(p0), seq_of(held)) << "INCONCLUSIVE: the first point was not written";
+  const SkipCounts before{rig.core().status().hal_eval_gaps,
+                          rig.core().status().hal_evals_unattributed};
+  rig.view_.eval = record(jump ? 3 : 2, seq_of(p0), hc::HalVerdict::kSend);
+  rig.update(at_ms(30));
+  EXPECT_TRUE(rig.core().cycle_record().hal_eval_ok) << "INCONCLUSIVE";
+  return {rig.core().status().hal_eval_gaps - before.gaps,
+          rig.core().status().hal_evals_unattributed - before.unattributed};
+}
+
+// The write at 10 ms was overwritten by the first point before the HAL evaluated it.
+TEST(Core, SkippedWriteWithoutAnEvaluationCountsNothing) {
+  const SkipCounts c = counts_after_a_skip(false);
+  EXPECT_EQ(c.gaps, 0U);
+  EXPECT_EQ(c.unattributed, 0U);
+}
+
+// The write at 10 ms was evaluated under a record the controller never read: that verdict is a gap.
+TEST(Core, SkippedWriteWithAnEvaluationCountsAGap) {
+  const SkipCounts c = counts_after_a_skip(true);
+  EXPECT_EQ(c.gaps, 1U);
+  EXPECT_EQ(c.unattributed, 0U);
+}
+
 }  // namespace
 }  // namespace trajectory_core::testing

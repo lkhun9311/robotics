@@ -440,7 +440,14 @@ Output ControllerCore::update(const HalView& view, rc::MonoTime now) {
       if (v == hc::HalVerdict::kSend && match->after_foreign) ++sends_after_foreign_;
       if (v == hc::HalVerdict::kIdentityMismatch && match->foreign) ++refusals_foreign_;
     }
-    // The writes up to the answered one have their verdicts; the later ones wait for theirs.
+    // The writes before the answered one are dropped without a verdict of their own, and need none.
+    // The HAL evaluates the command interfaces once per write() and numbers each evaluation, so a
+    // skipped write was either overwritten before any evaluation and never acted on, or evaluated
+    // under a record this controller never read.
+    // The second shows as an ordinal jump, counted in eval_gaps_ above, or as a restart, counted as
+    // unattributed, so no skipped write can hide a send.
+    // Counting every skip as well would fail runs in which the HAL's write() simply missed a write.
+    // The later writes wait for their verdicts.
     const std::size_t done = match ? last_match + 1 : note_count_;
     for (std::size_t i = done; i < note_count_; ++i) notes_[i - done] = notes_[i];
     note_count_ -= done;
