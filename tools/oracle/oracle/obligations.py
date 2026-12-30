@@ -247,6 +247,10 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         if fault is None:
             missing.append("fault_reset_reenable: injected_fault not found")
             return violations, missing
+        # A second fault ends the first one's chance: its recovery evidence must come before it.
+        second = _find(events, "fault_injected", fault + 1)
+        if second is not None:
+            events = events[:second]
         latch = _find(events, "state_transition", fault + 1, to="FAULT_LATCHED")
         if latch is None:
             missing.append("fault_reset_reenable: no FAULT_LATCHED after the fault")

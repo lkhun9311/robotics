@@ -389,3 +389,15 @@ def test_manager_stall_apply_of_a_previous_session_is_not_pre_stall_evidence():
               ev(60 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED"), ev(61 * MS, "drive_local_stop")]
     _, missing = check("manager_stall", events, DEADLINE)
     assert any("no command applied under the live permit" in m for m in missing)
+
+
+def test_a_second_fault_before_the_recovery_evidence_does_not_carry_over_to_a_later_window():
+    # The first recovery reaches session 2, a second fault hits before any command, and only session 3 shows evidence.
+    events = [*_recovery(enable_before_reset=True), ev(30 * MS, "enable_request"), *_reenabled(30 * MS),
+              ev(31 * MS, "fault_injected", name="injected_fault"),
+              tr(32 * MS, "ENABLED", "FAULT_LATCHED", "FAULT"), tr(33 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST"),
+              ev(34 * MS, "enable_request"), *_reenabled(34 * MS, session=3, generation=3),
+              ev(35 * MS, "command_sent", seq=41), ev(35 * MS, "command_applied", seq=41),
+              *_stale_rejection(36 * MS)]
+    _, missing = check("fault_reset_reenable", events, DEADLINE)
+    assert missing

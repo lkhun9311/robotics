@@ -45,7 +45,7 @@ ASAN=(--build-base build/asan --install-base install/asan)
 # file), and green would only mean "nothing failed".
 # Raise these when adding tests.
 GTEST_FLOOR=727
-PYTEST_FLOOR=390
+PYTEST_FLOOR=391
 INTEGRATION_FLOOR=11
 SIM_FLOOR=141
 VCAN_FLOOR=569
