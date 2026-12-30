@@ -132,6 +132,31 @@ def _live_permit(events, stall):
     return live
 
 
+def _applied_under(events, end, permit):
+    # Whether a command of the permit's manager and session was applied before index end.
+    # An apply without its own identity takes the identity of its command_sent, else of the permit active then.
+    active = None
+    sent: dict = {}
+    for e in events[:end]:
+        if active is not None and e["t_ns"] >= active["expires_ns"]:
+            active = None
+        kind = e["kind"]
+        if kind == "permit_issued":
+            active = e
+        elif kind == "permit_revoked" and active is not None and _identity(e) == _identity(active):
+            active = None
+        elif kind == "guard_block" and e["verdict"] == "PERMIT_EXPIRED":
+            active = None
+        elif kind == "command_sent":
+            holder = active["manager"] if active else None
+            sent[e["seq"]] = (e.get("manager", holder), e.get("session", active["session"] if active else None))
+        elif kind == "command_applied":
+            fallback = (active["manager"], active["session"]) if active else None
+            if sent.get(e["seq"], fallback) == (permit["manager"], permit["session"]):
+                return True
+    return False
+
+
 def _late(label, start, stop, deadline):
     if stop - start > deadline:
         return [f"{label}: took {stop - start} ns, deadline {deadline} ns"]
@@ -167,6 +192,9 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         issued = [e for e in before if e["kind"] == "permit_issued"]
         live = _live_permit(events, stall) if stall is not None else None
         permits = [live] if live is not None else []
+        if live is not None and any(e["kind"] == "command_applied" for e in before) \
+                and not _applied_under(events, stall, live):
+            missing.append("manager_stall: no command applied under the live permit's session and manager")
         blocks = [e for e in events[after:] if e["kind"] == "guard_block" and e["verdict"] == "PERMIT_EXPIRED"]
         if not blocks:
             missing.append("manager_stall: no guard_block PERMIT_EXPIRED after the stall")

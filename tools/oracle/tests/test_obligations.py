@@ -377,3 +377,15 @@ def test_manager_stall_stop_before_the_permit_expiry_is_not_expiry_evidence():
     # The drive stops at 31 ms, 8 ms before the permit expires at 39 ms, so the stop cannot show the expiry.
     _, missing = check("manager_stall", _stall(31 * MS), DEADLINE)
     assert any("drive_local_stop at or after the permit expiry" in m for m in missing)
+
+
+def test_manager_stall_apply_of_a_previous_session_is_not_pre_stall_evidence():
+    # Session 1 applied seq 1 and its permit was revoked, so session 2 never applied a command before the stall.
+    events = [ev(1, "permit_issued", manager=1, session=1, generation=1, expires_ns=48 * MS),
+              ev(2 * MS, "command_sent", seq=1, session=1), ev(2 * MS, "command_applied", seq=1),
+              ev(3 * MS, "permit_revoked", manager=1, session=1, generation=1),
+              ev(4 * MS, "permit_issued", manager=1, session=2, generation=2, expires_ns=60 * MS),
+              ev(10 * MS, "fault_injected", name="manager_stall"),
+              ev(60 * MS, "guard_block", seq=2, verdict="PERMIT_EXPIRED"), ev(61 * MS, "drive_local_stop")]
+    _, missing = check("manager_stall", events, DEADLINE)
+    assert any("no command applied under the live permit" in m for m in missing)
