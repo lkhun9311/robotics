@@ -196,8 +196,16 @@ def check(scenario: str, events: list, deadline: int) -> tuple:
         elif stop is None:
             missing.append("manager_stall: no drive_local_stop after the last applied command")
         elif stall is not None and permits:
-            violations += _late("manager_stall: drive stop after permit expiry",
-                                permits[-1]["expires_ns"], events[stop]["t_ns"], deadline)
+            # The drive's own check expires a permit at t >= expires_ns, with no tolerance.
+            # A stop before that cannot show the expiry, so the first stop at or after it is the one measured.
+            expiry = permits[-1]["expires_ns"]
+            while stop is not None and events[stop]["t_ns"] < expiry:
+                stop = _find(events, "drive_local_stop", stop + 1)
+            if stop is None:
+                missing.append("manager_stall: no drive_local_stop at or after the permit expiry")
+            else:
+                violations += _late("manager_stall: drive stop after permit expiry",
+                                    expiry, events[stop]["t_ns"], deadline)
     elif scenario == "generation_switch":
         generations = sorted({e["generation"] for e in events if e["kind"] == "permit_issued"})
         if len(generations) < 2:

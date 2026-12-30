@@ -371,3 +371,9 @@ def test_a_command_of_another_manager_with_the_same_session_number_is_not_pre_fa
     events.insert(sent + 1, ev(3, "permit_issued", manager=2, session=1, generation=1, expires_ns=48 * MS))
     _, missing = check("fault_reset_reenable", events, DEADLINE)
     assert any("stale_session rejection" in m for m in missing)
+
+
+def test_manager_stall_stop_before_the_permit_expiry_is_not_expiry_evidence():
+    # The drive stops at 31 ms, 8 ms before the permit expires at 39 ms, so the stop cannot show the expiry.
+    _, missing = check("manager_stall", _stall(31 * MS), DEADLINE)
+    assert any("drive_local_stop at or after the permit expiry" in m for m in missing)
