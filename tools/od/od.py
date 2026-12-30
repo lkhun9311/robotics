@@ -160,16 +160,36 @@ class ObjectDictionary:
                     found.append(self.pdo(kind, number))
         return found
 
+    def mapping_count(self, index: int) -> Optional[Value]:
+        return _try(lambda: self.entry(index, 0).default())
+
     def _mapping(self, index: int) -> list:
-        count = _try(lambda: self.entry(index, 0).default().value)
+        count = _resolved_count(self.mapping_count(index))
         out = []
-        for i in range(1, (count or 0) + 1):
+        for i in range(1, count + 1):
             entry = self.entry(index, i)
-            value = _try(lambda: entry.default().value) if entry else None
-            if value is None:
+            default = _try(entry.default) if entry else None
+            if default is None:
                 continue
+            value = _at_node_1(default)
             out.append(Mapped(value >> 16, (value >> 8) & 0xFF, value & 0xFF))
         return out
+
+
+def _at_node_1(value: Value) -> int:
+    # A node-relative mapping value resolves at node-ID 1, the lowest node a value must hold for.
+    # validate() rejects it anyway, because the PDO would then differ from node to node.
+    return value.value + (1 if value.node_relative else 0)
+
+
+# CiA 301 allows at most 64 entries in one PDO mapping.
+MAX_MAPPING_ENTRIES = 64
+
+
+def _resolved_count(count: Optional[Value]) -> int:
+    # An unreadable count or one above the maximum yields no more than MAX_MAPPING_ENTRIES entries.
+    # validate() reports both, so the bound only keeps the readers from looping over it.
+    return 0 if count is None else max(0, min(_at_node_1(count), MAX_MAPPING_ENTRIES))
 
 
 def _try(fn):
@@ -242,13 +262,21 @@ def _int(raw, problems, where):
         return None
 
 
+def _default(index, sub, section) -> str:
+    # A missing or blank default reads as 0, except a PDO mapping count, where blank is as invalid as text.
+    raw = section.get("DefaultValue", "0").strip()
+    if not raw and sub == 0 and (0x1600 <= index <= 0x17FF or 0x1A00 <= index <= 0x1BFF) and "DefaultValue" in section:
+        return raw
+    return raw or "0"
+
+
 def _entry(index, sub, section, problems) -> Entry:
     where = f"0x{index:04X}:{sub:02X}"
     return Entry(
         index, sub, section.get("ParameterName", ""),
         _int(section["DataType"], problems, f"{where} DataType") if "DataType" in section else None,
         section.get("AccessType", "").strip().lower(),
-        section.get("DefaultValue", "0").strip() or "0",
+        _default(index, sub, section),
         section.get("PDOMapping", "0").strip() == "1",
         section.get("LowLimit", "").strip() or None,
         section.get("HighLimit", "").strip() or None)
@@ -361,6 +389,25 @@ def _check_pdos(od):
             cob_ids.setdefault(pdo.cob_id, []).append(pdo.label)
         if pdo.transmission_type is None:
             errors.append(f"{pdo.label} has no valid transmission type at 0x{pdo.comm_index:04X}:02")
+        # Pdo.mapping skips an entry it cannot read, so a gap would silently shorten the PDO.
+        count = od.mapping_count(pdo.map_index)
+        if count is None:
+            errors.append(f"{pdo.label} has no valid entry count at 0x{pdo.map_index:04X}:00")
+        elif _at_node_1(count) > MAX_MAPPING_ENTRIES:
+            errors.append(f"{pdo.label} entry count {_at_node_1(count)} at 0x{pdo.map_index:04X}:00 "
+                          f"is more than {MAX_MAPPING_ENTRIES}")
+        if count is not None and count.node_relative:
+            errors.append(f"{pdo.label} entry count at 0x{pdo.map_index:04X}:00 is node-relative, "
+                          "so the PDO would differ from node to node")
+        for i in range(1, _resolved_count(count) + 1):
+            entry = od.entry(pdo.map_index, i)
+            default = _try(entry.default) if entry else None
+            if default is not None and default.node_relative:
+                errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} is node-relative, "
+                              "so the PDO would differ from node to node")
+            if default is None:
+                errors.append(f"{pdo.label} entry {i} at 0x{pdo.map_index:04X}:{i:02X} "
+                              "is missing or has no valid value")
         allowed = RPDO_ACCESS if pdo.kind == "rpdo" else TPDO_ACCESS
         for i, m in enumerate(pdo.mapping, 1):
             ref = f"0x{m.index:04X}:{m.sub:02X}"

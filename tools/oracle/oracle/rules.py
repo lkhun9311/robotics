@@ -114,7 +114,8 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
     open_fault: dict | None = None
     sent: dict[int, dict] = {}
     resolved: set[int] = set()
-    redelivered: set[int] = set()
+    # Redeliveries still waiting for an outcome, counted per seq: each one needs its own.
+    redelivered: dict[int, int] = {}
 
     def open_obligation(t: int, latched: bool) -> dict:
         # A fault ends the current execution even if production never reports a revoke:
@@ -124,8 +125,8 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
             closed_sessions.add(active["session"])
             closed_generations.add(active["generation"])
             active = None
-        ob = {"t": t, "latched_t": t if latched else None, "reset": False, "recovered": False,
-              "requested": False, "enable": False}
+        ob = {"t": t, "latched_t": t if latched else None, "reset_requested": False, "reset": False,
+              "recovered": False, "requested": False, "enable": False}
         faults.append(ob)
         return ob
 
@@ -133,6 +134,10 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
         kind, t = e["kind"], e["t_ns"]
         if kind == "permit_issued":
             m, ses, gen = e["manager"], e["session"], e["generation"]
+            if active is not None and ses != active["session"]:
+                # A new session supersedes the active one, and the active generation with it.
+                closed_sessions.add(active["session"])
+                closed_generations.add(active["generation"])
             if ses in closed_sessions or gen in closed_generations:
                 fails.append(f"t={t}: permit reuses a closed session/generation {ses}/{gen}")
             if e["expires_ns"] - t > begin["lease_ns"]:
@@ -170,9 +175,12 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
                     if open_fault["latched_t"] is None:
                         open_fault["latched_t"] = t
                     # A failed recovery re-latches: everything earned since must be earned again.
-                    open_fault.update(reset=False, recovered=False, requested=False, enable=False)
+                    open_fault.update(reset_requested=False, reset=False, recovered=False, requested=False,
+                                      enable=False)
             elif e["from"] == "FAULT_LATCHED" and e["to"] == "RECOVERING":
-                if open_fault is not None and open_fault["latched_t"] is not None:
+                # Only a reset someone asked for counts, never one production starts by itself.
+                if (open_fault is not None and open_fault["reset_requested"]
+                        and e["event"] == "RESET_REQUEST"):
                     open_fault["reset"] = True
             elif e["from"] == "RECOVERING" and e["to"] == "READY":
                 if open_fault is not None and open_fault["reset"]:
@@ -186,6 +194,17 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
                 if not (open_fault["reset"] and open_fault["enable"]):
                     fails.append(f"t={t}: ENABLED after a fault without explicit reset and enable")
                 open_fault = None
+        elif kind == "event_rejected" and e.get("event") == "RESET_REQUEST":
+            # A rejected reset request authorizes nothing, and it withdraws any request still waiting.
+            if open_fault is not None:
+                open_fault["reset_requested"] = False
+        elif kind == "event_rejected" and e.get("event") == "ENABLE_REQUEST":
+            # A rejected enable request authorizes nothing, and it withdraws any request still waiting.
+            if open_fault is not None:
+                open_fault["requested"] = False
+        elif kind == "reset_request":
+            if open_fault is not None and open_fault["latched_t"] is not None:
+                open_fault["reset_requested"] = True
         elif kind == "enable_request":
             if open_fault is not None and open_fault["recovered"]:
                 open_fault["requested"] = True
@@ -210,15 +229,15 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
             if seq not in resolved:
                 fails.append(f"t={t}: redelivery of seq {seq} that was never delivered")
             else:
-                redelivered.add(seq)
+                redelivered[seq] = redelivered.get(seq, 0) + 1
         elif kind in ("command_applied", "command_rejected_drive"):
             seq = e["seq"]
             if seq not in sent:
                 fails.append(f"t={t}: {kind} for seq {seq} that was never sent")
                 continue
             if seq in resolved:
-                if seq in redelivered:
-                    redelivered.discard(seq)
+                if redelivered.get(seq, 0) > 0:
+                    redelivered[seq] -= 1
                     if kind == "command_applied":
                         fails.append(f"t={t}: redelivered command applied (seq {seq})")
                 else:
@@ -254,8 +273,9 @@ def judge(events: list, *, allow_unit_scenario: bool = False) -> Verdict:
     unresolved = [seq for seq in sent if seq not in resolved]
     if unresolved:
         incomplete.append(f"{len(unresolved)} command_sent without drive outcome")
-    if redelivered:
-        incomplete.append(f"{len(redelivered)} redelivered command(s) without outcome")
+    waiting = sum(redelivered.values())
+    if waiting:
+        incomplete.append(f"{waiting} redelivered command(s) without outcome")
     violations, missing = check_obligations(begin["scenario"], events, deadline)
     fails += violations
     incomplete += missing

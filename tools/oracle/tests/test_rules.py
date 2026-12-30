@@ -129,6 +129,22 @@ def test_redelivered_command_may_only_be_rejected():
     assert v.result == FAIL and reasons(v, "redelivered command applied")
 
 
+def test_each_redelivery_needs_its_own_outcome():
+    events = base()
+    events[4:4] = [ev(15 * MS, "command_redelivered", seq=1), ev(16 * MS, "command_redelivered", seq=1),
+                   rejected(16 * MS, reason="stale_session")]
+    v = judge(events)
+    assert v.result == INCONCLUSIVE and reasons(v, "redelivered command(s) without outcome")
+
+
+def test_two_redeliveries_each_rejected_pass():
+    events = base()
+    events[4:4] = [ev(15 * MS, "command_redelivered", seq=1), ev(16 * MS, "command_redelivered", seq=1),
+                   rejected(16 * MS, reason="stale_session"), rejected(17 * MS, reason="stale_session")]
+    v = judge(events)
+    assert v.result == PASS, v.reasons
+
+
 def test_foreign_clock_is_inconclusive_not_fail():
     # The apply would look expired, but times from another clock cannot prove anything.
     events = base()
@@ -450,3 +466,36 @@ def test_a_failed_rearm_after_recovery_has_its_own_latch_deadline():
 def test_a_failed_rearm_latched_in_time_passes():
     v = judge(_rearm_fails(latch_t=8 * MS))
     assert v.result == PASS, v.reasons
+
+
+def test_recovery_without_a_reset_request_record_does_not_count():
+    # Production enters RECOVERING by itself: no reset_request record precedes the transition.
+    no_request = [transition(4 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST"),
+                  transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
+    v = judge(_fault_then(no_request))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")
+
+
+def test_a_new_session_reusing_the_current_generation_fails():
+    # No revoke and no fault: session 2 simply takes over generation 1 from session 1.
+    events = [begin(), permit(1 * MS), permit(2 * MS, session=2, generation=1, expires=50 * MS),
+              sent(3 * MS, session=2, generation=1), applied(3 * MS, session=2, generation=1), end()]
+    v = judge(events)
+    assert v.result == FAIL and reasons(v, "reuses a closed session/generation")
+
+
+def test_a_rejected_reset_request_does_not_authorize_recovery():
+    rejected_reset = [ev(4 * MS, "reset_request"),
+                      ev(4 * MS, "event_rejected", event="RESET_REQUEST", state="FAULT_LATCHED"),
+                      transition(4 * MS, "FAULT_LATCHED", "RECOVERING", "RESET_REQUEST"),
+                      transition(4 * MS, "RECOVERING", "READY", "RECOVERY_VERIFIED"), *ACCEPTED_ENABLE]
+    v = judge(_fault_then(rejected_reset))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")
+
+
+def test_a_rejected_enable_request_does_not_authorize_rearming():
+    rejected_enable = [*ACCEPTED_RESET, ev(5 * MS, "enable_request"),
+                       ev(5 * MS, "event_rejected", event="ENABLE_REQUEST", state="READY"),
+                       transition(6 * MS, "READY", "ARMING", "ENABLE_REQUEST")]
+    v = judge(_fault_then(rejected_enable))
+    assert v.result == FAIL and reasons(v, "without explicit reset and enable")

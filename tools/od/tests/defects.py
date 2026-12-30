@@ -58,6 +58,31 @@ def nodeid_suffix_form(cfg):
     _set(cfg, "1014", "DefaultValue", "0x80+$NODEID")
 
 
+def mapping_gap(cfg):
+    # RPDO1 drops mapping entry 2 and lowers SubNumber to match, so the object itself stays consistent.
+    assert cfg.remove_section("1600sub2"), "defect targets missing [1600sub2]"
+    _set(cfg, "1600", "SubNumber", "3")
+
+
+def node_relative_mapping_count(cfg):
+    # RPDO1's entry count becomes $NODEID+3, which is 4 at node 1, but only entries 1-3 exist.
+    _set(cfg, "1600sub0", "DefaultValue", "$NODEID+3")
+
+
+def node_relative_mapping_entry(cfg):
+    # RPDO1 entry 2 becomes $NODEID+0x20200110, which is 0x20200111 at node 1: 17 bits of a 16-bit object.
+    _set(cfg, "1600sub2", "DefaultValue", "$NODEID+0x20200110")
+
+
+def mapping_count_too_large(cfg):
+    # RPDO1 claims 65536 mapping entries, far above the CANopen maximum of 64.
+    _set(cfg, "1600sub0", "DefaultValue", "0x10000")
+
+
+def mapping_count_not_a_number(cfg):
+    _set(cfg, "1600sub0", "DefaultValue", "three")
+
+
 # Each broken copy and the message od.validate must report for it.
 MESSAGES = {
     "map_72_bits": r"RPDO1 maps 72 bits, more than 64",
@@ -65,6 +90,11 @@ MESSAGES = {
     "read_only_in_rpdo": r"RPDO1 entry 1 maps 0x6064:00 \(access ro\), which is not RPDO-mappable",
     "missing_1018_sub1": r"0x1018:01 is missing",
     "nodeid_suffix_form": r"0x1014:00 DefaultValue '0x80\+\$NODEID'.*write '\$NODEID\+0x\.\.\.'",
+    "mapping_gap": r"RPDO1 entry 2 at 0x1600:02 is missing or has no valid value",
+    "node_relative_mapping_count": r"RPDO1 entry 4 at 0x1600:04 is missing or has no valid value",
+    "node_relative_mapping_entry": r"RPDO1 entry 2 maps 0x2020:01 with 17 bits, but the object has 16",
+    "mapping_count_too_large": r"RPDO1 entry count 65536 at 0x1600:00 is more than 64",
+    "mapping_count_not_a_number": r"RPDO1 has no valid entry count at 0x1600:00",
 }
 
 
@@ -74,6 +104,11 @@ DEFECTS = {
     "read_only_in_rpdo": read_only_in_rpdo,
     "missing_1018_sub1": missing_1018_sub1,
     "nodeid_suffix_form": nodeid_suffix_form,
+    "mapping_gap": mapping_gap,
+    "node_relative_mapping_count": node_relative_mapping_count,
+    "node_relative_mapping_entry": node_relative_mapping_entry,
+    "mapping_count_too_large": mapping_count_too_large,
+    "mapping_count_not_a_number": mapping_count_not_a_number,
 }
 
 
