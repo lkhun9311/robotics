@@ -20,7 +20,8 @@ Stages, in order; PASS needs every one:
 - served: through the final HOLD_S the cup is on the board near its centre, upright, untouched by the gripper and at
   rest, neither sliding nor turning.
 INCONCLUSIVE means the streams cannot be judged: malformed, not finite, uneven, on different clocks, with a
-quaternion that is not a rotation, or shorter than the hold.
+quaternion that is not a rotation, with a malformed contact, too coarse to see the settling, or shorter than the
+hold.
 FAIL names each stage that did not hold.
 """
 from dataclasses import dataclass, field
@@ -88,6 +89,17 @@ def _inside(cup_row, shot_rows, geo):
     return (r < geo.cup_inner_r) & (local[:, 2] > geo.cup_floor - 0.001) & (local[:, 2] < geo.cup_rim)
 
 
+def _contacts_ok(contacts):
+    """True when every sample is a sequence of pairs whose first two fields are geom names."""
+    for pairs in contacts:
+        if not isinstance(pairs, (list, tuple)):
+            return False
+        for pair in pairs:
+            if not isinstance(pair, (list, tuple)) or len(pair) < 2 or not all(isinstance(x, str) for x in pair[:2]):
+                return False
+    return True
+
+
 def _gripper_on_cup(pairs, geo):
     for a, b, *_ in pairs:
         if (a.startswith(GRIPPER) and b.startswith(geo.cup_prefix)) or (
@@ -97,7 +109,9 @@ def _gripper_on_cup(pairs, geo):
 
 
 def _angle(q1, q2):
-    """The rotation angle between unit quaternions, row by row (q2 may be one row)."""
+    """The rotation angle between quaternions, row by row (q2 may be one row), each normalised first."""
+    q1 = q1 / np.linalg.norm(q1, axis=1, keepdims=True)
+    q2 = q2 / np.linalg.norm(q2, axis=1, keepdims=True)
     dots = np.abs(np.sum(q1 * q2, axis=1))
     return 2 * np.arccos(np.clip(dots, -1.0, 1.0))
 
@@ -123,7 +137,7 @@ def judge(cup, shots, button, contacts, geo, dt):
     if cup.ndim != 2:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     n = len(cup)
-    if (n < hold_n + 2 or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
+    if (n < hold_n + 2 or int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
             or not np.array_equal(button[:, 0], cup[:, 0])
@@ -194,7 +208,8 @@ def judge(cup, shots, button, contacts, geo, dt):
     drift = np.linalg.norm(hold[:, 1:4] - hold[0, 1:4], axis=1).max()
     settle = cup[-int(round(SETTLE_S / dt)):]
     speed = np.linalg.norm(np.diff(settle[:, 1:4], axis=0), axis=1).max() / dt
-    settle_turn = float(_angle(settle[1:, 4:8], settle[:-1, 4:8]).max() / dt)
+    # The turning rate through the whole hold, so a cup that rocks and then stops is not at rest.
+    settle_turn = float(_angle(hold[1:, 4:8], hold[:-1, 4:8]).max() / dt)
     # Through the whole hold, the cup may turn no more than HOLD_TURN from where the hold began.
     hold_turn = float(_angle(hold[:, 4:8], hold[:1, 4:8]).max())
     detail["settle_turn"], detail["hold_turn"] = settle_turn, hold_turn

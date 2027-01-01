@@ -178,3 +178,39 @@ def test_inputs_that_are_not_streams_are_inconclusive():
     assert sj.judge(3.0, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
     assert sj.judge(cup, shots, object(), contacts, GEO, DT).verdict == "INCONCLUSIVE"
     assert sj.judge(cup, shots, button, None, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_a_cup_that_rocks_within_a_degree_then_stops_is_not_served():
+    cup, shots, button, contacts = _good()
+    t = cup[-200:, 0] - cup[-200, 0]
+    a = np.where(t < 1.5, np.radians(0.9) * np.sin(0.2 / np.radians(0.9) * t), 0.0)
+    cup[-200:, 4:8] = np.stack([np.cos(a / 2), 0 * a, 0 * a, np.sin(a / 2)], 1)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
+
+
+def test_a_still_cup_with_a_slightly_short_quaternion_is_served():
+    cup, shots, button, contacts = _good()
+    cup[:, 4:8] = (0.9999, 0.0, 0.0, 0.0)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.verdict == "PASS", v
+
+
+def test_a_malformed_contact_sample_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    broken = list(contacts)
+    broken[10] = None
+    assert sj.judge(cup, shots, button, broken, GEO, DT).verdict == "INCONCLUSIVE"
+    broken[10] = [(3, "cup_wall0", None, None)]
+    assert sj.judge(cup, shots, button, broken, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_streams_too_coarse_to_see_the_settling_are_inconclusive():
+    cup, shots, button, contacts = _good()
+    dt = 0.5
+    k = slice(None, None, 50)
+    coarse = {n: s[k].copy() for n, s in shots.items()}
+    c, b = cup[k].copy(), button[k].copy()
+    for arr in [c, b, *coarse.values()]:
+        arr[:, 0] = np.arange(len(arr)) * dt
+    assert sj.judge(c, coarse, b, contacts[k], GEO, dt).verdict == "INCONCLUSIVE"
