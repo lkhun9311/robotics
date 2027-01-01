@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from expected import HOME
+from expected import HOME, JOINTS
 from tasks import gripper, harness, ik, motion
 
 HALF = 0.02
@@ -588,6 +588,33 @@ def test_named_joints_are_recorded_each_sample():
 def test_a_free_joint_is_refused_as_a_recorded_joint():
     with pytest.raises(ValueError):
         harness.run(_scene_with_a_slider(), Hold(), objects=[], joints=["cube"], seconds=0.1)
+
+
+class Squeeze(Hold):
+    def act(self, snapshot):
+        return np.array(HOME), gripper.CLOSED
+
+
+def test_the_load_is_given_along_the_grippers_own_axes():
+    # A block held in the jaws at HOME with a 3 N sideways push along the pinch site's own x axis.
+    import mujoco
+
+    spec = gripper.task_spec()
+    probe = _scene()
+    data = mujoco.MjData(probe)
+    data.qpos[[probe.jnt_qposadr[probe.joint(j).id] for j in JOINTS]] = HOME
+    mujoco.mj_forward(probe, data)
+    site = probe.site(gripper.PINCH_SITE).id
+    pos, mat = data.site_xpos[site].copy(), data.site_xmat[site].reshape(3, 3).copy()
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, mat.reshape(9))
+    body = spec.worldbody.add_body(name="cube", pos=pos.tolist(), quat=quat.tolist(), gravcomp=1.0)
+    body.add_freejoint(name="cube")
+    body.add_geom(name="cube", type=mujoco.mjtGeom.mjGEOM_BOX, size=[HALF] * 3, mass=0.05)
+    push = harness.Schedule(forces=((1.0, 2.0, "cube", np.r_[3.0 * mat[:, 0], np.zeros(3)]),))
+    episode = harness.run(spec.compile(), Squeeze(), objects=["cube"], seconds=2.0, schedule=push)
+    late = episode.load[episode.load[:, 0] > 1.8, 1:4].mean(axis=0)
+    assert late == pytest.approx([-3.0, 0.0, 0.0], abs=0.3), late
 
 
 def _scene_with_a_motor():

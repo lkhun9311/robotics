@@ -96,7 +96,7 @@ class Episode:
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
     joints: dict = field(default_factory=dict)  # Joint name -> array (N, 2) of t and position, for joints= names.
     # (N, 7): t, then the net force (N) and the net moment about the pinch site (N m) that the gripper puts on the
-    # objects, in world axes, over the step that ends at t.
+    # objects, along the pinch site's own axes as a gripper's rating is given, over the step that ends at t.
     load: np.ndarray = field(default_factory=lambda: np.zeros((0, 7)))
 
 
@@ -299,7 +299,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             w, tau = (frame @ f6[:3], frame @ f6[3:]) if first else (-frame @ f6[:3], -frame @ f6[3:])
             force += w
             moment += np.cross(c.pos - data.site_xpos[site], w) + tau
-        loads.append((data.time, *force, *moment))
+        own = data.site_xmat[site].reshape(3, 3).T
+        loads.append((data.time, *(own @ force), *(own @ moment)))
 
     sample()
     loads.append((data.time, *np.zeros(6)))

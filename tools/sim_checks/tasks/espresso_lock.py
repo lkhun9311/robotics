@@ -61,7 +61,8 @@ CLAMP_JOINT, CLAMP_ACTUATOR, GASKET_JOINT = "clamp_ring", "clamp", "gasket"
 CLAMP_FORCE = 2000.0  # N
 CLAMP_RAMP_S = 1.5  # The motor's force rises over this time.
 SENSE_S = 0.2  # How long the machine must see the portafilter in place before it clamps.
-SENSE_ANGLE, SENSE_DEPTH = np.radians(2.0), 0.0015  # How close to the lock angle and to the gasket "in place" is.
+# How close to the lock angle, to the gasket, to the axis and to level "in place" is.
+SENSE_ANGLE, SENSE_DEPTH, SENSE_LATERAL, SENSE_TILT = np.radians(2.0), 0.0015, 0.001, np.radians(1.0)
 # The centring ring under the gasket: a 45 degree lead-in and a short bore just wider than the rim's corners.
 RING_BORE, RING_MOUTH, RING_BORE_H = 0.03735, 0.03885, 0.0006
 # The parts that carry the clamping force meet stiffly, and only a step this short keeps 2000 N on them steady.
@@ -632,9 +633,11 @@ class Machine:
 
     def act(self, t, objects):
         pose = objects[PF]
-        x = mat_of(pose[3:])[:, 0]
-        off = (np.arctan2(x[1], x[0]) - self.lay.lock + np.pi) % (2 * np.pi) - np.pi
-        placed = abs(off) <= SENSE_ANGLE and abs(pose[2] - self.lay.centre[2]) <= SENSE_DEPTH
+        mat = mat_of(pose[3:])
+        off = (np.arctan2(mat[1, 0], mat[0, 0]) - self.lay.lock + np.pi) % (2 * np.pi) - np.pi
+        aside = np.linalg.norm(pose[:2] - self.lay.centre[:2])
+        placed = (abs(off) <= SENSE_ANGLE and abs(pose[2] - self.lay.centre[2]) <= SENSE_DEPTH
+                  and aside <= SENSE_LATERAL and np.arccos(np.clip(mat[2, 2], -1.0, 1.0)) <= SENSE_TILT)
         if self.since is None:
             self.seen = (t if self.seen is None else self.seen) if placed else None
             if self.seen is not None and t - self.seen >= SENSE_S:

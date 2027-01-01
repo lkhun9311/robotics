@@ -133,7 +133,7 @@ def _matrix(x, n, width):
 
 
 def judge(stream, contacts, gasket, load, head, sample_dt):
-    """The verdict; gasket is (t, compression in m) and load is (t, force, moment) of the gripper, one row a sample."""
+    """The verdict; gasket is (t, compression in m) and load is (t, force, moment) along the gripper's own axes."""
     try:
         dt = float(sample_dt)
     except (TypeError, ValueError):

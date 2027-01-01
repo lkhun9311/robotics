@@ -65,11 +65,15 @@ def test_the_machine_clamps_only_what_has_stayed_in_place():
     seed = el.SEEDS[0]
     lay = el.layout(seed)
 
-    def pose(yaw):
-        return {el.PF: np.array([*lay.centre, *el.quat_of(el.rot_z(yaw))])}
+    def pose(yaw, shift=(0.0, 0.0, 0.0), tip=0.0):
+        return {el.PF: np.array([*(lay.centre + shift), *el.quat_of(el.rot_z(yaw) @ el._rot_y(tip))])}
 
     machine = el.Machine(seed)
     assert all(machine.act(t, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0 for t in np.arange(0.0, 3.0, 0.01))
+    # Beside the head, under it or tipped, the portafilter is not in place even at the lock angle.
+    for off in (dict(shift=(0.1, 0.0, 0.0)), dict(shift=(0.0, 0.0, -0.01)), dict(tip=np.radians(3.0))):
+        idle = el.Machine(seed)
+        assert all(idle.act(t, pose(lay.lock, **off))[el.CLAMP_ACTUATOR] == 0.0 for t in np.arange(0.0, 3.0, 0.01)), off
     # Passing through the lock angle for less than SENSE_S does not start the motor.
     assert machine.act(3.0, pose(lay.lock))[el.CLAMP_ACTUATOR] == 0.0
     assert machine.act(3.1, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0
@@ -84,10 +88,11 @@ def test_the_expert_locks_the_portafilter(seed):
     assert episode.audit.clean(), episode.audit
     v = el.verdict(seed, episode)
     assert v.verdict == "PASS", v
-    # While the arm holds the portafilter still in the air, the recorded load is its weight, upwards.
+    # While the arm holds the portafilter still in the air, the recorded load is its weight, upwards in the world.
     still = (episode.load[:, 0] > 8.9) & (episode.load[:, 0] < 9.1)
     weight = model.body_mass[model.body(el.PF).id] * 9.81
-    assert episode.load[still, 1:4].mean(axis=0) == pytest.approx([0.0, 0.0, weight], abs=0.3)
+    upward = el.mat_of(episode.pinch[still][0, 4:8]) @ episode.load[still, 1:4].mean(axis=0)
+    assert upward == pytest.approx([0.0, 0.0, weight], abs=0.3)
     # Nothing touches the portafilter but the gripper on the way round, so the turn is a turn and nothing else.
     yaw, tilt = lock_judge._frames(episode.stream[el.PF][:, 4:8])
     lay = el.layout(seed)
