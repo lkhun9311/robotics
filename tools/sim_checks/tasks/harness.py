@@ -95,6 +95,10 @@ class Episode:
     dt: float
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
     joints: dict = field(default_factory=dict)  # Joint name -> array (N, 2) of t and position, for joints= names.
+    # (N, 7): t, then the net force (N) and the net moment about the pinch site (N m) that the gripper puts on
+    # everything it touches, along the pinch site's own axes, as a gripper's rating is given.
+    # Each row covers the step that ends at t.
+    load: np.ndarray = field(default_factory=lambda: np.zeros((0, 7)))
 
 
 def _model_state(model):
@@ -175,11 +179,13 @@ def _restore(model, state, names):
 
 
 def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=None, privileged=True, start_q=HOME,
-        tamper=None, joints=()):
+        tamper=None, joints=(), machine=None):
     """Runs controller for at most seconds and returns the Episode.
 
     objects names the free-jointed bodies the judge reads.
     joints names slide or hinge joints of the scene (a button, a lever) whose positions the judge reads.
+    machine drives the scene's own actuators, those of neither the arm nor the gripper, as the equipment's controller
+    would: its act(t, objects) returns {actuator name: control}, and it never sees or sets anything of the robot.
     tamper(model, data, step) is a test hook that stands for code which should not exist.
     The audit sees, at the step where it happens: a change to qpos, qvel, time or active equality constraints, to applied
     forces, to controls, to any actuator gain or bias, to any simulation option and to any model array up to
@@ -199,7 +205,7 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
         _ACTIVE.add(id(model))
     try:
         return _run(model, controller, tuple(objects), seconds, _frozen(schedule), observe, privileged, start_q, tamper,
-                    tuple(joints))
+                    tuple(joints), machine)
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE.discard(id(model))
@@ -216,7 +222,8 @@ def _frozen(schedule):
     return Schedule(tuple(forces), cut)
 
 
-def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper, joints=()):
+def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper, joints=(),
+         machine=None):
     import mujoco
 
     bad_state = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
@@ -233,6 +240,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         one_dof = (int(mujoco.mjtJoint.mjJNT_SLIDE), int(mujoco.mjtJoint.mjJNT_HINGE))
         if int(model.jnt_type[model.joint(name).id]) not in one_dof:
             raise ValueError(f"joint {name} is not a slide or hinge joint")
+    machine_act = {model.actuator(a).name: a for a in range(model.nu) if a not in set(arm_act.tolist()) | {grip_act}}
     site = model.site(gripper.PINCH_SITE).id
     object_ids = {model.body(name).id for name in objects}
 
@@ -245,6 +253,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         return False
 
     tracked = {g for g in range(model.ngeom) if gripper.is_gripper_geom(model, g) or in_object(model.geom_bodyid[g])}
+    gripper_geoms = {g for g in tracked if gripper.is_gripper_geom(model, g)}
     gain0, bias0 = model.actuator_gainprm[arm_act].copy(), model.actuator_biasprm[arm_act].copy()
     others = np.array([a for a in range(model.nu) if a not in set(arm_act.tolist())], dtype=int)
     other_gain0, other_bias0 = model.actuator_gainprm[others].copy(), model.actuator_biasprm[others].copy()
@@ -258,7 +267,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
     audit = Audit()
     streams = {name: [] for name in objects}
     joint_streams = {name: [] for name in joints}
-    pinch, contacts, grips = [], [], []
+    pinch, contacts, grips, loads = [], [], [], []
     error = None
 
     def sample():
@@ -277,7 +286,26 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                 found.append((model.geom(c.geom1).name, model.geom(c.geom2).name, c.pos.copy(), c.frame[:3].copy()))
         contacts.append(found)
 
+    def load():
+        # Read right after a step, while the contacts and their solved forces still belong together.
+        force, moment, f6 = np.zeros(3), np.zeros(3), np.zeros(6)
+        for i in range(data.ncon):
+            c = data.contact[i]
+            first = c.geom1 in gripper_geoms
+            # The jaws against each other load nothing outside the gripper.
+            if first == (c.geom2 in gripper_geoms):
+                continue
+            mujoco.mj_contactForce(model, data, i, f6)
+            frame = c.frame.reshape(3, 3).T
+            # The contact force acts on geom 2, and its opposite on geom 1.
+            w, tau = (frame @ f6[:3], frame @ f6[3:]) if first else (-frame @ f6[:3], -frame @ f6[3:])
+            force += w
+            moment += np.cross(c.pos - data.site_xpos[site], w) + tau
+        own = data.site_xmat[site].reshape(3, 3).T
+        loads.append((data.time, *(own @ force), *(own @ moment)))
+
     sample()
+    loads.append((data.time, *np.zeros(6)))
     last_gain, last_bias = gain0.copy(), bias0.copy()
 
     def inputs():
@@ -334,6 +362,15 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                         raise ValueError(f"arm target of shape {arm_cmd.shape}, grip {grip_cmd}")
                 except Exception as exc:  # noqa: BLE001 - reading the command runs controller code too.
                     error = f"controller returned a malformed command: {type(exc).__name__}: {exc}"
+            driven = {}
+            if machine is not None and command is not None and error is None:
+                try:
+                    poses = {name: data.qpos[a:a + 7].copy() for name, a in obj_q.items()}
+                    driven = {machine_act[n]: float(v) for n, v in machine.act(float(data.time), poses).items()}
+                    if not np.all(np.isfinite(list(driven.values()))):
+                        raise ValueError("a control that is not finite")
+                except Exception as exc:  # noqa: BLE001 - a machine failure is a scored outcome too.
+                    error = f"machine raised {type(exc).__name__}: {exc}"
             # Whatever the controller wrote into data while it ran is seen here, before the harness writes it again.
             audit_inputs(left)
             if error is not None or command is None:
@@ -344,6 +381,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                 audit.param_mismatch += 1
             data.ctrl[arm_act] = arm_cmd
             data.ctrl[grip_act] = grip_cmd
+            for a, v in driven.items():
+                data.ctrl[a] = v
             cut = schedule.cut_at_step(step, dt)
             model.actuator_gainprm[arm_act] = 0.0 if cut else gain0
             model.actuator_biasprm[arm_act] = 0.0 if cut else bias0
@@ -356,6 +395,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             want = dict(left)
             ctrl = left["ctrl"][0].copy()
             ctrl[arm_act], ctrl[grip_act] = arm_cmd, grip_cmd
+            for a, v in driven.items():
+                ctrl[a] = v
             want["ctrl"] = (ctrl,)
             xfrc = np.zeros_like(data.xfrc_applied)
             for name, body in obj_body.items():
@@ -386,6 +427,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                 error = "simulation became unstable"
                 break
             left = inputs()
+            load()
             # Collisions for the new state, so a sample's contacts and poses describe the same instant.
             mujoco.mj_fwdPosition(model, data)
             sample()
@@ -403,7 +445,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             audit.model_changed += 1
         _restore(model, model0, changed)
     return Episode({k: np.array(v) for k, v in streams.items()}, np.array(pinch), contacts, audit, error,
-                   model.opt.timestep, np.array(grips), {k: np.array(v) for k, v in joint_streams.items()})
+                   model.opt.timestep, np.array(grips), {k: np.array(v) for k, v in joint_streams.items()},
+                   np.array(loads))
 
 
 def _snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged):
