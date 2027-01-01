@@ -39,11 +39,11 @@ def test_only_contact_can_hold_the_portafilter():
 
 
 def test_the_lock_tolerance_keeps_the_lugs_under_the_ledges():
-    lug_half = np.arctan2(el.LUG_HALF[1], el.LUG_R)
+    lug_half = np.arctan2(el.LUG_HALF[0], el.LUG_R)
     # At the edge of the tolerance the lug's near edge has just passed the notch edge.
     assert np.radians(el.ROT_DEG) - el.NOTCH_HALF - lug_half >= lock_judge.LOCK_ANGLE
     # Inside the insert tolerance the lug's widest point, at its inner corner, still clears the notch.
-    inner_half = np.arctan2(el.LUG_HALF[1], el.LUG_R - el.LUG_HALF[0])
+    inner_half = np.arctan2(el.LUG_HALF[0], el.LUG_R - el.LUG_HALF[1])
     assert inner_half + lock_judge.INSERT_ANGLE <= el.NOTCH_HALF
     assert el.LEDGE_IN - (el.RIM_R + el.RIM_HALF[0]) <= lock_judge.LATERAL
 

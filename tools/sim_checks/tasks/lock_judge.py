@@ -34,7 +34,7 @@ HOLD_DRIFT = 0.001  # m, how far it may move through the hold.
 HOLD_TURN = np.radians(1.0)  # How far it may turn through the hold.
 OUTSIDE_BELOW = 0.03  # m, how far below the gasket face the rim must start.
 INSERT_DEPTH = 0.003  # m, the deepest the rim may sit below the gasket face and still count as inserted.
-INSERT_ANGLE = np.radians(10.0)  # The notch leaves the lugs about 13 degrees either way; this keeps them inside.
+INSERT_ANGLE = np.radians(10.0)  # The notch leaves the lugs about 10.4 degrees either way; this keeps them inside.
 KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the turn no longer holds anything.
 # m, the rim's depth range when the ledges clamp it: above the gasket's rest face, so the gasket is squeezed.
 LOCK_DEPTH = (0.0005, 0.002)
@@ -44,10 +44,10 @@ LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through th
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
 TIGHT_TILT = np.radians(0.5)
-# The lugs stay wholly under the ledges while the handle is within this of the lock angle (45 degree turn,
-# 25 degree half notch, 11.6 degree half lug).
+# The lugs stay wholly under the ledges while the handle is within this of the lock angle (60 degree turn,
+# 31 degree half notch, 18.7 degree half lug).
 LOCK_ANGLE = np.radians(8.0)
-LATERAL = 0.004  # m: the rim's clearance inside the ledges is 3.5 mm.
+LATERAL = 0.004  # m: the rim's clearance inside the ledges is 1.4 mm.
 TILT = np.radians(6.0)
 LUG = "lug"  # The name of a portafilter lug geom, after the portafilter prefix.
 LEDGE = "ledge"  # The name of a retaining ledge geom, after the head prefix.

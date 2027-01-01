@@ -32,26 +32,30 @@ HEAD_PREFIX = "head_"  # Every geom of the group head, so a judge can tell the h
 PF_PREFIX = "pf_"  # Every geom of the portafilter.
 
 # Portafilter frame: origin at the centre of the rim top, z up, handle along +x, lugs along +y and -y.
-RIM_R, RIM_HALF = 0.0265, (0.0025, 0.0075, 0.002)
-LUG_R, LUG_HALF, LUG_Z = 0.034, (0.0065, 0.007, 0.0025), -0.0065
-BASKET_R, BASKET_HALF_H, BASKET_Z = 0.027, 0.016, -0.020
-NECK_Z, HANDLE_X0, HANDLE_X1 = -0.026, 0.055, 0.175
-HANDLE_H, HANDLE_W, HANDLE_Z = 0.030, 0.022, -0.030
+# The body, the lugs and the gasket have the sizes sold for an E61 group: a 72.8 mm body, lugs of
+# 27.3 x 7.7 x 6.5 mm (long, deep, high), and a gasket of 73 mm outside and 57 mm inside.
+# The ramps, the clearances, the lugs' height under the rim and the turn are this model's own.
+RIM_SEGMENTS = 24
+RIM_R, RIM_HALF = 0.0334, (0.0030, 0.0047, 0.002)
+LUG_R, LUG_HALF, LUG_Z = 0.04025, (0.01365, 0.00385, 0.00325), -0.00725
+BASKET_R, BASKET_HALF_H, BASKET_Z = 0.034, 0.016, -0.020
+NECK_Z, HANDLE_X0, HANDLE_X1 = -0.029, 0.055, 0.175
+HANDLE_H, HANDLE_W, HANDLE_Z = 0.030, 0.022, -0.033
 FOOT_Z = -0.048  # m, the bottom of the foot.
 # Head frame: origin at the centre of the gasket face, z up.
-LEDGE_IN, LEDGE_OUT = 0.0325, 0.046
-LEDGE_TOP, LEDGE_BOT = -0.0105, -0.016  # The ledge's top at the notch, and its bottom.
+LEDGE_IN, LEDGE_OUT = 0.0378, 0.0478
+LEDGE_TOP, LEDGE_BOT = -0.0120, -0.0175  # The ledge's top at the notch, and its bottom.
 # The ledge climbs from the notch to the lock position, so the turn draws the rim up into the gasket.
 LEDGE_RISE = 0.0026
-RAMP_END = np.radians(54.0)  # From the notch's centre; the lugs' leading ends are past it when locked.
+RAMP_END = np.radians(74.0)  # From the notch's centre; the lugs' leading ends are past it when locked.
 # The gasket gives: a plate on a spring, pressed up by the rim.
 GASKET_K, GASKET_D, GASKET_MASS, GASKET_TRAVEL = 2.0e4, 60.0, 0.1, 0.0022  # N/m, N s/m, kg, m
 # The centring ring under the gasket: a 45 degree lead-in and a short bore just wider than the rim's corners.
-RING_BORE, RING_MOUTH, RING_BORE_H = 0.0303, 0.0318, 0.0006
+RING_BORE, RING_MOUTH, RING_BORE_H = 0.0369, 0.0384, 0.0006
 TIGHT = [0.005, 1.0]  # The contact time constant of the parts that carry the clamping force, s.
-WALL_R = 0.049
-NOTCH_HALF = np.radians(25.0)
-STOP_IN = 0.036  # m, inside the lugs' path and outside the rim's.
+WALL_R = 0.0508
+NOTCH_HALF = np.radians(31.0)
+STOP_IN = 0.0390  # m, inside the lugs' path and outside the rim's.
 STOP_MARGIN = np.radians(4.0)  # How far past the lock position the stop leaves the lugs.
 # m, the chamfer's run inward and its rise, at 45 degrees.
 # It ends above the neck, which passes under the ledges with its top 4 mm below them when the rim is seated.
@@ -65,7 +69,7 @@ HOLDER_SIDE = 0.22  # m, from the head axis to the holder, across the lock direc
 HOLDER_DROP = 0.11  # m, from the gasket face down to the portafilter's rim top in the holder.
 MACHINE_BACK = 0.26  # m, from the head axis back to the machine body's centre.
 
-ROT_DEG = 45.0  # The turn from the insert angle to the lock angle.
+ROT_DEG = 60.0  # The turn from the insert angle to the lock angle.
 YAW_OFF_DEG = 40.0
 
 # The reachable window the feasibility sweep found for the head: its distance from the base axis and its height.
@@ -199,7 +203,7 @@ def build(seed=Seed(), *, start=None, rise=LEDGE_RISE):
     slope = rise / (rc * (RAMP_END - NOTCH_HALF))
     turn = np.sign(seed.rot)
     th = LEDGE_OUT * np.tan(seg / 2)
-    lug_ang = np.arctan2(LUG_HALF[1], LUG_R)
+    lug_ang = np.arctan2(LUG_HALF[0], LUG_R)
     for side, notch in enumerate((lay.insert + np.pi / 2, lay.insert - np.pi / 2)):
         edge = NOTCH_HALF + np.arcsin(th / LEDGE_IN)
         a0, a1 = notch + edge, notch + np.pi - edge
@@ -243,14 +247,14 @@ def build(seed=Seed(), *, start=None, rise=LEDGE_RISE):
     hold = world.add_body(name="holder", pos=[h_pos[0], h_pos[1], 0.0], quat=quat_of(rot_z(h_yaw)).tolist())
     dark = [0.3, 0.3, 0.32, 1]
     hold.add_geom(name="holder_post", type=box, size=[0.04, 0.04, floor_top / 2], pos=[0, 0, floor_top / 2], rgba=dark)
-    inner, t = 0.0295, 0.004
+    inner, t = 0.0365, 0.004
     wh = (h_pos[2] - 0.014 - floor_top) / 2
     wz = floor_top + wh
     for name, pos, size in (("n", [0, inner + t, wz], [inner + 2 * t, t, wh]),
                             ("s", [0, -inner - t, wz], [inner + 2 * t, t, wh]),
                             ("w", [-inner - t, 0, wz], [t, inner, wh]),
-                            ("e1", [inner + t, 0.021, wz], [t, 0.0085, wh]),
-                            ("e2", [inner + t, -0.021, wz], [t, 0.0085, wh])):
+                            ("e1", [inner + t, 0.0245, wz], [t, 0.012, wh]),
+                            ("e2", [inner + t, -0.0245, wz], [t, 0.012, wh])):
         hold.add_geom(name="holder_" + name, type=box, size=size, pos=pos, rgba=dark)
     rest_top = h_pos[2] + HANDLE_Z - HANDLE_H / 2
     hold.add_geom(name="holder_rest", type=box, size=[0.006, 0.012, rest_top / 2], pos=[0.169, 0, rest_top / 2],
@@ -266,10 +270,10 @@ def build(seed=Seed(), *, start=None, rise=LEDGE_RISE):
         kw.setdefault("friction", METAL)
         pf.add_geom(name=PF_PREFIX + name, **kw)
 
-    for k in range(12):
-        a = 2 * np.pi * k / 12
+    for k in range(RIM_SEGMENTS):
+        a = 2 * np.pi * k / RIM_SEGMENTS
         piece(f"rim{k}", type=box, size=list(RIM_HALF), pos=[RIM_R * np.cos(a), RIM_R * np.sin(a), -RIM_HALF[2]],
-              quat=quat_of(rot_z(a)).tolist(), mass=0.005, rgba=shiny, solref=TIGHT)
+              quat=quat_of(rot_z(a)).tolist(), mass=0.06 / RIM_SEGMENTS, rgba=shiny, solref=TIGHT)
     piece("basket", type=cyl, size=[BASKET_R, BASKET_HALF_H], pos=[0, 0, BASKET_Z], mass=0.25, rgba=shiny)
     for k, s in enumerate((1, -1)):
         piece(f"lug{k}", type=box, size=list(LUG_HALF), pos=[0, s * LUG_R, LUG_Z], mass=0.01, rgba=shiny,
