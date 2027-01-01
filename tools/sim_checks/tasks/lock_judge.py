@@ -94,6 +94,19 @@ def _frames(quat):
     return yaw, tilt
 
 
+def _turn_span(quat):
+    """How far the orientation ranges about all axes together: the diagonal of the box its rotation vectors fill."""
+    w0, v0 = quat[0, 0], quat[0, 1:]
+    w, v = quat[:, :1], quat[:, 1:]
+    # Each rotation relative to the first one.
+    rw = w * w0 + (v @ v0)[:, None]
+    rv = w0 * v - w * v0 - np.cross(np.broadcast_to(v0, v.shape), v)
+    rv = np.where(rw < 0, -rv, rv)
+    size = np.linalg.norm(rv, axis=1, keepdims=True)
+    rotvec = rv * np.where(size > 1e-12, 2.0 * np.arctan2(size, np.abs(rw)) / np.maximum(size, 1e-12), 2.0)
+    return float(np.linalg.norm(np.ptp(rotvec, axis=0)))
+
+
 def _contacts_ok(contacts):
     """True if every sample is a sequence of records that start with two geom names."""
     try:
@@ -196,7 +209,7 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     free = slice(min([rose, w.start] + foreign[-1:]), len(s))
     # Full excursions, so a move one way and then the other counts in whole.
     shifted = float(np.linalg.norm(pos[free].max(axis=0) - pos[free].min(axis=0)))
-    free_turn = float(np.ptp(np.unwrap(yaw[free])))
+    free_turn = _turn_span(quat[free])
     clamp = gasket[w, 1] * head.gasket_k
     apart = [i for i in range(w.start, len(s)) if not _touches(contacts[i], head.pf_prefix, head.prefix + GASKET)]
     metrics = {

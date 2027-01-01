@@ -236,3 +236,19 @@ def test_a_brush_of_the_gasket_before_the_lock_does_not_start_the_tightness_chec
     gasket[700, 1] = 0.0008
     v = _judge(s, c, DT, gasket=gasket)
     assert v.verdict == "PASS", v
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2], ids=["roll", "pitch", "yaw"])
+def test_rocking_both_ways_about_any_axis_is_not_tight(axis):
+    # 0.4 degrees one way and then the other: never half a degree from level or from the start.
+    import mujoco
+
+    s, c = _lock()
+    for rows, deg in ((slice(1250, 1400), -0.4), (slice(1400, None), 0.4)):
+        q, tip, out = np.array(_quat(HEAD.lock)), np.zeros(4), np.zeros(4)
+        mujoco.mju_axisAngle2Quat(tip, np.eye(3)[axis], np.radians(deg))
+        mujoco.mju_mulQuat(out, tip, q)
+        s[rows, 4:8] = out
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and "tight" in v.failed, v
+    assert v.metrics["free_turn_rad"] == pytest.approx(np.radians(0.8), rel=0.01)
