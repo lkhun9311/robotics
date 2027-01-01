@@ -213,3 +213,26 @@ def test_forces_that_cannot_be_read_are_inconclusive():
     late = gasket.copy()
     late[:, 0] += DT
     assert _judge(s, c, DT, gasket=late).failed == ("different_clocks",)
+
+
+def test_two_small_moves_in_opposite_directions_add_up():
+    s, c = _lock()
+    s[1250:1400, 1] += 0.0002
+    s[1400:, 1] -= 0.0002
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and "tight" in v.failed, v
+
+
+def test_a_squeezed_gasket_that_does_not_touch_the_portafilter_clamps_nothing():
+    s, c = _lock()
+    c[1250:] = [[SEATED[1]]] * 1250
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and v.failed == ("clamped",), v
+
+
+def test_a_brush_of_the_gasket_before_the_lock_does_not_start_the_tightness_check():
+    s, c = _lock()
+    gasket, _ = _forces(s)
+    gasket[700, 1] = 0.0008
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "PASS", v

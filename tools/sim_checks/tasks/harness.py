@@ -185,7 +185,9 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
     objects names the free-jointed bodies the judge reads.
     joints names slide or hinge joints of the scene (a button, a lever) whose positions the judge reads.
     machine drives the scene's own actuators, those of neither the arm nor the gripper, as the equipment's controller
-    would: its act(t, objects) returns {actuator name: control}, and it never sees or sets anything of the robot.
+    would.
+    Its reset() is called before the first step and its act(t, objects) returns {actuator name: control}.
+    It never sees or sets anything of the robot.
     tamper(model, data, step) is a test hook that stands for code which should not exist.
     The audit sees, at the step where it happens: a change to qpos, qvel, time or active equality constraints, to applied
     forces, to controls, to any actuator gain or bias, to any simulation option and to any model array up to
@@ -343,6 +345,11 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
                 controller.reset(_snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged))
             except Exception as exc:  # noqa: BLE001 - as in act(), a controller failure is a scored outcome.
                 error = f"controller reset raised {type(exc).__name__}: {exc}"
+            if machine is not None and error is None:
+                try:
+                    machine.reset()
+                except Exception as exc:  # noqa: BLE001 - as for the controller.
+                    error = f"machine reset raised {type(exc).__name__}: {exc}"
             audit_inputs(left)
         # Rounded down, so the last sample is never later than seconds.
         steps = 0 if error else int(np.floor(seconds / dt + 1e-9))

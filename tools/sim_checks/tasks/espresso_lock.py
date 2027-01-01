@@ -631,6 +631,10 @@ class Machine:
 
     def __init__(self, seed=Seed(), force=CLAMP_FORCE):
         self.lay, self.force = layout(seed), force
+        self.reset()
+
+    def reset(self):
+        """Forgets the last episode: nothing seen, the motor off."""
         self.seen = self.since = None
 
     def act(self, t, objects):

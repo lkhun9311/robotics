@@ -653,7 +653,10 @@ def _scene_with_a_motor():
 
 class Motor:
     def __init__(self, **controls):
-        self.controls = controls
+        self.controls, self.resets = controls, 0
+
+    def reset(self):
+        self.resets += 1
 
     def act(self, t, objects):
         objects["cube"][:] = 0.0  # A copy, so this reaches nothing.
@@ -673,6 +676,13 @@ def test_the_machine_cannot_drive_the_robot(name):
     episode = harness.run(_scene_with_a_motor(), Hold(), objects=["cube"], seconds=0.1, machine=Motor(**{name: 1.0}))
     assert episode.error is not None and episode.error.startswith("machine raised")
     assert len(episode.stream["cube"]) == 1  # nothing was simulated with it
+
+
+def test_the_machine_is_reset_before_every_run():
+    model, machine = _scene_with_a_motor(), Motor(motor=0.5)
+    for _ in range(2):
+        harness.run(model, Hold(), objects=["cube"], seconds=0.01, machine=machine)
+    assert machine.resets == 2
 
 
 def test_a_control_of_the_scene_that_the_machine_did_not_set_is_seen():
