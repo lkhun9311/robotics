@@ -287,6 +287,7 @@ def build(seed=Seed(), *, start=None, rise=LEDGE_RISE):
 GRASP_X = 0.115
 PRELOAD = 0.0005  # m the expert pushes the rim past the gasket face.
 PRE_INSERT = 0.05  # m below the gasket face where the expert lines the basket up with the axis.
+NEAR = 0.018  # m below the gasket face where it sets the basket straight again, the lugs still under the notches.
 TURN_S = 2.0
 RETREAT = 0.03  # m back along the approach after the jaws open.
 SIDEWAYS = 0.05  # m then along the handle, away from the machine.
@@ -465,12 +466,32 @@ class Expert:
         self.plan += rest
 
     def _insert(self, snap):
-        c, ins, err = self.lay.centre, rot_z(self.lay.insert), self.err
-        top = np.array([c[0], c[1], c[2] + PRELOAD]) + err
-        self._add(self.kin.line(self.q, top + ins @ self.g_pos, ins @ self.g_mat, 2.0), gripper.CLOSED)
+        """Up to just under the head, where the basket is set straight once more before it goes in."""
+        c, ins = self.lay.centre, rot_z(self.lay.insert)
+        near = np.array([c[0], c[1], c[2] - NEAR]) + self.err
+        self._add(self.kin.line(self.q, near + ins @ self.g_pos, ins @ self.g_mat, 1.2), gripper.CLOSED)
+        self._hold(0.4, gripper.CLOSED)
+        self.plan += [self._straighten, self._push]
+
+    def _straighten(self, snap):
+        """Takes the grasp as it now sits in the jaws, because the handle creeps in them on the way up."""
+        pf_pos, pf_mat = snap.objects[PF][:3], mat_of(snap.objects[PF][3:])
+        pin_pos, pin_mat = self.kin.fk(snap.q)
+        self.g_pos, self.g_mat = pf_mat.T @ (pin_pos - pf_pos), pf_mat.T @ pin_mat
+        c, ins = self.lay.centre, rot_z(self.lay.insert)
+        near = np.array([c[0], c[1], c[2] - NEAR])
+        rest, self.plan = self.plan, []
+        self._add(self.kin.line(self.q, near + ins @ self.g_pos, ins @ self.g_mat, 0.5), gripper.CLOSED)
+        self._hold(0.4, gripper.CLOSED)
+        self.plan += rest
+
+    def _push(self, snap):
+        c, ins = self.lay.centre, rot_z(self.lay.insert)
+        top = np.array([c[0], c[1], c[2] + PRELOAD])
+        self._add(self.kin.line(self.q, top + ins @ self.g_pos, ins @ self.g_mat, 1.0), gripper.CLOSED)
         self._hold(0.3, gripper.CLOSED)
         if self.variant.turn:
-            self._add(self.kin.arc(self.q, c + err, top, ins, self.g_pos, self.g_mat, self.seed.rot, TURN_S),
+            self._add(self.kin.arc(self.q, c, top, ins, self.g_pos, self.g_mat, self.seed.rot, TURN_S),
                       gripper.CLOSED)
             self._hold(0.3, gripper.CLOSED)
         if self.variant.keep_closed:

@@ -68,7 +68,16 @@ def _rests_loose(s, c):
     s[1000:, 3] = HEAD.centre[2] - 0.0013
 
 
+def _tips_while_turning(s, c):
+    # 1.5 degrees about the handle's side axis for a moment in the turn, level again at the end.
+    a = np.radians(1.5) / 2
+    for i in range(1000, 1050):
+        w, z = s[i, 4], s[i, 7]
+        s[i, 4:8] = (w * np.cos(a), -z * np.sin(a), w * np.sin(a), z * np.cos(a))
+
+
 MUTATIONS = {
+    "tips_while_turning": (_tips_while_turning, {"kept_in"}),
     "tips_when_let_go": (_tips_when_let_go, {"tight"}),
     "rests_loose": (_rests_loose, {"locked"}),
     "turned_off_lock": (_turned_off_lock, {"locked", "settled", "tight"}),

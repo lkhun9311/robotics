@@ -12,7 +12,8 @@ the angle is the handle's yaw and tilt is the angle between the portafilter's z 
 PASS needs every condition in CONDITIONS:
 - started_outside: the first sample is well below the head, so a lock cannot be spawned in place;
 - inserted: some sample has the rim at the gasket, on the axis and level, at the angle that passes the notches;
-- kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level;
+- kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level, and the
+  portafilter stays level, so the turn is a turn and nothing else;
 - locked: through the final HOLD_S the rim is pressed into the gasket, on the axis and level, at the lock angle;
 - supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
@@ -38,7 +39,7 @@ KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the
 # m, the rim's depth range when the ledges clamp it: above the gasket's rest face, so the gasket is squeezed.
 LOCK_DEPTH = (0.0005, 0.002)
 LOCK_LATERAL = 0.001  # m, how far off the axis a clamped rim may sit.
-LOCK_TILT = np.radians(1.0)
+LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through the turn and the lock.
 # From the last touch of anything but the head, a clamped portafilter neither shifts, turns nor tips.
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
@@ -173,6 +174,7 @@ def judge(stream, contacts, head, sample_dt):
         "free_tilt_rad": float(tilt[free].max()),
         "start_depth_m": float(depth[0]),
         "first_inserted_s": None if first is None else float(t[first] - t[0]),
+        "max_tilt_after_insert_rad": None if first is None else float(tilt[first:].max()),
         "min_depth_after_insert_m": None if first is None else float(depth[first:].min()),
         "final_depth_m": float(depth[-1]),
         "final_lateral_m": float(lateral[-1]),
@@ -188,7 +190,8 @@ def judge(stream, contacts, head, sample_dt):
     held = {
         "started_outside": bool(depth[0] < -OUTSIDE_BELOW),
         "inserted": first is not None,
-        "kept_in": first is not None and bool((depth[first:] >= -KEEP_DEPTH).all()),
+        "kept_in": first is not None and bool((depth[first:] >= -KEEP_DEPTH).all())
+        and bool((tilt[first:] <= LOCK_TILT).all()),
         "locked": bool(locked[w].all()),
         "supported": not unsupported,
         "released": not touched,
