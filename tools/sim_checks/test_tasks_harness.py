@@ -557,3 +557,34 @@ def test_a_state_written_just_before_the_controller_exits_is_caught():
 
     episode = harness.run(model, Leave(), objects=["cube"], seconds=0.2, tamper=tamper)
     assert episode.audit.state_writes >= 1
+
+
+def _scene_with_a_slider():
+    import mujoco
+
+    spec = gripper.task_spec()
+    body = spec.worldbody.add_body(name="cube", pos=[0.3, 0.45, HALF])
+    body.add_freejoint(name="cube")
+    body.add_geom(name="cube", type=mujoco.mjtGeom.mjGEOM_BOX, size=[HALF] * 3, mass=0.05)
+    # A slider that starts 1 cm out and falls back on its spring.
+    key = spec.worldbody.add_body(name="key", pos=[-0.4, 0.4, 0.2])
+    key.add_joint(name="key", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0], stiffness=50.0, damping=1.0,
+                  springref=0.0, ref=0.0)
+    key.add_geom(name="key", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.01] * 3, mass=0.02, contype=0, conaffinity=0)
+    model = spec.compile()
+    model.qpos0[model.jnt_qposadr[model.joint("key").id]] = 0.01
+    return model
+
+
+def test_named_joints_are_recorded_each_sample():
+    model = _scene_with_a_slider()
+    episode = harness.run(model, Hold(), objects=["cube"], joints=["key"], seconds=0.5)
+    key = episode.joints["key"]
+    assert key.shape == (len(episode.stream["cube"]), 2)
+    assert np.array_equal(key[:, 0], episode.stream["cube"][:, 0])
+    assert key[0, 1] == pytest.approx(0.01) and abs(key[-1, 1]) < 0.01  # it moved back toward its spring's rest
+
+
+def test_a_free_joint_is_refused_as_a_recorded_joint():
+    with pytest.raises(ValueError):
+        harness.run(_scene_with_a_slider(), Hold(), objects=[], joints=["cube"], seconds=0.1)
