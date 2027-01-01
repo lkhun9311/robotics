@@ -94,6 +94,7 @@ class Episode:
     error: str | None
     dt: float
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
+    joints: dict = field(default_factory=dict)  # Joint name -> array (N, 2) of t and position, for joints= names.
 
 
 def _model_state(model):
@@ -174,10 +175,11 @@ def _restore(model, state, names):
 
 
 def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=None, privileged=True, start_q=HOME,
-        tamper=None):
+        tamper=None, joints=()):
     """Runs controller for at most seconds and returns the Episode.
 
     objects names the free-jointed bodies the judge reads.
+    joints names slide or hinge joints of the scene (a button, a lever) whose positions the judge reads.
     tamper(model, data, step) is a test hook that stands for code which should not exist.
     The audit sees, at the step where it happens: a change to qpos, qvel, time or active equality constraints, to applied
     forces, to controls, to any actuator gain or bias, to any simulation option and to any model array up to
@@ -196,7 +198,8 @@ def run(model, controller, *, objects, seconds, schedule=Schedule(), observe=Non
             raise RuntimeError("this model is already in a run")
         _ACTIVE.add(id(model))
     try:
-        return _run(model, controller, tuple(objects), seconds, _frozen(schedule), observe, privileged, start_q, tamper)
+        return _run(model, controller, tuple(objects), seconds, _frozen(schedule), observe, privileged, start_q, tamper,
+                    tuple(joints))
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE.discard(id(model))
@@ -213,7 +216,7 @@ def _frozen(schedule):
     return Schedule(tuple(forces), cut)
 
 
-def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper):
+def _run(model, controller, objects, seconds, schedule, observe, privileged, start_q, tamper, joints=()):
     import mujoco
 
     bad_state = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
@@ -225,6 +228,11 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
     grip_act = model.actuator(gripper.ACTUATOR).id
     obj_q = {name: model.jnt_qposadr[model.body(name).jntadr[0]] for name in objects}
     obj_body = {name: model.body(name).id for name in objects}
+    joint_q = {name: model.jnt_qposadr[model.joint(name).id] for name in joints}
+    for name in joints:
+        one_dof = (int(mujoco.mjtJoint.mjJNT_SLIDE), int(mujoco.mjtJoint.mjJNT_HINGE))
+        if int(model.jnt_type[model.joint(name).id]) not in one_dof:
+            raise ValueError(f"joint {name} is not a slide or hinge joint")
     site = model.site(gripper.PINCH_SITE).id
     object_ids = {model.body(name).id for name in objects}
 
@@ -249,6 +257,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
     mujoco.mj_forward(model, data)
     audit = Audit()
     streams = {name: [] for name in objects}
+    joint_streams = {name: [] for name in joints}
     pinch, contacts, grips = [], [], []
     error = None
 
@@ -256,6 +265,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         for name in objects:
             a = obj_q[name]
             streams[name].append((data.time, *data.qpos[a:a + 7]))
+        for name, a in joint_q.items():
+            joint_streams[name].append((data.time, data.qpos[a]))
         quat = np.zeros(4)
         mujoco.mju_mat2Quat(quat, data.site_xmat[site])
         pinch.append((data.time, *data.site_xpos[site], *quat))
@@ -392,7 +403,7 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
             audit.model_changed += 1
         _restore(model, model0, changed)
     return Episode({k: np.array(v) for k, v in streams.items()}, np.array(pinch), contacts, audit, error,
-                   model.opt.timestep, np.array(grips))
+                   model.opt.timestep, np.array(grips), {k: np.array(v) for k, v in joint_streams.items()})
 
 
 def _snapshot(data, arm_q, arm_v, grip_act, obj_q, privileged):
