@@ -33,14 +33,13 @@ def test_only_contact_can_hold_the_portafilter():
         assert any(n.startswith(el.HEAD_PREFIX + part) for n in head), part
     bodies = {n: model.body(model.geom_bodyid[model.geom(n).id]).name for n in head}
     assert bodies.pop(el.HEAD_PREFIX + "gasket") == "gasket"
-    on_ring = {n for n, b in bodies.items() if b == "clampring"}
-    assert on_ring == {n for n in bodies if n.startswith((el.HEAD_PREFIX + "ledge", el.HEAD_PREFIX + "chamfer"))}
-    assert {b for n, b in bodies.items() if n not in on_ring} == {"grouphead"}
-    # The gasket gives on its spring alone, and the one actuator beyond the robot's lifts the clamp ring.
-    gasket, ring = model.joint(el.GASKET_JOINT).id, model.joint(el.CLAMP_JOINT).id
+    # Everything else of the head is fixed to the world, so nothing but the gasket inside it can move.
+    assert set(bodies.values()) == {"grouphead"} and model.body_weldid[model.body("grouphead").id] == 0
+    # The gasket gives on its spring alone, and the one actuator beyond the robot's lowers the gasket's carrier.
+    gasket, carrier = model.joint(el.GASKET_JOINT).id, model.joint(el.CLAMP_JOINT).id
     assert model.jnt_stiffness[gasket] == el.GASKET_K
     driven = {model.actuator(a).name: model.actuator_trnid[a][0] for a in range(model.nu)}
-    assert gasket not in driven.values() and [n for n, j in driven.items() if j == ring] == [el.CLAMP_ACTUATOR]
+    assert gasket not in driven.values() and [n for n, j in driven.items() if j == carrier] == [el.CLAMP_ACTUATOR]
 
 
 def test_the_lock_tolerance_keeps_the_lugs_over_the_ledges():
@@ -51,6 +50,26 @@ def test_the_lock_tolerance_keeps_the_lugs_over_the_ledges():
     assert half + lock_judge.INSERT_ANGLE <= notch
     # The body fits the bore with less room than the judge's lateral tolerance.
     assert 0 < el.RING_BORE - (el.RIM_R + el.RIM_HALF[0]) < lock_judge.LOCK_LATERAL
+
+
+def test_the_turn_slides_the_lugs_up_a_helix():
+    assert el.helix(0.0) == -el.RISE and el.helix(np.radians(el.ROT_DEG)) == 0.0
+    for seed in (el.SEEDS[0], el.SEEDS[2]):
+        model, lay, sign = el.build(seed), el.layout(seed), np.sign(seed.rot)
+        top = {}
+        for g in range(model.ngeom):
+            name = model.geom(g).name
+            if name.startswith(el.HEAD_PREFIX + "ledge0"):
+                x, y, z = model.geom_pos[g]
+                turned = np.degrees(sign * (np.arctan2(y, x) - lay.insert - np.pi / 2) % np.pi)
+                top[float(turned)] = z + model.geom_size[g][2]
+        on = {a: z for a, z in top.items() if a < el.ROT_DEG + np.degrees(el.LUG_ANGLE)}
+        slope = np.polyfit(list(on), list(on.values()), 1)[0]
+        assert slope * el.ROT_DEG == pytest.approx(el.RISE, rel=0.01)
+        # The lugs' faces have the same slope, so they meet the ledges over their length.
+        lug = [model.geom(f"{el.PF_PREFIX}lug0_{j}").pos[2] for j in (0, el.LUG_SEGMENTS - 1)]
+        span = (el.LUG_SEGMENTS - 1) * np.degrees(el.LUG_STEP)
+        assert sign * (lug[1] - lug[0]) / span * el.ROT_DEG == pytest.approx(el.RISE, rel=0.01)
 
 
 def test_the_sizes_are_those_measured_on_e61_parts():
@@ -101,9 +120,16 @@ def test_the_expert_locks_the_portafilter(seed):
     yaw, tilt = lock_judge._frames(episode.stream[el.PF][:, 4:8])
     lay = el.layout(seed)
     turned = np.abs(lock_judge._wrap(yaw - lay.insert))
-    at_head = episode.stream[el.PF][:, 3] > lay.centre[2] - 0.001
+    at_head = episode.stream[el.PF][:, 3] > lay.centre[2] - 0.002
     turning = at_head & (turned > np.radians(1)) & (turned < np.radians(39))
     assert turning.any() and np.degrees(tilt[turning].max()) < 0.1
+    # The turn lifts it along the helix, and from the end of the turn nothing outside the head moves any more.
+    depth = episode.stream[el.PF][:, 3] - lay.centre[2]
+    first = int(np.argmax(turned > np.radians(1)))
+    at = [depth[first + int(np.argmax(turned[first:] > np.radians(a)))] for a in (20, 30, 39)]
+    assert np.all(np.diff(at) > 0.0003), at
+    done = first + int(np.argmax(turned[first:] > np.radians(39))) + int(round(0.3 / episode.dt))
+    assert np.ptp(depth[done:]) < 0.0001
 
 
 @pytest.mark.parametrize("name", el.CONTROLS)

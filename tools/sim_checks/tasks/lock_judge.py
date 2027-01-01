@@ -6,15 +6,15 @@ sample, the gasket's compression, the load the gripper puts on the portafilter a
 Nothing about the arm's commands or the script is read, so a verdict cannot come from what the controller meant to do.
 
 The portafilter's frame has its origin at the centre of the rim top and its x axis along the handle.
-Depth is the rim top's height above the gasket face (negative below it), lateral is its distance from the head axis,
+Depth is the rim top's height above its seat (negative below it), lateral is its distance from the head axis,
 the angle is the handle's yaw and tilt is the angle between the portafilter's z axis and the vertical.
 
 PASS needs every condition in CONDITIONS:
 - started_outside: the first sample is well below the head, so a lock cannot be spawned in place;
-- inserted: some sample has the rim at the gasket, on the axis and level, at the angle that passes the notches;
+- inserted: some sample has the rim just under its seat, on the axis and level, at the angle that passes the notches;
 - kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level, and the
   portafilter stays level, so the turn is a turn and nothing else;
-- locked: through the final HOLD_S the rim is pressed into the gasket, on the axis and level, at the lock angle;
+- locked: through the final HOLD_S the rim is at its seat, on the axis and level, at the lock angle;
 - supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
 - settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest;
@@ -34,12 +34,11 @@ SETTLE_SPEED = 0.005  # m/s
 SETTLE_TURN = 0.05  # rad/s
 HOLD_DRIFT = 0.001  # m, how far it may move through the hold.
 HOLD_TURN = np.radians(1.0)  # How far it may turn through the hold.
-OUTSIDE_BELOW = 0.03  # m, how far below the gasket face the rim must start.
-INSERT_DEPTH = 0.003  # m, the deepest the rim may sit below the gasket face and still count as inserted.
+OUTSIDE_BELOW = 0.03  # m, how far below its seat the rim must start.
+INSERT_DEPTH = 0.003  # m, the deepest the rim may be below its seat and still count as inserted.
 INSERT_ANGLE = np.radians(2.0)  # The notch leaves the lugs about 2.4 degrees either way; this keeps them inside.
 KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the turn no longer holds anything.
-# m, the rim's depth range when the ledges clamp it: above the gasket's rest face, so the gasket is squeezed.
-LOCK_DEPTH = (0.0005, 0.0012)
+LOCK_DEPTH = (-0.0003, 0.0003)  # m, the rim's depth range on the ledges at the lock angle.
 LOCK_LATERAL = 0.001  # m, how far off the axis a clamped rim may sit.
 LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through the turn and the lock.
 # Once clamped, the portafilter neither shifts, turns nor tips, whatever lets go of it or touches it.
@@ -67,7 +66,7 @@ CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "
 
 @dataclass(frozen=True)
 class Head:
-    centre: tuple  # m, the centre of the gasket face.
+    centre: tuple  # m, the centre of the rim top when the portafilter is seated.
     insert: float  # rad, the handle yaw at which the lugs pass the notches.
     lock: float  # rad, the handle yaw with the lugs on the ledges.
     prefix: str  # The name prefix of every head geom.
