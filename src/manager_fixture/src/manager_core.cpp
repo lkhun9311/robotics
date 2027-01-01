@@ -88,7 +88,7 @@ bool stopped(const mi::Status& s) {
 ManagerCore::ManagerCore(ManagerConfig config, JsonTrace& trace)
     : config_(config),
       trace_(trace),
-      issuer_(config.manager, config.lease, config.renew_feedback_age),
+      issuer_(config.manager, config.renew_for.value_or(config.lease), config.renew_feedback_age),
       renew_(config.renew) {}
 
 bool ManagerCore::write(const JsonRecord& record) {
@@ -105,7 +105,7 @@ bool ManagerCore::begin(std::string_view scenario, rc::MonoTime now) {
                    .str("scenario", scenario)
                    .u64("harness_version", kHarnessVersion)
                    .u64("manager", config_.manager.value)
-                   .i64("lease_ns", config_.lease.ns));
+                   .i64("lease_ns", config_.renew_for.value_or(config_.lease).ns));
 }
 
 bool ManagerCore::end(rc::MonoTime now) {
@@ -193,7 +193,9 @@ bool ManagerCore::confirms_arming(const mi::Status& s) const {
 
 Out ManagerCore::send_permit(const rc::MotionPermit& p, rc::MonoTime now) {
   const mi::Header h = next_header(now);
-  const mi::Permit msg{mi::AuthorityId{p.manager, p.session, p.generation}, p.expires_at.ns};
+  // Every permit leaves here, so none can outlast one lease on the link, whatever renew_for is.
+  const rc::MonoTime expires = std::min(p.expires_at, now + config_.lease);
+  const mi::Permit msg{mi::AuthorityId{p.manager, p.session, p.generation}, expires.ns};
   JsonRecord r("permit_issued", now);
   identity(r, msg.id)
       .i64("expires_ns", msg.expires_ns)
