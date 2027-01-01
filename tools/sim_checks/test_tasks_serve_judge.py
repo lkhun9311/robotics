@@ -236,3 +236,37 @@ def test_a_sampling_interval_that_is_not_positive_is_inconclusive():
     cup, shots, button, contacts = _good()
     for dt in (0.0, -0.01, float("nan"), float("inf"), None):
         assert sj.judge(cup, shots, button, contacts, GEO, dt).verdict == "INCONCLUSIVE", dt
+
+
+def test_the_hold_is_never_shorter_than_its_time_at_an_odd_interval():
+    # At 0.22 s, rounding 2 / 0.22 = 9.09 down would span 9 intervals, 1.98 s; the hold must reach back to the sample
+    # at or just before 2 s, 10 intervals back.
+    dt = 0.22
+    k = slice(None, None, 22)
+    cup, shots, button, contacts = _good()
+    c, b = cup[k].copy(), button[k].copy()
+    sh = {n: s[k].copy() for n, s in shots.items()}
+    con = contacts[k]
+    for arr in [c, b, *sh.values()]:
+        arr[:, 0] = np.arange(len(arr)) * dt
+    assert sj.judge(c, sh, b, con, GEO, dt).verdict == "PASS"
+    con = list(con)
+    con[len(c) - 1 - 10] = [("gripper/left_pad", "cup_wall0", None, None)]
+    assert "served" in sj.judge(c, sh, b, con, GEO, dt).failed
+
+
+def test_a_plate_that_opens_before_the_cup_was_seen_under_it_is_not_placed():
+    cup, shots, button, contacts = _good()
+    cup[:, 1:4] = np.where(np.arange(N)[:, None] < 700, (0.0, 0.6, 0.17), cup[:, 1:4])
+    button[:, 1] = 0.0
+    button[5:100, 1] = 0.02  # open from the sixth sample, before 0.2 s of history
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "placed" in v.failed, v
+
+
+def test_a_value_too_large_for_a_float_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    big = cup.tolist()
+    big[3][1] = 10 ** 400
+    assert sj.judge(big, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    assert sj.judge(cup, shots, button, contacts, GEO, 10 ** 400).verdict == "INCONCLUSIVE"

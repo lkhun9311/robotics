@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 HOLD_S = 2.0
+PRE_OPEN_S = 0.2  # How long the cup must stand under the spout before the plate opens.
 SETTLE_S = 0.5
 SETTLE_SPEED = 0.005  # m/s
 SETTLE_TURN = 0.05  # rad/s
@@ -131,16 +132,16 @@ def judge(cup, shots, button, contacts, geo, dt):
         button = np.asarray(button, dtype=float)
         shot_list = [np.asarray(s, dtype=float) for _, s in sorted(shots.items())]
         contacts = list(contacts)
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError, OverflowError):
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is not an array"})
     try:
         dt = float(dt)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not a number"})
     if not (np.isfinite(dt) and dt > 0):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not finite and positive"})
     # Both ends of the hold count, so HOLD_S / dt intervals need one more sample than that.
-    hold_n = int(round(HOLD_S / dt)) + 1
+    hold_n = int(np.ceil(HOLD_S / dt - 1e-9)) + 1  # Rounded up, so the hold is never shorter than HOLD_S.
     if cup.ndim != 2:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     n = len(cup)
@@ -176,12 +177,14 @@ def judge(cup, shots, button, contacts, geo, dt):
     gap = np.flatnonzero(travel > geo.close_travel)
     if len(opened):
         first, last = int(gap[0]), int(gap[-1])
-        window = slice(max(0, first - int(round(0.2 / dt))), last + 1)
+        # The cup must be seen standing there for PRE_OPEN_S before the plate opens, so the run needs that history.
+        pre = int(np.ceil(PRE_OPEN_S / dt - 1e-9))
+        window = slice(max(0, first - pre), last + 1)
         off = np.linalg.norm(cup[window, 1:3] - spout, axis=1)
         tilt = np.array([_tilt(r[4:8]) for r in cup[window]])
         base = cup[window, 3] - geo.plat_z
         detail["place_offset_max"] = float(off.max())
-        if not (off.max() <= PLACE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
+        if not (first >= pre and off.max() <= PLACE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
                 and not touched[window].any()):
             failed.append("placed")
     else:
