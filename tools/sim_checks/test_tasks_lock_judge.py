@@ -256,3 +256,41 @@ def test_rocking_both_ways_about_any_axis_is_not_tight(axis):
     v = _judge(s, c, DT)
     assert v.verdict == "FAIL" and "tight" in v.failed, v
     assert v.metrics["free_turn_rad"] == pytest.approx(np.radians(0.8), rel=0.01)
+
+
+def test_slipping_and_clamping_again_does_not_hide_a_move():
+    s, c = _lock()
+    gasket, _ = _forces(s)
+    s[1300:, 1] += 0.0004
+    gasket[1450, 1] = 0.0
+    c[1450] = GRIPPED
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "FAIL" and v.failed == ("tight",), v
+
+
+def test_the_excursion_is_the_largest_distance_between_two_samples():
+    # Three corners 0.28 mm apart, under the 0.3 mm limit, though the box around them has a 0.35 mm diagonal.
+    s, c = _lock()
+    for k in range(3):
+        s[1300 + 50 * k:1350 + 50 * k, 1 + k] += 0.0002
+    v = _judge(s, c, DT)
+    assert v.verdict == "PASS", v
+    assert v.metrics["free_shift_m"] == pytest.approx(0.0002 * np.sqrt(2), abs=3e-6)
+
+
+def test_the_excursion_in_turn_does_not_depend_on_the_axes():
+    import mujoco
+
+    spans = []
+    for spin in (0.0, 45.0):
+        s, c = _lock()
+        for k in range(2):
+            a = np.radians(spin) + k * np.pi / 2
+            tip, out = np.zeros(4), np.zeros(4)
+            mujoco.mju_axisAngle2Quat(tip, np.array([np.cos(a), np.sin(a), 0.0]), np.radians(0.32))
+            mujoco.mju_mulQuat(out, np.array(_quat(HEAD.lock)), tip)
+            s[1300 + 100 * k:1400 + 100 * k, 4:8] = out
+        v = _judge(s, c, DT)
+        assert v.verdict == "PASS", (spin, v)
+        spans.append(v.metrics["free_turn_rad"])
+    assert spans[0] == pytest.approx(spans[1], abs=3e-6)

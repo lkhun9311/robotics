@@ -46,6 +46,7 @@ LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through th
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
 TIGHT_TILT = np.radians(0.5)
+CLAMPED_S = 0.1  # An unbroken clamp this long is a clamp; anything shorter is a brush of the gasket.
 # At the lock angle (40 degree turn, 22 degree half notch, 19.6 degree half lug) 96 percent of a lug is on its ledge.
 LOCK_ANGLE = np.radians(3.0)
 # N: a commercial machine is tightened with 15 to 25 N m (EP 4491071 A1), about 2000 N on the gasket.
@@ -94,8 +95,21 @@ def _frames(quat):
     return yaw, tilt
 
 
-def _turn_span(quat):
-    """How far the orientation ranges about all axes together: the diagonal of the box its rotation vectors fill."""
+def _diameter(points):
+    """The largest distance between any two of the (n, 3) points, to within 2e-6."""
+    p = np.unique(np.round(points, 6), axis=0)
+    return max(float(np.sqrt(((p[i:i + 256, None] - p[None]) ** 2).sum(axis=2).max())) for i in range(0, len(p), 256))
+
+
+def _first_run(flags, n):
+    """The start of the first n True values in a row, or None."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(int), [0]])))
+    starts = [a for a, b in zip(edges[::2], edges[1::2]) if b - a >= n]
+    return int(starts[0]) if starts else None
+
+
+def _rotation_vectors(quat):
+    """Each orientation as a rotation vector from the first one."""
     w0, v0 = quat[0, 0], quat[0, 1:]
     w, v = quat[:, :1], quat[:, 1:]
     # Each rotation relative to the first one.
@@ -103,8 +117,7 @@ def _turn_span(quat):
     rv = w0 * v - w * v0 - np.cross(np.broadcast_to(v0, v.shape), v)
     rv = np.where(rw < 0, -rv, rv)
     size = np.linalg.norm(rv, axis=1, keepdims=True)
-    rotvec = rv * np.where(size > 1e-12, 2.0 * np.arctan2(size, np.abs(rw)) / np.maximum(size, 1e-12), 2.0)
-    return float(np.linalg.norm(np.ptp(rotvec, axis=0)))
+    return rv * np.where(size > 1e-12, 2.0 * np.arctan2(size, np.abs(rw)) / np.maximum(size, 1e-12), 2.0)
 
 
 def _contacts_ok(contacts):
@@ -203,15 +216,14 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
     foreign = [i for i in range(len(s)) if _foreign(contacts[i], head)]
     # The last touched sample is the reference, so a jump as the jaws let go counts.
-    # A clamp that holds at the end began with the last unbroken run of samples in which the gasket both touches the
-    # portafilter and pushes with the limit, so an earlier brush is no start.
+    # The clamp begins with the first unbroken CLAMPED_S in which the gasket touches the portafilter and pushes with
+    # the limit: a brush before that is no start, and nothing that happens later moves the start.
     on_gasket = np.array([_touches(x, head.pf_prefix, head.prefix + GASKET) for x in contacts])
-    slack = np.flatnonzero(~on_gasket | (gasket[:, 1] * head.gasket_k < CLAMP_MIN))
-    rose = int(slack[-1]) + 1 if len(slack) else 0
-    free = slice(min([rose, w.start] + foreign[-1:]), len(s))
-    # Full excursions, so a move one way and then the other counts in whole.
-    shifted = float(np.linalg.norm(pos[free].max(axis=0) - pos[free].min(axis=0)))
-    free_turn = _turn_span(quat[free])
+    grip = _first_run(on_gasket & (gasket[:, 1] * head.gasket_k >= CLAMP_MIN), int(np.ceil(CLAMPED_S / dt - 1e-9)) + 1)
+    free = slice(min([w.start] + foreign[-1:] + ([] if grip is None else [grip])), len(s))
+    # The largest change between any two samples, so a move one way and then the other counts in whole.
+    shifted = _diameter(pos[free])
+    free_turn = _diameter(_rotation_vectors(quat[free]))
     clamp = gasket[w, 1] * head.gasket_k
     apart = int((~on_gasket[w]).sum())
     metrics = {
