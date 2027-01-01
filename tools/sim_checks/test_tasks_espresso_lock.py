@@ -31,7 +31,11 @@ def test_only_contact_can_hold_the_portafilter():
     head = [model.geom(g).name for g in range(model.ngeom) if model.geom(g).name.startswith(el.HEAD_PREFIX)]
     for part in ("gasket", "ledge", "chamfer", "stop", "wall"):
         assert any(n.startswith(el.HEAD_PREFIX + part) for n in head), part
-    assert all(model.body(model.geom_bodyid[model.geom(n).id]).name == "grouphead" for n in head)
+    bodies = {n: model.body(model.geom_bodyid[model.geom(n).id]).name for n in head}
+    assert bodies.pop(el.HEAD_PREFIX + "gasket") == "gasket" and set(bodies.values()) == {"grouphead"}
+    # The gasket gives on its spring alone, and no actuator reaches it.
+    j = model.joint("gasket")
+    assert model.jnt_stiffness[j.id] == el.GASKET_K and all(model.actuator_trnid[a][0] != j.id for a in range(model.nu))
 
 
 def test_the_lock_tolerance_keeps_the_lugs_under_the_ledges():

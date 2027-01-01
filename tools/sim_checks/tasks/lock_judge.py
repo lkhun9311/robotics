@@ -13,10 +13,11 @@ PASS needs every condition in CONDITIONS:
 - started_outside: the first sample is well below the head, so a lock cannot be spawned in place;
 - inserted: some sample has the rim at the gasket, on the axis and level, at the angle that passes the notches;
 - kept_in: from that sample on, the rim never drops so far that the lugs leave the ledges' level;
-- locked: through the final HOLD_S the rim is at the lock depth, on the axis and level, at the lock angle;
+- locked: through the final HOLD_S the rim is pressed into the gasket, on the axis and level, at the lock angle;
 - supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
-- settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest.
+- settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest;
+- tight: from the moment it is let go it does not shift, turn or tip, so the head clamps it and it does not rattle.
 INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
 FAIL names each condition that did not hold.
 """
@@ -34,7 +35,14 @@ OUTSIDE_BELOW = 0.03  # m, how far below the gasket face the rim must start.
 INSERT_DEPTH = 0.003  # m, the deepest the rim may sit below the gasket face and still count as inserted.
 INSERT_ANGLE = np.radians(10.0)  # The notch leaves the lugs about 13 degrees either way; this keeps them inside.
 KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the turn no longer holds anything.
-LOCK_DEPTH = (-0.004, 0.001)  # m, the rim's depth range when the lugs rest on the ledges.
+# m, the rim's depth range when the ledges clamp it: above the gasket's rest face, so the gasket is squeezed.
+LOCK_DEPTH = (0.0005, 0.002)
+LOCK_LATERAL = 0.001  # m, how far off the axis a clamped rim may sit.
+LOCK_TILT = np.radians(1.0)
+# From the last touch of anything but the head, a clamped portafilter neither shifts, turns nor tips.
+TIGHT_SHIFT = 0.0003  # m
+TIGHT_TURN = np.radians(0.5)
+TIGHT_TILT = np.radians(0.5)
 # The lugs stay wholly under the ledges while the handle is within this of the lock angle (45 degree turn,
 # 25 degree half notch, 11.6 degree half lug).
 LOCK_ANGLE = np.radians(8.0)
@@ -45,7 +53,7 @@ LEDGE = "ledge"  # The name of a retaining ledge geom, after the head prefix.
 DT_REL_TOL = 1e-6
 QUAT_NORM_TOL = 1e-6
 
-CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "released", "settled")
+CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "released", "settled", "tight")
 
 
 @dataclass(frozen=True)
@@ -141,7 +149,7 @@ def judge(stream, contacts, head, sample_dt):
     on_axis = (lateral <= LATERAL) & (tilt <= TILT)
     inserted = on_axis & (depth >= -INSERT_DEPTH) & (np.abs(_wrap(yaw - head.insert)) <= INSERT_ANGLE)
     first = int(np.argmax(inserted)) if inserted.any() else None
-    locked = on_axis & (depth >= LOCK_DEPTH[0]) & (depth <= LOCK_DEPTH[1]) & (
+    locked = (lateral <= LOCK_LATERAL) & (tilt <= LOCK_TILT) & (depth >= LOCK_DEPTH[0]) & (depth <= LOCK_DEPTH[1]) & (
         np.abs(_wrap(yaw - head.lock)) <= LOCK_ANGLE)
 
     w = slice(len(s) - hold - 1, len(s))  # The hold: HOLD_S of intervals, both ends included.
@@ -154,7 +162,15 @@ def judge(stream, contacts, head, sample_dt):
     turned = float((2.0 * np.arccos(np.clip(np.abs(quat[w] @ quat[-1]), 0.0, 1.0))).max())
     touched = [i for i in range(w.start, len(s)) if _foreign(contacts[i], head)]
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
+    foreign = [i for i in range(len(s)) if _foreign(contacts[i], head)]
+    # From the release on, and at least through the hold.
+    free = slice(min(foreign[-1] + 1 if foreign else 0, w.start), len(s))
+    shifted = float(np.linalg.norm(pos[free] - pos[free.start], axis=1).max())
+    free_turn = float((2.0 * np.arccos(np.clip(np.abs(quat[free] @ quat[free.start]), 0.0, 1.0))).max())
     metrics = {
+        "free_shift_m": shifted,
+        "free_turn_rad": free_turn,
+        "free_tilt_rad": float(tilt[free].max()),
         "start_depth_m": float(depth[0]),
         "first_inserted_s": None if first is None else float(t[first] - t[0]),
         "min_depth_after_insert_m": None if first is None else float(depth[first:].min()),
@@ -178,6 +194,7 @@ def judge(stream, contacts, head, sample_dt):
         "released": not touched,
         "settled": drift <= HOLD_DRIFT and turned <= HOLD_TURN and metrics["tail_speed_mps"] < SETTLE_SPEED
         and metrics["tail_turn_radps"] < SETTLE_TURN,
+        "tight": shifted <= TIGHT_SHIFT and free_turn <= TIGHT_TURN and metrics["free_tilt_rad"] <= TIGHT_TILT,
     }
     failed = tuple(k for k in CONDITIONS if not held[k])
     return Verdict("FAIL" if failed else "PASS", failed, metrics)

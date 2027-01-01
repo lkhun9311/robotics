@@ -32,9 +32,9 @@ def _lock():
     for s in np.linspace(0.0, 1.0, 500):
         add(-0.1 * (1 - s), HEAD.insert, GRIPPED)
     for s in np.linspace(0.0, 1.0, 500):
-        add(-0.001 * s, HEAD.insert + (HEAD.lock - HEAD.insert) * s, GRIPPED)
+        add(0.0012 * s, HEAD.insert + (HEAD.lock - HEAD.insert) * s, GRIPPED)
     for _ in range(1250):
-        add(-0.0013, HEAD.lock, SEATED)
+        add(0.0012, HEAD.lock, SEATED)
     return np.array(rows), contacts
 
 
@@ -55,10 +55,25 @@ def _dropped_out(s, c):
     s[900:1000, 3] -= 0.01
 
 
+def _tips_when_let_go(s, c):
+    # It tips by 0.7 degrees in the first 0.1 s after the release and stays there, as a loose lock does.
+    a = np.radians(0.7) * np.minimum(1.0, np.arange(1250) / 50)
+    tip = np.stack([np.cos(a / 2), 0 * a, np.sin(a / 2), 0 * a], 1)
+    y = _quat(HEAD.lock)
+    s[-1250:, 4:8] = np.stack([y[0] * tip[:, 0], -y[3] * tip[:, 2], y[0] * tip[:, 2], y[3] * tip[:, 0]], 1)
+
+
+def _rests_loose(s, c):
+    # At the lock angle and at rest, but hanging on the ledges below the gasket.
+    s[1000:, 3] = HEAD.centre[2] - 0.0013
+
+
 MUTATIONS = {
-    "turned_off_lock": (_turned_off_lock, {"locked", "settled"}),
+    "tips_when_let_go": (_tips_when_let_go, {"tight"}),
+    "rests_loose": (_rests_loose, {"locked"}),
+    "turned_off_lock": (_turned_off_lock, {"locked", "settled", "tight"}),
     "touched_at_the_end": (_touched_at_the_end, {"released"}),
-    "creeping": (_creeping, {"settled"}),
+    "creeping": (_creeping, {"locked", "settled", "tight"}),
     "dropped_out_after_insert": (_dropped_out, {"kept_in"}),
 }
 

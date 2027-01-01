@@ -8,7 +8,8 @@ The scene is the task scene (gripper.task_spec()) plus:
 - a free portafilter with a rim, a basket, two lugs, a neck and a handle.
 
 The lock is mechanical only.
-The lugs pass up through the notches, the portafilter turns and the lugs then rest on top of the ledges.
+The lugs pass up through the notches, and the turn draws them up the ledges' ramps.
+That presses the rim into a sprung gasket, so the head clamps the portafilter as a real one does.
 Nothing but contact holds it: no weld or equality constraint touches the portafilter, and nothing writes its state.
 
 The expert grasps the handle from the side with the jaws closing vertically, because a grasp from above lets the
@@ -39,7 +40,15 @@ HANDLE_H, HANDLE_W, HANDLE_Z = 0.030, 0.022, -0.030
 FOOT_Z = -0.048  # m, the bottom of the foot.
 # Head frame: origin at the centre of the gasket face, z up.
 LEDGE_IN, LEDGE_OUT = 0.0325, 0.046
-LEDGE_TOP, LEDGE_BOT = -0.0105, -0.016
+LEDGE_TOP, LEDGE_BOT = -0.0105, -0.016  # The ledge's top at the notch, and its bottom.
+# The ledge climbs from the notch to the lock position, so the turn draws the rim up into the gasket.
+LEDGE_RISE = 0.0026
+RAMP_END = np.radians(54.0)  # From the notch's centre; the lugs' leading ends are past it when locked.
+# The gasket gives: a plate on a spring, pressed up by the rim.
+GASKET_K, GASKET_D, GASKET_MASS, GASKET_TRAVEL = 2.0e4, 60.0, 0.1, 0.0022  # N/m, N s/m, kg, m
+# The centring ring under the gasket: a 45 degree lead-in and a short bore just wider than the rim's corners.
+RING_BORE, RING_MOUTH, RING_BORE_H = 0.0303, 0.0318, 0.0006
+TIGHT = [0.005, 1.0]  # The contact time constant of the parts that carry the clamping force, s.
 WALL_R = 0.049
 NOTCH_HALF = np.radians(25.0)
 STOP_IN = 0.036  # m, inside the lugs' path and outside the rim's.
@@ -140,8 +149,11 @@ def holder_pose(seed):
     return centre, lay.insert + np.radians(seed.holder_yaw_deg)
 
 
-def build(seed=Seed(), *, start=None):
-    """The compiled scene; start = (position, handle yaw) puts the portafilter somewhere other than the holder."""
+def build(seed=Seed(), *, start=None, rise=LEDGE_RISE):
+    """The compiled scene; start = (position, handle yaw) puts the portafilter somewhere other than the holder.
+
+    rise is how far the ledges climb toward the lock position; 0 makes a head that cannot clamp.
+    """
     import mujoco
 
     spec = gripper.task_spec()
@@ -157,8 +169,24 @@ def build(seed=Seed(), *, start=None):
         kw.setdefault("rgba", grey)
         head.add_geom(name=HEAD_PREFIX + name, **kw)
 
-    part("gasket", type=box, size=[0.06, 0.06, 0.003], pos=[0, 0, 0.003], rgba=[0.15, 0.15, 0.15, 1],
-         friction=[MU_GASKET, 0.005, 0.0001])
+    gasket = head.add_body(name="gasket", pos=[0, 0, 0])
+    gasket.add_joint(name="gasket", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1], range=[0, GASKET_TRAVEL],
+                     limited=mujoco.mjtLimited.mjLIMITED_TRUE, stiffness=GASKET_K, damping=GASKET_D)
+    gasket.add_geom(name=HEAD_PREFIX + "gasket", type=box, size=[0.045, 0.045, 0.0015], pos=[0, 0, 0.0015],
+                    rgba=[0.15, 0.15, 0.15, 1], friction=[MU_GASKET, 0.005, 0.0001], mass=GASKET_MASS, solref=TIGHT)
+    spec.add_exclude(bodyname1="grouphead", bodyname2="gasket")
+    # The ring: for each side a plate at 45 degrees, mouth down, and the bore above it.
+    lead = RING_MOUTH - RING_BORE
+    for k in range(24):
+        a = 2 * np.pi * k / 24
+        half_w = RING_MOUTH * np.tan(np.pi / 24)
+        out = np.array([np.cos(a), np.sin(a)])
+        t = 0.001
+        r, z = (RING_BORE + RING_MOUTH) / 2 + t / np.sqrt(2), -RING_BORE_H - lead / 2 + t / np.sqrt(2)
+        part(f"ring_lead{k}", type=box, size=[lead / np.sqrt(2), half_w, t], pos=[*(r * out), z],
+             quat=quat_of(rot_z(a) @ _rot_y(np.pi / 4)).tolist(), solref=TIGHT)
+        part(f"ring_bore{k}", type=box, size=[0.001, half_w, RING_BORE_H / 2],
+             pos=[*((RING_BORE + 0.001) * out), -RING_BORE_H / 2], quat=quat_of(rot_z(a)).tolist(), solref=TIGHT)
     part("housing", type=box, size=[0.06, 0.06, 0.05], pos=[0, 0, 0.056])
     # The collar wall, a ring of boxes from the ledges up to the gasket.
     for k in range(24):
@@ -167,7 +195,9 @@ def build(seed=Seed(), *, start=None):
              pos=[WALL_R * np.cos(a), WALL_R * np.sin(a), LEDGE_BOT / 2], quat=quat_of(rot_z(a)).tolist())
     # Two ledges, each a run of 10 degree boxes from one notch edge to the next.
     rc, rh = (LEDGE_IN + LEDGE_OUT) / 2, (LEDGE_OUT - LEDGE_IN) / 2
-    seg = np.radians(10.0)
+    seg = np.radians(5.0)
+    slope = rise / (rc * (RAMP_END - NOTCH_HALF))
+    turn = np.sign(seed.rot)
     th = LEDGE_OUT * np.tan(seg / 2)
     lug_ang = np.arctan2(LUG_HALF[1], LUG_R)
     for side, notch in enumerate((lay.insert + np.pi / 2, lay.insert - np.pi / 2)):
@@ -175,9 +205,18 @@ def build(seed=Seed(), *, start=None):
         a0, a1 = notch + edge, notch + np.pi - edge
         angles = np.linspace(a0, a1, int(np.ceil((a1 - a0) / seg)) + 1)
         for k, a in enumerate(angles):
-            part(f"ledge{side}_{k}", type=box, size=[rh, th, (LEDGE_TOP - LEDGE_BOT) / 2],
-                 pos=[rc * np.cos(a), rc * np.sin(a), (LEDGE_TOP + LEDGE_BOT) / 2], quat=quat_of(rot_z(a)).tolist(),
-                 rgba=brass)
+            # How far this piece is past the last notch, in the direction of the turn.
+            # The notches are half a turn apart.
+            past = (turn * (a - notch)) % np.pi
+            on_ramp = past < RAMP_END
+            top = LEDGE_TOP + rise * np.clip((past - NOTCH_HALF) / (RAMP_END - NOTCH_HALF), 0.0, 1.0)
+            tip = turn * np.arctan(slope) if on_ramp else 0.0
+            c_, s_ = np.cos(tip), np.sin(tip)
+            tilt = np.array([[1.0, 0.0, 0.0], [0.0, c_, -s_], [0.0, s_, c_]])
+            half = (LEDGE_TOP - LEDGE_BOT) / 2
+            part(f"ledge{side}_{k}", type=box, size=[rh, th, half],
+                 pos=[rc * np.cos(a), rc * np.sin(a), top - half], quat=quat_of(rot_z(a) @ tilt).tolist(),
+                 rgba=brass, solref=TIGHT)
             # A 45 degree chamfer under the ledge's inner edge, whose face runs from the edge down and outward.
             # It turns a rim that comes up off the axis back onto it.
             mid_r, mid_z = LEDGE_IN + CHAMFER / 2, LEDGE_BOT - CHAMFER / 2
@@ -230,10 +269,11 @@ def build(seed=Seed(), *, start=None):
     for k in range(12):
         a = 2 * np.pi * k / 12
         piece(f"rim{k}", type=box, size=list(RIM_HALF), pos=[RIM_R * np.cos(a), RIM_R * np.sin(a), -RIM_HALF[2]],
-              quat=quat_of(rot_z(a)).tolist(), mass=0.005, rgba=shiny)
+              quat=quat_of(rot_z(a)).tolist(), mass=0.005, rgba=shiny, solref=TIGHT)
     piece("basket", type=cyl, size=[BASKET_R, BASKET_HALF_H], pos=[0, 0, BASKET_Z], mass=0.25, rgba=shiny)
     for k, s in enumerate((1, -1)):
-        piece(f"lug{k}", type=box, size=list(LUG_HALF), pos=[0, s * LUG_R, LUG_Z], mass=0.01, rgba=shiny)
+        piece(f"lug{k}", type=box, size=list(LUG_HALF), pos=[0, s * LUG_R, LUG_Z], mass=0.01, rgba=shiny,
+              solref=TIGHT)
     piece("foot", type=box, size=[0.02, 0.02, 0.006], pos=[0, 0, FOOT_Z + 0.006], mass=0.06, rgba=shiny)
     piece("neck", type=box, size=[0.014, 0.009, 0.006], pos=[0.041, 0, NECK_Z], mass=0.03,
           rgba=[0.2, 0.2, 0.22, 1])
@@ -290,6 +330,8 @@ class _Kinematics:
         self.dofs = [model.jnt_dofadr[model.joint(j).id] for j in JOINTS]
         self.site = model.site(gripper.PINCH_SITE).id
         self.kp = np.array([model.actuator_gainprm[model.actuator(a).id][0] for a in harness.ARM_ACTUATORS])
+        # The servo's damping over its stiffness: how far the arm trails a moving target, per unit of speed.
+        self.lag = np.array([-model.actuator_biasprm[model.actuator(a).id][2] for a in harness.ARM_ACTUATORS]) / self.kp
         self.dt = model.opt.timestep
 
     def fk(self, q):
@@ -377,6 +419,7 @@ class Expert:
         self.integ = np.zeros(6)
         self.plan = []
         self.q = np.array(snap.q)
+        self.last = np.array(snap.q)
         self.g_pos, self.g_mat = grasp_in_pf(self.seed.rot)
         pf_pos, pf_mat = snap.objects[PF][:3], mat_of(snap.objects[PF][3:])
         pos, mat = pf_pos + pf_mat @ self.g_pos, pf_mat @ self.g_mat
@@ -406,16 +449,23 @@ class Expert:
         up = np.array([pf_pos[0], pf_pos[1], pre[2]])
         self._add(self.kin.line(self.q, up + ins @ self.g_pos, ins @ self.g_mat, 0.8), gripper.CLOSED)
         self._add(self.kin.line(self.q, pre + ins @ self.g_pos, ins @ self.g_mat, 1.6), gripper.CLOSED)
-        self._hold(0.5, gripper.CLOSED)
-        self.plan.append(self._insert)
+        self._hold(0.8, gripper.CLOSED)
+        self.err = np.zeros(3)
+        self.plan += [self._centre, self._centre, self._insert]
+
+    def _centre(self, snap):
+        """Moves the basket onto the axis by what is still missing, measured with the arm at rest."""
+        c, ins = self.lay.centre, rot_z(self.lay.insert)
+        self.err += np.array([c[0] - snap.objects[PF][0], c[1] - snap.objects[PF][1], 0.0])
+        pre = np.array([c[0], c[1], c[2] - PRE_INSERT]) + self.err
+        rest = self.plan
+        self.plan = []
+        self._add(self.kin.line(self.q, pre + ins @ self.g_pos, ins @ self.g_mat, 0.4), gripper.CLOSED)
+        self._hold(0.6, gripper.CLOSED)
+        self.plan += rest
 
     def _insert(self, snap):
-        c, ins = self.lay.centre, rot_z(self.lay.insert)
-        # The basket put back on the axis from where it actually hangs under the head.
-        err = np.array([c[0] - snap.objects[PF][0], c[1] - snap.objects[PF][1], 0.0])
-        pre = np.array([c[0], c[1], c[2] - PRE_INSERT]) + err
-        self._add(self.kin.line(self.q, pre + ins @ self.g_pos, ins @ self.g_mat, 0.4), gripper.CLOSED)
-        self._hold(0.3, gripper.CLOSED)
+        c, ins, err = self.lay.centre, rot_z(self.lay.insert), self.err
         top = np.array([c[0], c[1], c[2] + PRELOAD]) + err
         self._add(self.kin.line(self.q, top + ins @ self.g_pos, ins @ self.g_mat, 2.0), gripper.CLOSED)
         self._hold(0.3, gripper.CLOSED)
@@ -442,9 +492,11 @@ class Expert:
         return self._compensate(np.asarray(q), snap), grip
 
     def _compensate(self, q, snap):
-        """Gravity feedforward through the position target, plus a slow, bounded integral on the joint error."""
+        """Gravity and velocity feedforward through the position target, plus a slow, bounded integral on the error."""
+        speed = (q - self.last) / self.kin.dt
+        self.last = q
         self.integ = np.clip(self.integ + (q - snap.q) * self.kin.dt * KI, -INTEGRAL_MAX, INTEGRAL_MAX)
-        return q + self.kin.gravity(q) / self.kin.kp + self.integ
+        return q + self.kin.gravity(q) / self.kin.kp + self.kin.lag * speed + self.integ
 
 
 ROBOT_BODIES = ("base", "shoulder_link", "upper_arm_link", "forearm_link", "wrist_1_link", "wrist_2_link",
@@ -522,9 +574,9 @@ SECONDS = 22.0  # Longer than the expert's plan, which ends the run when it is d
 STILL_SECONDS = 3.0  # Long enough for the judge's hold.
 
 
-def run(seed=Seed(), variant=Variant(), *, start=None, still=False):
+def run(seed=Seed(), variant=Variant(), *, start=None, still=False, rise=LEDGE_RISE):
     """Builds the scene for seed and runs the expert, or Still, through harness.run; returns (model, episode)."""
-    model = build(seed, start=start)
+    model = build(seed, start=start, rise=rise)
     q0 = start_q(model, seed)
     ctl, seconds = (Still(), STILL_SECONDS) if still else (Expert(model, seed, variant), SECONDS)
     return model, harness.run(model, ctl, objects=[PF], seconds=seconds, start_q=q0)
@@ -540,9 +592,9 @@ def _on_floor_under_the_head(seed):
 
 
 def _just_above_the_ledges(seed):
-    # The lugs rest on the ledges with the rim top 1.3 mm under the gasket; this starts them 1 mm higher.
+    # The ledges hold the rim about 1.2 mm up into the gasket; this starts it 0.5 mm higher.
     lay = layout(seed)
-    return lay.centre + np.array([0.0, 0.0, -0.0003]), lay.lock
+    return lay.centre + np.array([0.0, 0.0, 0.0017]), lay.lock
 
 
 # name: (run arguments, the conditions that must be among the failed ones)
@@ -553,7 +605,9 @@ CONTROLS = {
     "inserted_not_turned": (dict(variant=Variant(turn=False)), {"kept_in", "locked"}),
     # Inserted and turned but never let go: the pose is right and the gripper holds it there.
     "held_by_the_gripper": (dict(variant=Variant(keep_closed=True)), {"released"}),
-    # Spawned inside the head at the lock angle and dropped 1 mm onto the ledges: it rests there, never inserted.
+    # Level ledges, as if worn flat: the same motion ends at the lock angle, but nothing clamps it.
+    "level_ledges": (dict(rise=0.0), {"locked", "tight"}),
+    # Spawned inside the head at the lock angle and dropped onto the ledges: it rests there, never inserted.
     "dropped_onto_the_ledges": (dict(start=_just_above_the_ledges, still=True), {"started_outside", "inserted"}),
 }
 
