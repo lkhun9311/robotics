@@ -284,8 +284,15 @@ struct IoThread::State {
   }
 
   void send_status() {
-    mi::Status s{};
-    if (status.read(s)) pending_status = s;
+    EpochStatus s{};
+    // A status produced under an older epoch is a dropped owner's: it is never sent.
+    if (status.read(s)) {
+      if (s.epoch == owner->epoch()) {
+        pending_status = s.status;
+      } else {
+        pending_status.reset();
+      }
+    }
     if (!conn || !pending_status) return;
     const rc::MonoTime t = now();
     if (last_status_at && (t - *last_status_at) < kStatusPeriod) return;

@@ -382,6 +382,24 @@ TEST(Hal, InhibitRefusesEveryWrite) {
   EXPECT_TRUE(r.log.submits.empty());
 }
 
+// Without any sample (sampled_at 0) the feedback is stale, even within max_feedback_age of the
+// clock origin, as a logic clock that starts near 0 is.
+TEST(Hal, NoFeedbackSampleYetIsStaleNearTheClockOrigin) {
+  for (const bool read_first : {false, true}) {
+    Rig r;
+    r.now = rc::MonoTime{milliseconds(5).ns};
+    r.log.feedback = hc::Feedback{};  // a backend that has delivered no sample yet
+    ASSERT_EQ(r.hal.op_state(r.hal.configure(r.now)), hc::OpState::kSucceeded);
+    ASSERT_EQ(r.hal.op_state(r.hal.activate(r.now)), hc::OpState::kSucceeded);
+    ASSERT_EQ(r.hal.op_state(r.hal.arm(hc::ArmRequest{kId, r.now + milliseconds(500), 7}, r.now)),
+              hc::OpState::kSucceeded);
+    if (read_first) (void)r.hal.read(r.now);
+    const rc::MotionPermit p = permit_for(kId, r.now + milliseconds(200));
+    EXPECT_EQ(r.write(&p, setpoint(kId, 1)), V::kFeedbackStale) << "read first: " << read_first;
+    EXPECT_TRUE(r.log.submits.empty()) << "read first: " << read_first;
+  }
+}
+
 TEST(Hal, WriteSubmitsOnlyOnSend) {
   // Each case brings a fresh Hal to the refusal and expects no submit.
   // The guard's own manager/session/generation verdicts cannot be reached through Hal: identity is

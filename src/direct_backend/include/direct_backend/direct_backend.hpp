@@ -110,6 +110,9 @@ class DirectBackend final : public hal_contract::Backend {
   // Applied at the next step, at most W away: the command must still be open then.
   bool can_apply(runtime_core::MonoTime valid_until, runtime_core::MonoTime now) const override;
 
+  // A stop is still being confirmed (C18): its outcome is not known yet, so configure refuses.
+  bool stop_unresolved() const;
+
   // ---- the joints as they truly are, not as the feedback reports them ----
   hal_contract::Joints joint_position() const;
   hal_contract::Joints joint_velocity() const;

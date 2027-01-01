@@ -1575,8 +1575,23 @@ TEST(PermitTrajectoryController, CleanupDropsTheLinkBeforeExit) {
   EXPECT_EQ(unum(down, "old_epoch"), 1U);
   EXPECT_EQ(unum(down, "new_epoch"), 2U);
   EXPECT_EQ(kind(lines.back()), "\"exit\"");
-  // Nothing produced after finish() is pushed where nobody writes it: it is refused and counted.
-  EXPECT_EQ(rig.c().trace_refused(), 0U);
+}
+
+// A record produced once the I/O thread is ending is not pushed where nobody writes it.
+// It is refused and counted.
+TEST(PermitTrajectoryController, ATraceRecordAfterTheThreadEndsIsRefusedAndCounted) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  ASSERT_EQ(rig.c().trace_refused(), 0U) << "INCONCLUSIVE: refused before the test";
+  {
+    // The held thread cannot end within the join, so shutdown fails with the thread stopping.
+    HookScope hold;
+    ASSERT_TRUE(eventually([] { return g_held.load() == 1; })) << "INCONCLUSIVE: thread not held";
+    std::ignore = rig.c().get_node()->shutdown();
+    rig.update();
+    EXPECT_GT(rig.c().trace_refused(), 0U) << "a record after the thread stopped was not refused";
+  }
 }
 
 TEST(PermitTrajectoryController, LinkDownPrecedesRevocationCycle) {
@@ -1607,6 +1622,37 @@ TEST(PermitTrajectoryController, LinkDownPrecedesRevocationCycle) {
   }
   ASSERT_TRUE(down && revocation) << "INCONCLUSIVE";
   EXPECT_LT(*down, *revocation) << "the revocation cycle was written before its link down line";
+}
+
+// A status the control thread wrote under the dropped owner is never sent to the next one.
+// It sits in the slot when the link drops, and the next owner says Hello before any update.
+TEST(PermitTrajectoryController, StatusOfTheDroppedOwnerNeverReachesTheNext) {
+  ClockScope clock;
+  Rig rig;
+  rig.start();
+  Manager first(rig.ipc());
+  rig.adopt(first);
+  {
+    HookScope hook;
+    ASSERT_TRUE(eventually([] { return g_held.load() == 1; })) << "INCONCLUSIVE: never stalled";
+    rig.update();  // the slot now holds a status of the first owner
+    first.close();
+    hook.release();
+  }
+  ASSERT_TRUE(eventually([&] { return rig.c().link_epoch() == 2; })) << "INCONCLUSIVE: no drop";
+  Manager next(rig.ipc(), 101);
+  next.hello();
+  rig.wait_received(4);
+  std::vector<Manager::Received> got;
+  std::ignore = eventually(
+      [&] {
+        for (const Manager::Received& r : next.statuses()) got.push_back(r);
+        return !got.empty();
+      },
+      Ms(200));
+  for (const Manager::Received& r : got) {
+    EXPECT_NE(r.status.adopted, kG1) << "the next owner got the dropped owner's status";
+  }
 }
 
 TEST(PermitTrajectoryController, ShutdownFromActiveClearsPresent) {

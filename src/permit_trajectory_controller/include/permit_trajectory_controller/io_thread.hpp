@@ -50,7 +50,14 @@ using Clock = runtime_core::MonoTime (*)();
 using RxRing = trajectory_core::SpscRing<trajectory_core::RxRecord, trajectory_core::kRxSlots>;
 using TraceRing =
     trajectory_core::SpscRing<trajectory_core::TraceRecord, trajectory_core::kTraceSlots>;
-using StatusSlot = trajectory_core::LatestSlot<manager_ipc::Status>;
+// A status with the link epoch of the update that produced it.
+// The I/O thread sends it only while that epoch is still the owner's, so a status of a dropped
+// owner never reaches the next one.
+struct EpochStatus {
+  std::uint64_t epoch{0};
+  manager_ipc::Status status{};
+};
+using StatusSlot = trajectory_core::LatestSlot<EpochStatus>;
 
 // The least time between two Status datagrams (v5 D5).
 inline constexpr runtime_core::Duration kStatusPeriod = runtime_core::milliseconds(5);

@@ -44,14 +44,14 @@ ASAN=(--build-base build/asan --install-base install/asan)
 # A run that finds fewer tests than this is red: tests went missing (discovery, a filter, a skipped
 # file), and green would only mean "nothing failed".
 # Raise these when adding tests.
-GTEST_FLOOR=718
+GTEST_FLOOR=727
 PYTEST_FLOOR=349
 INTEGRATION_FLOOR=11
-SIM_FLOOR=139
+SIM_FLOOR=161
 VCAN_FLOOR=569
 TSAN_FLOOR=33
-TSAN_HAL_FLOOR=171
-TSAN_CONTROLLER_FLOOR=121
+TSAN_HAL_FLOOR=178
+TSAN_CONTROLLER_FLOOR=123
 
 require_at_least() {
   local label=$1 found=$2 floor=$3

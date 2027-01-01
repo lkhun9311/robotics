@@ -271,6 +271,9 @@ OpHandle Hal::configure(rc::MonoTime now) {
 OpHandle Hal::activate(rc::MonoTime now) {
   refresh();
   if (!configured_) return refuse_locally(OpKind::kActivate, "not configured");
+  // A second activate never reaches the backend.
+  // Its failure would clear active_ here while the backend stays active and finishes a pending arm.
+  if (active_) return refuse_locally(OpKind::kActivate, "already active");
   std::vector<rc::Missing> missing =
       rc::missing_capabilities(requirements_, backend_->capabilities());
   if (!missing.empty()) {
@@ -400,8 +403,12 @@ HalVerdict Hal::write(const rc::MotionPermit* permit, const HalSetpoint& setpoin
   in.current_session = id.session;
   in.setpoint = setpoint.snapshot;
   // A skewed snapshot is stale by construction: one nanosecond past the age the guard allows.
-  in.feedback_sampled_at = feedback_.skewed ? now - guard_config_.max_feedback_age - rc::Duration{1}
-                                            : feedback_.sampled_at;
+  // So is no sample at all (sampled_at 0, before any read or before the backend's first sample).
+  // Otherwise it would read as fresh within max_feedback_age of the clock origin.
+  const bool no_sample = feedback_.sampled_at == rc::MonoTime{};
+  in.feedback_sampled_at = feedback_.skewed || no_sample
+                               ? now - guard_config_.max_feedback_age - rc::Duration{1}
+                               : feedback_.sampled_at;
   in.feedback_position = feedback_.position;
   const rc::GuardVerdict guard_verdict = guard_.check(in, now);
   if (guard_verdict != rc::GuardVerdict::kSend) return reject(from_guard(guard_verdict));

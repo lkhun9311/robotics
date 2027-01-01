@@ -100,10 +100,7 @@ void DirectBackend::configure(const hc::OpTicket& t, rc::MonoTime now) {
            "max_feedback_age must be in [20, 30] ms (the E3a drive profile)");
     return;
   }
-  const bool stopping = std::any_of(nodes_.begin(), nodes_.end(), [](const Node& n) {
-    return n.stop == hc::StopStatus::kStopping;
-  });
-  if (stopping) {
+  if (stop_unresolved()) {
     // C18: the stop keeps its tracking until it has an outcome.
     // Configure would erase it before that, so it is refused and nothing here changes.
     set_op(t.op_id, hc::OpState::kFailed,
@@ -144,6 +141,12 @@ rc::DeviceCapabilities DirectBackend::capabilities() const { return rc::direct_b
 void DirectBackend::activate(const hc::OpTicket& t, rc::MonoTime now) {
   now_ = now;
   supersede_deactivate(now);
+  if (active_) {
+    // A second activate would keep the arm and the command a new cycle is meant to clear.
+    // It is refused and nothing changes.
+    set_op(t.op_id, hc::OpState::kFailed, "already active");
+    return;
+  }
   active_ = configured_ && !inhibited_;
   if (active_) {
     // A new cycle starts with no stop result, as on CANopen.
@@ -232,6 +235,11 @@ void DirectBackend::submit(const hc::ApprovedCommand& command, rc::MonoTime /*no
   }
   if (box_.has_value()) ++counters_.superseded;
   box_ = command;
+}
+
+bool DirectBackend::stop_unresolved() const {
+  return std::any_of(nodes_.begin(), nodes_.end(),
+                     [](const Node& n) { return n.stop == hc::StopStatus::kStopping; });
 }
 
 bool DirectBackend::can_apply(rc::MonoTime valid_until, rc::MonoTime now) const {
@@ -351,6 +359,13 @@ void DirectBackend::progress_arm(rc::MonoTime t) {
   }
   if (!all_at_rest()) return;
   const hc::ArmRequest& r = arm_op_->request;
+  // A hold already over when the joints reach rest is never committed, as on CANopen.
+  // The failed arm latches the inhibit (C17).
+  if (rc::is_expired(t, r.hold_until)) {
+    fail_arm("the hold ends before the enable is confirmed");
+    latch(t);
+    return;
+  }
   for (std::size_t i = 0; i < hc::kJoints; ++i) {
     Node& n = nodes_[i];
     emit(t, i, EventKind::kCommitted, 0.0, std::nullopt, r.id);
@@ -483,7 +498,13 @@ void DirectBackend::sample(rc::MonoTime t) {
       s.mode[i] = nodes_[i].mode;
     }
     s.applied = applied_;
-    if (ring_size_ == kSampleRing) {  // the oldest in-flight sample is lost
+    // A full ring delivers the sample that is due before it makes room.
+    // Only an in-flight sample that is not yet due is lost.
+    if (ring_size_ == kSampleRing) {
+      if (ring_[ring_head_].at + delay_ <= t) {
+        latest_ = ring_[ring_head_];
+        count_rest(*latest_, t);
+      }
       ring_head_ = (ring_head_ + 1) % kSampleRing;
       --ring_size_;
     }

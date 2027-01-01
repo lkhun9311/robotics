@@ -6,13 +6,16 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "direct_backend/direct_backend.hpp"
+#include "hal_contract/hal.hpp"
 #include "hal_contract/records.hpp"
+#include "hal_contract/testing/contract_suite.hpp"
 #include "runtime_core/capability.hpp"
 #include "runtime_core/time.hpp"
 
@@ -245,6 +248,27 @@ TEST(DirectBackend, ConfigureEndsAPendingArm) {
   EXPECT_FALSE(r->ok);
 }
 
+// A re-arm whose hold ends while the joints still brake fails, as on CANopen.
+// It must not commit and report success with a hold that is already over.
+TEST(DirectBackend, ReArmWhoseHoldEndsWhileBrakingFails) {
+  Rig rig;
+  for (std::uint64_t k = 1; k <= 60; ++k) {
+    rig.command(k, rig.t + rc::milliseconds(500));
+    rig.tick();
+  }
+  ASSERT_FALSE(rig.backend.inhibited()) << "INCONCLUSIVE: latched before the re-arm";
+  ASSERT_GT(std::abs(rig.backend.joint_velocity()[0]), 0.5) << "INCONCLUSIVE: not moving";
+  rig.events.clear();
+  // Braking from about 1 rad/s at a_stop takes about 100 ms, longer than this hold.
+  rig.backend.arm({++rig.ids, rig.t + rc::milliseconds(1000)},
+                  hc::ArmRequest{kId, rig.t + rc::milliseconds(20), 2}, rig.t);
+  const std::uint64_t arm = rig.ids;
+  for (int i = 0; i < 200 && rig.backend.op_state(arm) == hc::OpState::kPending; ++i) rig.tick();
+  EXPECT_EQ(rig.backend.op_state(arm), hc::OpState::kFailed);
+  EXPECT_FALSE(rig.first(db::EventKind::kCommitted).has_value());
+  EXPECT_TRUE(rig.backend.inhibited());
+}
+
 // C18: deactivate confirms each stop from fresh samples before it succeeds.
 TEST(DirectBackend, DeactivateConfirmsEveryStop) {
   Rig rig;
@@ -343,4 +367,67 @@ TEST(DirectBackend, StopIsNotConfirmedPastItsDeadline) {
   EXPECT_TRUE(fb.faults.has(hc::Fault::kStopUnconfirmed));
   rig.tick();
   EXPECT_EQ(rig.backend.op_state(op), hc::OpState::kFailed);
+}
+
+// A second activate while the group is already active is refused and leaves the motion alone.
+// A cycle that started over would clear the command and the arm, so a success here would claim a
+// state the backend is not in.
+TEST(DirectBackend, ActivateWhileActiveIsRefused) {
+  Rig rig;
+  ASSERT_EQ(rig.backend.op_state(3), hc::OpState::kSucceeded) << "INCONCLUSIVE: arm did not finish";
+  rig.command(7, rig.t + rc::milliseconds(48));
+  rig.tick();
+  const std::uint64_t again = ++rig.ids;
+  rig.backend.activate({again, rig.t + rc::milliseconds(1000)}, rig.t);
+  EXPECT_EQ(rig.backend.op_state(again), hc::OpState::kFailed)
+      << "a second activate reported success while active";
+}
+
+// The sample ring holds 64 samples, so a delay of 64 x W is the longest the header promises.
+// The sample that falls due as the ring fills must be delivered, not evicted.
+TEST(DirectBackend, MaxFeedbackDelayStillDeliversSamples) {
+  db::DirectBackend backend(Rig::config());
+  rc::MonoTime t{1'000'000'000};
+  backend.configure({1, t + rc::milliseconds(3000)}, t);
+  backend.delay_feedback(rc::Duration{kW.ns * static_cast<std::int64_t>(db::kSampleRing)});
+  for (int i = 0; i < 200; ++i) {
+    t = t + kW;
+    backend.step(t);
+  }
+  EXPECT_NE(backend.poll(t).sampled_at.ns, 0) << "no sample arrived at the maximum delay";
+}
+
+// The Hal and the backend must agree on whether the group is active.
+// A second activate that reached the backend would fail there while the Hal went inactive, and
+// the pending arm would still enable the joints behind a Hal that rejects every write.
+TEST(DirectBackend, ADuplicateActivateLeavesTheHalAndTheBackendAgreeing) {
+  namespace ht = hal_contract::testing;
+  db::DirectConfig config{};
+  config.start_position = ht::kStartPosition;
+  config.max_feedback_age = ht::kMaxFeedbackAge;
+  auto owned = std::make_unique<db::DirectBackend>(config);
+  db::DirectBackend* backend = owned.get();
+  hc::Hal hal(std::move(owned), ht::all_requirements(),
+              rc::GuardConfig{ht::kPeriod, ht::kMaxFeedbackAge}, ht::suite_limits());
+  rc::MonoTime t{1'000'000'000};
+  const auto tick = [&] {
+    t = t + kW;
+    backend->step(t);
+  };
+  const hc::OpHandle configure = hal.configure(t);
+  tick();
+  ASSERT_EQ(hal.op_state(configure), hc::OpState::kSucceeded) << "INCONCLUSIVE: configure";
+  const hc::OpHandle first = hal.activate(t);
+  tick();
+  ASSERT_EQ(hal.op_state(first), hc::OpState::kSucceeded) << "INCONCLUSIVE: activate";
+  const hc::OpHandle arm = hal.arm(hc::ArmRequest{kId, t + rc::milliseconds(1000), 1}, t);
+  const hc::OpHandle again = hal.activate(t);
+  for (int i = 0; i < 5; ++i) tick();
+  ASSERT_EQ(hal.op_state(arm), hc::OpState::kSucceeded) << "INCONCLUSIVE: the arm did not finish";
+  EXPECT_EQ(hal.op_state(again), hc::OpState::kFailed);
+  // The arm has enabled the joints, so the Hal must still take writes for them.
+  ASSERT_EQ(hal.arm_state(), hc::ArmState::kArmed);
+  const hc::HalVerdict verdict = hal.write(nullptr, hc::HalSetpoint{}, t);
+  EXPECT_NE(verdict, hc::HalVerdict::kHardwareNotActive)
+      << "the backend armed the joints while the Hal considers itself inactive";
 }
