@@ -15,7 +15,8 @@ Stages, in order; PASS needs every one:
 - placed: the cup stood under the spout, upright, on the tray and untouched by the gripper, from before the plate
   first uncovered any of the tube until it covered all of it again;
 - pressed: the button travelled far enough to open the gate;
-- brewed: when the gripper next touched the cup after the plate closed, at least BREW_MIN of the shots were in it;
+- brewed: when the gripper next touched the cup after the plate closed, at least BREW_MIN of the shots were in it
+  that had not been in it before the plate opened;
 - carried: at the end, at least CARRY_MIN of the shots that were in the cup then are still in it;
 - served: through the final HOLD_S the cup is on the board near its centre, upright, untouched by the gripper and at
   rest, neither sliding nor turning.
@@ -140,18 +141,22 @@ def judge(cup, shots, button, contacts, geo, dt):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not a number"})
     if not (np.isfinite(dt) and dt > 0):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not finite and positive"})
-    # Both ends of the hold count, so HOLD_S / dt intervals need one more sample than that.
-    hold_n = int(np.ceil(HOLD_S / dt - 1e-9)) + 1  # Rounded up, so the hold is never shorter than HOLD_S.
-    if cup.ndim != 2:
+    # The ratio is compared before it becomes an integer, because a tiny interval makes it infinite.
+    if cup.ndim != 2 or not HOLD_S / dt < len(cup):
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     n = len(cup)
-    if (n < hold_n + 2 or int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8)
+    if (int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8)
             or _bad(button, n, 2) or len(contacts) != n
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
             or not np.array_equal(button[:, 0], cup[:, 0])
             or any(not np.array_equal(s[:, 0], cup[:, 0]) for s in shot_list)
             or not _unit(cup) or any(not _unit(s) for s in shot_list)):
+        return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
+    t = cup[:, 0]
+    # The hold starts at the sample at or just before HOLD_S from the end, read from the clock and not from dt.
+    hold_i = int(np.searchsorted(t, t[-1] - HOLD_S + 1e-9, side="right")) - 1
+    if hold_i < 1:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     shot_rows = np.stack(shot_list, axis=1)  # (n, shots, 8)
     touched = np.array([_gripper_on_cup(c, geo) for c in contacts])
@@ -174,18 +179,22 @@ def judge(cup, shots, button, contacts, geo, dt):
     if not len(opened):
         failed.append("pressed")
     # placed: the cup stands under the spout from just before the plate uncovers the tube until it covers it again.
+    # The first sample with the tube covered again belongs to the window, so a touch at that instant is not after it.
+    early = np.zeros(len(shot_list), dtype=bool)  # Shots seen in the cup before the plate uncovered the tube.
     gap = np.flatnonzero(travel > geo.close_travel)
     if len(opened):
-        first, last = int(gap[0]), int(gap[-1])
+        first, last = int(gap[0]), int(gap[-1]) + 1
+        for i in range(first):
+            early |= _inside(cup[i], shot_rows[i], geo)
         # The cup must be seen standing there for PRE_OPEN_S before the plate opens, so the run needs that history.
-        pre = int(np.ceil(PRE_OPEN_S / dt - 1e-9))
-        window = slice(max(0, first - pre), last + 1)
+        begin = int(np.searchsorted(t, t[first] - PRE_OPEN_S + 1e-9, side="right")) - 1
+        window = slice(max(0, begin), last + 1)
         off = np.linalg.norm(cup[window, 1:3] - spout, axis=1)
         tilt = np.array([_tilt(r[4:8]) for r in cup[window]])
         base = cup[window, 3] - geo.plat_z
         detail["place_offset_max"] = float(off.max())
-        if not (first >= pre and off.max() <= PLACE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
-                and not touched[window].any()):
+        if not (begin >= 0 and last < n and off.max() <= PLACE_TOL and tilt.max() <= UPRIGHT
+                and np.all(np.abs(base) <= REST_TOL) and not touched[window].any()):
             failed.append("placed")
     else:
         # With no flow there is no window; the cup must still have stood under the spout at some point.
@@ -199,7 +208,8 @@ def judge(cup, shots, button, contacts, geo, dt):
     # With no such touch the cup was never taken from the tray, so nothing was brewed into a cup that was carried.
     after = np.flatnonzero(touched[last + 1:]) if len(opened) else np.array([], dtype=int)
     at = int(last + 1 + after[0]) if len(after) else None
-    brewed_in = _inside(cup[at], shot_rows[at], geo) if at is not None else np.zeros(len(shot_list), dtype=bool)
+    # A shot that was in the cup before the plate opened was not brewed by this press.
+    brewed_in = _inside(cup[at], shot_rows[at], geo) & ~early if at is not None else np.zeros_like(early)
     detail["brewed"] = int(brewed_in.sum())
     if brewed_in.sum() < BREW_MIN * len(shot_list):
         failed.append("brewed")
@@ -212,7 +222,7 @@ def judge(cup, shots, button, contacts, geo, dt):
         failed.append("carried")
 
     # served
-    hold = cup[-hold_n:]
+    hold = cup[hold_i:]
     off = np.linalg.norm(hold[:, 1:3] - board, axis=1)
     tilt = np.array([_tilt(r[4:8]) for r in hold])
     base = hold[:, 3] - geo.board_top
@@ -226,7 +236,7 @@ def judge(cup, shots, button, contacts, geo, dt):
     detail["settle_turn"], detail["hold_turn"] = settle_turn, hold_turn
     detail["serve_offset_max"] = float(off.max())
     if not (off.max() <= SERVE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
-            and not touched[-hold_n:].any() and drift <= HOLD_DRIFT and speed <= SETTLE_SPEED
+            and not touched[hold_i:].any() and drift <= HOLD_DRIFT and speed <= SETTLE_SPEED
             and settle_turn <= SETTLE_TURN and hold_turn <= HOLD_TURN):
         failed.append("served")
 

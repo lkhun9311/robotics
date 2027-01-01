@@ -433,6 +433,9 @@ def run(seed=Seed(), variant=Variant()):
 
 
 def verdict(seed, episode):
+    """The judge's verdict, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
+    if episode.error is not None or not episode.audit.clean():
+        return serve_judge.Verdict("FAIL", ["integrity"], {"error": episode.error, "audit": str(episode.audit)})
     return serve_judge.judge(episode.stream[CUP], {n: episode.stream[n] for n in shot_names()},
                              episode.joints[BUTTON_JOINT], episode.contacts, geometry(seed), episode.dt)
 

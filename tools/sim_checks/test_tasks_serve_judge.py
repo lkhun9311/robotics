@@ -270,3 +270,34 @@ def test_a_value_too_large_for_a_float_is_inconclusive():
     big[3][1] = 10 ** 400
     assert sj.judge(big, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
     assert sj.judge(cup, shots, button, contacts, GEO, 10 ** 400).verdict == "INCONCLUSIVE"
+
+
+def test_a_touch_as_the_plate_closes_is_not_placed():
+    cup, shots, button, contacts = _good()
+    closed = int(np.flatnonzero(button[:, 1] > GEO.close_travel)[-1]) + 1
+    contacts[closed] = [("gripper/left_pad", "cup_wall0", None, None)]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.verdict == "FAIL" and "placed" in v.failed, v
+
+
+def test_shots_in_the_cup_before_the_press_are_not_brewed():
+    cup, shots, button, contacts = _good()
+    for s in shots.values():
+        s[200:450, 1:4] = s[450, 1:4]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.verdict == "FAIL" and "brewed" in v.failed, v
+
+
+def test_an_interval_so_small_the_hold_overflows_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    assert sj.judge(cup, shots, button, contacts, GEO, 1e-310).verdict == "INCONCLUSIVE"
+
+
+def test_a_clock_slightly_fast_does_not_shorten_the_hold():
+    cup, shots, button, contacts = _good()
+    for s in (cup, button, *shots.values()):
+        s[:, 0] *= 0.9995
+    # 200 intervals now span 1.999 s, so the hold must reach one sample further back.
+    contacts[N - 1 - 201] = [("gripper/left_pad", "cup_wall0", None, None)]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v

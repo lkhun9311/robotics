@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from tasks import espresso_serve as es
+from tasks import harness, serve_judge
 
 
 def test_the_seeds_move_every_station():
@@ -62,3 +63,13 @@ def test_the_judge_rejects_each_negative_control(name):
     assert episode.error is None and episode.audit.clean(), episode.audit
     assert v.verdict == "FAIL" and es.CONTROLS[name][1] <= set(v.failed), v
     assert np.isfinite(v.detail["max_travel"])
+
+
+@pytest.mark.parametrize("error, audit", [("controller raised", harness.Audit()),
+                                          (None, harness.Audit(state_writes=1))], ids=["error", "tampered"])
+def test_a_run_with_an_error_or_a_dirty_audit_never_passes(monkeypatch, error, audit):
+    monkeypatch.setattr(serve_judge, "judge", lambda *_: serve_judge.Verdict("PASS"))
+    streams = {n: None for n in [es.CUP, *es.shot_names()]}
+    episode = harness.Episode(streams, None, [], audit, error, 0.002, joints={es.BUTTON_JOINT: None})
+    v = es.verdict(es.SEEDS[0], episode)
+    assert v.verdict == "FAIL" and v.failed == ["integrity"], v
