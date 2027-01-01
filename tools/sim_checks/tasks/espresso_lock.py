@@ -2,14 +2,14 @@
 """The portafilter lock (#124): the UR5e with the 2F-85 locks a portafilter into a bayonet group head.
 
 The scene is the task scene (gripper.task_spec()) plus:
-- a group head: a gasket on a spring, a collar wall, a rotation stop past each lock position, and a clamp ring that
-  carries two retaining ledges with two entry notches between them and a chamfer under each ledge's inner edge;
+- a group head: a collar wall, two helical retaining ledges with two entry notches between them and a chamfer under
+  each ledge's inner edge, a rotation stop past each lock position, and a gasket on a spring that a motor can lower;
 - the machine body behind the head and a holder cup beside it;
 - a free portafilter with a rim, a basket, two lugs, a neck and a handle.
 
 The lock is mechanical only.
-The lugs pass up through the notches and the turn brings them over the ledges.
-Then the machine's own motor lifts the clamp ring, which presses the rim into the gasket.
+The lugs pass up through the notches and the turn slides them up the ledges, which lifts the portafilter to its seat.
+Then the machine's own motor lowers the gasket onto the rim, inside the head, so nothing outside moves.
 A barista tightens with 15 to 25 N m, which a 2F-85 may not carry, so the robot only places and turns the portafilter
 and the machine supplies the clamping force once it senses the portafilter in place.
 Nothing but contact holds it: no weld or equality constraint touches the portafilter, and nothing writes its state.
@@ -37,7 +37,7 @@ PF_PREFIX = "pf_"  # Every geom of the portafilter.
 # The body, the lugs and the gasket have measured sizes of E61 parts: a 73 mm body, two lugs 27 mm long and 6.5 mm
 # high that reach 82.5 mm across and start 3.4 mm under the rim, a 73 x 57 mm gasket and a 74.7 mm group bore.
 # The turn is the 40 degrees of EP 4789590 A1.
-# The gasket's stiffness is an estimate from its hardness, and the clamp ring is this model's own.
+# The gasket's stiffness is an estimate from its hardness, and the motor behind it is this model's own.
 RIM_SEGMENTS = 24
 RIM_R, RIM_HALF = 0.0335, (0.0030, 0.0047, 0.002)
 # Each lug is three boxes along an arc: radial, tangential and vertical half sizes.
@@ -51,13 +51,20 @@ HANDLE_H, HANDLE_W, HANDLE_Z = 0.030, 0.022, -0.033
 FOOT_Z = -0.048  # m, the bottom of the foot.
 # Head frame: origin at the centre of the gasket face, z up.
 LEDGE_IN, LEDGE_OUT = 0.03735, 0.0475
-# With the clamp ring down the ledges' tops leave the lugs 1.3 mm of room when the rim is at the gasket.
-LEDGE_TOP, LEDGE_BOT = -0.0112, -0.0167
-# The gasket gives: a plate on a spring, pressed up by the rim; 2000 N squeeze its 8 mm by 0.8 mm.
+# Each ledge is a helix that lifts the portafilter by RISE over the turn, and the lugs' faces have the same slope.
+# At the lock angle it holds the rim at the head frame's origin, and nothing outside moves after that.
+# The rise is an estimate, because no maker publishes the slope of its group.
+RISE = 0.002  # m
+LEDGE_H = 0.0055  # m, how thick a ledge is.
+LEDGE_TOP = LUG_Z - LUG_HALF[2]  # m, the ledges' top under a lug's middle at the lock angle.
+LEDGE_BOT = LEDGE_TOP - LEDGE_H
+# The gasket gives: a plate on a spring, pressed onto the rim; 2000 N squeeze its 8 mm by 0.8 mm.
 GASKET_K, GASKET_MASS, GASKET_TRAVEL = 2.5e6, 0.1, 0.0022  # N/m, kg, m
-# The clamp ring slides up on its screw; the armature stands for the inertia of the drive behind each part.
-RING_TRAVEL, RING_DAMPING, ARMATURE = 0.004, 4.0e4, 3.0  # m, N s/m, kg
-CLAMP_JOINT, CLAMP_ACTUATOR, GASKET_JOINT = "clamp_ring", "clamp", "gasket"
+# The gasket's carrier slides down inside the head on its screw, from GASKET_CLEAR above the seated rim.
+# The armature stands for the inertia of the drive behind each part.
+GASKET_CLEAR = 0.0005  # m
+CARRIER_TRAVEL, CARRIER_DAMPING, ARMATURE = 0.004, 4.0e4, 3.0  # m, N s/m, kg
+CLAMP_JOINT, CLAMP_ACTUATOR, GASKET_JOINT = "gasket_carrier", "clamp", "gasket"
 CLAMP_FORCE = 2000.0  # N
 CLAMP_RAMP_S = 1.5  # The motor's force rises over this time.
 SENSE_S = 0.2  # How long the machine must see the portafilter in place before it clamps.
@@ -143,6 +150,18 @@ def mat_of(quat):
     return m.reshape(3, 3)
 
 
+def helix(turned):
+    """How far below its height at the lock angle the helix is, turned radians past the insert angle; never above 0."""
+    return min(0.0, RISE * (turned / np.radians(ROT_DEG) - 1.0))
+
+
+def _slope(sign):
+    """A tilt about the radial axis that gives a box at the lugs' radius the helix's slope; sign is the turn's."""
+    a = sign * np.arctan2(RISE, np.radians(ROT_DEG) * LUG_R)
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
 @dataclass(frozen=True)
 class Layout:
     centre: np.ndarray  # The gasket face centre.
@@ -186,19 +205,19 @@ def build(seed=Seed(), *, start=None):
         kw.setdefault("rgba", grey)
         head.add_geom(name=HEAD_PREFIX + name, **kw)
 
-    gasket = head.add_body(name="gasket", pos=[0, 0, 0])
+    carrier = head.add_body(name="gasketcarrier", pos=[0, 0, GASKET_CLEAR], gravcomp=1.0, mass=0.1,
+                            inertia=[1e-4, 1e-4, 1e-4], explicitinertial=True)
+    carrier.add_joint(name=CLAMP_JOINT, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, -1], range=[0, CARRIER_TRAVEL],
+                      limited=mujoco.mjtLimited.mjLIMITED_TRUE, damping=CARRIER_DAMPING, armature=ARMATURE)
+    gasket = carrier.add_body(name="gasket", pos=[0, 0, 0], gravcomp=1.0)
     gasket.add_joint(name=GASKET_JOINT, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1], range=[0, GASKET_TRAVEL],
                      limited=mujoco.mjtLimited.mjLIMITED_TRUE, stiffness=GASKET_K,
                      damping=1.4 * np.sqrt(GASKET_K * ARMATURE), armature=ARMATURE)
     gasket.add_geom(name=HEAD_PREFIX + "gasket", type=box, size=[0.045, 0.045, 0.0015], pos=[0, 0, 0.0015],
                     rgba=[0.15, 0.15, 0.15, 1], friction=[MU_GASKET, 0.005, 0.0001], mass=GASKET_MASS, **TIGHT)
-    ring = head.add_body(name="clampring", pos=[0, 0, 0])
-    ring.add_joint(name=CLAMP_JOINT, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1], range=[0, RING_TRAVEL],
-                   limited=mujoco.mjtLimited.mjLIMITED_TRUE, damping=RING_DAMPING, armature=ARMATURE)
     motor = spec.add_actuator(name=CLAMP_ACTUATOR, target=CLAMP_JOINT, trntype=mujoco.mjtTrn.mjTRN_JOINT)
     motor.gainprm[0] = 1.0
-    for a, b in (("grouphead", "gasket"), ("grouphead", "clampring"), ("gasket", "clampring")):
-        spec.add_exclude(bodyname1=a, bodyname2=b)
+    spec.add_exclude(bodyname1="grouphead", bodyname2="gasket")
     # The ring: for each side a plate at 45 degrees, mouth down, and the bore above it.
     lead = RING_MOUTH - RING_BORE
     for k in range(24):
@@ -217,7 +236,7 @@ def build(seed=Seed(), *, start=None):
         a = 2 * np.pi * k / 24
         part(f"wall{k}", type=box, size=[0.003, WALL_R * np.tan(np.pi / 24) + 0.001, -LEDGE_BOT / 2],
              pos=[WALL_R * np.cos(a), WALL_R * np.sin(a), LEDGE_BOT / 2], quat=quat_of(rot_z(a)).tolist())
-    # Two ledges on the clamp ring, each a run of 5 degree boxes from one notch edge to the next.
+    # Two ledges, each a run of 5 degree boxes from one notch edge to the next.
     rc, rh = (LEDGE_IN + LEDGE_OUT) / 2, (LEDGE_OUT - LEDGE_IN) / 2
     seg = np.radians(5.0)
     th = LEDGE_OUT * np.tan(seg / 2)
@@ -226,18 +245,23 @@ def build(seed=Seed(), *, start=None):
         a0, a1 = notch + edge, notch + np.pi - edge
         angles = np.linspace(a0, a1, int(np.ceil((a1 - a0) / seg)) + 1)
         for k, a in enumerate(angles):
-            ring.add_geom(name=f"{HEAD_PREFIX}ledge{side}_{k}", type=box, size=[rh, th, (LEDGE_TOP - LEDGE_BOT) / 2],
-                          pos=[rc * np.cos(a), rc * np.sin(a), (LEDGE_TOP + LEDGE_BOT) / 2],
-                          quat=quat_of(rot_z(a)).tolist(), friction=STEEL, mass=0.01, rgba=brass, **TIGHT)
+            # The helix climbs in the direction of the turn and ends, level, where the stop holds the lugs.
+            turned = np.sign(seed.rot) * (a - notch) % np.pi
+            climbing = turned < np.radians(ROT_DEG) + LUG_ANGLE + STOP_MARGIN
+            dz = RISE * (min(turned, np.radians(ROT_DEG) + LUG_ANGLE + STOP_MARGIN) / np.radians(ROT_DEG) - 1.0)
+            tilt = _slope(np.sign(seed.rot)) if climbing else np.eye(3)
+            head.add_geom(name=f"{HEAD_PREFIX}ledge{side}_{k}", type=box, size=[rh, th, LEDGE_H / 2],
+                          pos=[rc * np.cos(a), rc * np.sin(a), (LEDGE_TOP + LEDGE_BOT) / 2 + dz],
+                          quat=quat_of(rot_z(a) @ tilt).tolist(), friction=STEEL, rgba=brass, **TIGHT)
             # A 45 degree chamfer under the ledge's inner edge, whose face runs from the edge down and outward.
             # It turns a rim that comes up off the axis back onto it.
             mid_r, mid_z = LEDGE_IN + CHAMFER / 2, LEDGE_BOT - CHAMFER / 2
             normal = np.array([1.0, 1.0]) / np.sqrt(2.0)
             cr, cz = mid_r + normal[0] * CHAMFER_HALF_T, mid_z + normal[1] * CHAMFER_HALF_T
-            ring.add_geom(name=f"{HEAD_PREFIX}chamfer{side}_{k}", type=box,
+            head.add_geom(name=f"{HEAD_PREFIX}chamfer{side}_{k}", type=box,
                           size=[CHAMFER / np.sqrt(2.0), th, CHAMFER_HALF_T],
-                          pos=[cr * np.cos(a), cr * np.sin(a), cz],
-                          quat=quat_of(rot_z(a) @ _rot_y(np.pi / 4)).tolist(), friction=STEEL, mass=0.002, rgba=brass)
+                          pos=[cr * np.cos(a), cr * np.sin(a), cz + dz],
+                          quat=quat_of(rot_z(a) @ tilt @ _rot_y(np.pi / 4)).tolist(), friction=STEEL, rgba=brass)
         # The rotation stop just past the lock position, between the ledge and the gasket.
         a = notch + seed.rot + np.sign(seed.rot) * (LUG_ANGLE + STOP_MARGIN + np.arcsin(0.003 / STOP_IN))
         r = (LEDGE_OUT + STOP_IN) / 2
@@ -286,9 +310,11 @@ def build(seed=Seed(), *, start=None):
     piece("basket", type=cyl, size=[BASKET_R, BASKET_HALF_H], pos=[0, 0, BASKET_Z], mass=0.25, rgba=shiny)
     for k in range(2):
         for j in range(LUG_SEGMENTS):
-            a = np.pi / 2 + k * np.pi + LUG_STEP * (j - (LUG_SEGMENTS - 1) / 2)
-            piece(f"lug{k}_{j}", type=box, size=list(LUG_HALF), pos=[LUG_R * np.cos(a), LUG_R * np.sin(a), LUG_Z],
-                  quat=quat_of(rot_z(a)).tolist(), mass=0.01, rgba=shiny, **TIGHT)
+            off = LUG_STEP * (j - (LUG_SEGMENTS - 1) / 2)
+            a = np.pi / 2 + k * np.pi + off
+            z = LUG_Z + np.sign(seed.rot) * RISE * off / np.radians(ROT_DEG)
+            piece(f"lug{k}_{j}", type=box, size=list(LUG_HALF), pos=[LUG_R * np.cos(a), LUG_R * np.sin(a), z],
+                  quat=quat_of(rot_z(a) @ _slope(np.sign(seed.rot))).tolist(), mass=0.01, rgba=shiny, **TIGHT)
     piece("foot", type=box, size=[0.02, 0.02, 0.006], pos=[0, 0, FOOT_Z + 0.006], mass=0.06, rgba=shiny)
     piece("neck", type=box, size=[0.014, 0.009, 0.006], pos=[0.041, 0, NECK_Z], mass=0.03,
           rgba=[0.2, 0.2, 0.22, 1])
@@ -300,7 +326,8 @@ def build(seed=Seed(), *, start=None):
 
 # The side grasp, in the portafilter frame: across the handle at GRASP_X from the axis, jaws closing vertically.
 GRASP_X = 0.115
-GAP = 0.0003  # m the expert leaves between the rim and the gasket, so the turn meets nothing.
+ENTRY = 0.0005  # m above the foot of the helix where the expert starts the turn, so the lugs clear the ledges' ends.
+RIDE = 0.0002  # m below the helix where it then holds the handle, so the ledges carry the lugs up.
 PRE_INSERT = 0.05  # m below the gasket face where the expert lines the basket up with the axis.
 NEAR = 0.018  # m below the gasket face where it sets the basket straight again, the lugs still under the notches.
 TURN_S = 2.0
@@ -393,15 +420,20 @@ class _Kinematics:
             out.append(q)
         return out
 
-    def arc(self, q0, axis, pf_pos, pf_mat, g_pos, g_mat, angle, seconds):
-        """The portafilter turned about the vertical axis through axis by angle, with the grasp carried along."""
+    def arc(self, q0, axis, pf_pos, pf_mat, g_pos, g_mat, angle, seconds, height):
+        """The portafilter turned about the vertical axis through axis by angle, with the grasp carried along.
+
+        height gives the portafilter's height after each amount of turn.
+        """
         n = max(1, int(round(seconds / self.dt)))
         out, q = [], np.array(q0, dtype=float)
         pivot = np.array([axis[0], axis[1], 0.0])
         for i in range(1, n + 1):
             s = i / n
-            r = rot_z(angle * s * s * (3 - 2 * s))
+            turned = angle * s * s * (3 - 2 * s)
+            r = rot_z(turned)
             pos = pivot + r @ (pf_pos - pivot)
+            pos[2] = height(abs(turned))
             mat = r @ pf_mat
             q = self._step(q, self.solve(pos + mat @ g_pos, mat @ g_mat, q))
             out.append(q)
@@ -507,11 +539,13 @@ class Expert:
 
     def _push(self, snap):
         c, ins = self.lay.centre, rot_z(self.lay.insert)
-        top = np.array([c[0], c[1], c[2] - GAP])
+        entry = helix(0.0) + ENTRY
+        top = np.array([c[0], c[1], c[2] + entry])
         self._add(self.kin.line(self.q, top + ins @ self.g_pos, ins @ self.g_mat, 1.0), gripper.CLOSED)
         self._hold(0.3, gripper.CLOSED)
         if self.variant.turn:
-            self._add(self.kin.arc(self.q, c, top, ins, self.g_pos, self.g_mat, self.seed.rot, TURN_S),
+            self._add(self.kin.arc(self.q, c, top, ins, self.g_pos, self.g_mat, self.seed.rot, TURN_S,
+                                   lambda turned: c[2] + max(entry, helix(turned) - RIDE)),
                       gripper.CLOSED)
             self._hold(0.2, gripper.CLOSED)
             self.plan.append(self._yield)
@@ -530,7 +564,7 @@ class Expert:
         self._hold(HOLD_S, gripper.OPEN)
 
     def _yield(self, snap):
-        """Stops the integral while the machine lifts the handle, so the arm does not push back ever harder."""
+        """Stops the integral while the machine clamps, so the arm does not push back ever harder."""
         self.ki = 0.0
 
     def _resume(self, snap):
@@ -682,9 +716,9 @@ def _on_floor_under_the_head(seed):
 
 
 def _just_above_the_ledges(seed):
-    # With the clamp ring down the lugs rest on the ledges with the rim 1.3 mm under the gasket.
+    # At the lock angle the lugs rest on the ledges with the rim level with the head frame's origin.
     lay = layout(seed)
-    return lay.centre + np.array([0.0, 0.0, -0.0012]), lay.lock
+    return lay.centre + np.array([0.0, 0.0, 0.0001]), lay.lock
 
 
 # name: (run arguments, the conditions that must be among the failed ones)
@@ -696,7 +730,8 @@ CONTROLS = {
     # Inserted and turned but never let go: the pose is right and the gripper holds it there.
     "held_by_the_gripper": (dict(variant=Variant(keep_closed=True)), {"released"}),
     # The machine's motor is dead: the same motion ends at the lock angle, but nothing clamps the portafilter.
-    "motor_off": (dict(force=0.0), {"locked", "tight", "clamped"}),
+    # It sits at its seat on the ledges, but loose.
+    "motor_off": (dict(force=0.0), {"tight", "clamped"}),
     # Spawned inside the head at the lock angle and dropped onto the ledges: it rests there, never inserted.
     "dropped_onto_the_ledges": (dict(start=_just_above_the_ledges, still=True), {"started_outside", "inserted"}),
 }

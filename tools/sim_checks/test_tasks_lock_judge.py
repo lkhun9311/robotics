@@ -17,7 +17,7 @@ def _quat(yaw):
 
 
 def _lock():
-    """A clean lock: at rest below the head, pushed up at the insert angle, turned, let go and held 2.5 s."""
+    """A clean lock: at rest below the head, pushed up at the insert angle, turned up to its seat, let go and held 2.5 s."""
     rows, contacts = [], []
     c = np.array(HEAD.centre)
     t = 0.0
@@ -31,11 +31,11 @@ def _lock():
     for _ in range(250):
         add(-0.1, HEAD.insert, [])
     for s in np.linspace(0.0, 1.0, 500):
-        add(-0.1 * (1 - s), HEAD.insert, GRIPPED)
+        add(-0.1 + 0.0985 * s, HEAD.insert, GRIPPED)
     for s in np.linspace(0.0, 1.0, 500):
-        add(0.0008 * s, HEAD.insert + (HEAD.lock - HEAD.insert) * s, GRIPPED)
+        add(-0.0015 * (1 - s), HEAD.insert + (HEAD.lock - HEAD.insert) * s, GRIPPED)
     for _ in range(1250):
-        add(0.0008, HEAD.lock, SEATED)
+        add(0.0, HEAD.lock, SEATED)
     return np.array(rows), contacts
 
 
@@ -79,7 +79,7 @@ def _tips_when_let_go(s, c):
 
 
 def _rests_loose(s, c):
-    # At the lock angle and at rest, but hanging on the ledges below the gasket.
+    # At the lock angle and at rest, but below its seat.
     s[1000:, 3] = HEAD.centre[2] - 0.0013
 
 
