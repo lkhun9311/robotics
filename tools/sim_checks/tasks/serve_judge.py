@@ -16,8 +16,10 @@ Stages, in order; PASS needs every one:
   first uncovered any of the tube until it covered all of it again;
 - pressed: the button travelled far enough to open the gate;
 - brewed: when the gripper next touched the cup after the plate closed, at least BREW_MIN of the shots were in it
-  that had not been in it before the plate opened;
-- carried: at the end, at least CARRY_MIN of the shots that were in the cup then are still in it;
+  that had not been in it before the plate opened.
+  One push opens the plate gradually, so a shot that falls while it is partly open is brewed too;
+- carried: at least CARRY_MIN of the shots that were in the cup then stay in it at every sample until the end, so a
+  shot that leaves the cup and comes back is spilled;
 - served: through the final HOLD_S the cup is on the board near its centre, upright, untouched by the gripper and at
   rest, neither sliding nor turning.
 INCONCLUSIVE means the streams cannot be judged: malformed, not finite, uneven, on different clocks, with a
@@ -223,9 +225,11 @@ def judge(cup, shots, button, contacts, geo, dt):
     if brewed_in.sum() < BREW_MIN * len(shot_list):
         failed.append("brewed")
 
-    # carried: the brewed shots still in the cup at the end.
-    end_in = _inside(cup[-1], shot_rows[-1], geo)
-    kept = int((end_in & brewed_in).sum())
+    # carried: the brewed shots that never leave the cup from the pick-up to the end.
+    stayed = brewed_in.copy()
+    for i in range(at if at is not None else n, n):
+        stayed &= _inside(cup[i], shot_rows[i], geo)
+    kept = int(stayed.sum())
     detail["kept"] = kept
     if not brewed_in.any() or kept < CARRY_MIN * brewed_in.sum():
         failed.append("carried")

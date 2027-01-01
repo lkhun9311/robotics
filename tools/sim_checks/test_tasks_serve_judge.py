@@ -376,3 +376,19 @@ def test_an_interval_that_is_not_a_real_number_is_inconclusive():
     for dt in (np.complex128(DT + 1j), str(DT), np.array([DT])):
         assert sj.judge(cup, shots, button, contacts, GEO, dt).verdict == "INCONCLUSIVE", dt
     assert sj.judge(cup, shots, button, contacts, GEO, np.float32(DT)).verdict == "PASS"
+
+
+def test_shots_that_leave_the_cup_and_come_back_are_spilled():
+    cup, shots, button, contacts = _good()
+    for s in shots.values():
+        s[620, 1:4] = (0.0, 0.0, 0.0)  # out of the cup for one sample on the way to the board
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["carried"] and v.detail["kept"] == 0, v
+
+
+def test_shots_that_fall_while_one_push_opens_the_plate_are_brewed():
+    cup, shots, button, contacts = _good()
+    button[400:460, 1] = 0.004  # partly open when the shots arrive at 450, fully open from 460
+    assert button[460, 1] >= GEO.open_travel
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.verdict == "PASS", v
