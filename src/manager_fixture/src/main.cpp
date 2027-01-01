@@ -4,6 +4,7 @@
 // Exit 0 when the scenario completed, 1 on scenario_failed, 2 on bad arguments.
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <array>
@@ -65,7 +66,8 @@ void usage() {
 }
 
 std::optional<std::uint64_t> parse_u64(const std::string& s) {
-  if (s.empty() || s[0] == '-') return std::nullopt;
+  // Digits only: strtoull itself would skip spaces and wrap a negative number.
+  if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
   char* end = nullptr;
   errno = 0;
   const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
@@ -154,12 +156,20 @@ std::optional<Args> parse_args(int argc, char** argv) {
 // SIGKILL to this process at the n-th permit, before its permit_issued record is written
 // (before_write), after the record and before the send (after_write), or after the send
 // (after_send).
+// An optional third field, <point>:<n>:<renew_ms>, lets renewals go on that long after a permit.
+// The test needs n renewals in a row, and under host load a stall of either process longer than
+// the 48 ms lease ends the renewals, and the kill never comes.
+// Every permit sent still lasts only the 48 ms lease, so a controller stops on time as always.
+// The trace declares the longer time in scenario_begin, and the oracle refuses such a trace.
+// It is also taken only on a link to the process that started this one, as the test is.
+// With a kill point set, the first arm also waits for a fresh status (Scenario::step).
 struct KillHook {
   enum class Point { kNone, kBeforeWrite, kAfterWrite, kAfterSend };
   Point point{Point::kNone};
   std::uint64_t n{0};
   std::uint64_t records{0};
   std::uint64_t sends{0};
+  std::optional<rc::Duration> renew_for;
 
   static std::optional<KillHook> from_env() {
     KillHook h;
@@ -169,8 +179,15 @@ struct KillHook {
     const auto colon = s.find(':');
     if (colon == std::string::npos) return std::nullopt;
     const std::string where = s.substr(0, colon);
-    const auto n = parse_u64(s.substr(colon + 1));
+    const auto colon2 = s.find(':', colon + 1);
+    const auto count_len = colon2 == std::string::npos ? std::string::npos : colon2 - colon - 1;
+    const auto n = parse_u64(s.substr(colon + 1, count_len));
     if (!n || *n == 0) return std::nullopt;
+    if (colon2 != std::string::npos) {
+      const auto ms = parse_u64(s.substr(colon2 + 1));
+      if (!ms || *ms == 0 || *ms > 3'600'000) return std::nullopt;
+      h.renew_for = rc::milliseconds(static_cast<std::int64_t>(*ms));
+    }
     if (where == "before_write") {
       h.point = Point::kBeforeWrite;
     } else if (where == "after_write") {
@@ -304,19 +321,29 @@ std::optional<mi::Connection> connect_within(const std::string& path, rc::Durati
   }
 }
 
+// True if the process listening on the other end of `fd` is the one that started this process.
+bool peer_is_parent(int fd) {
+  ucred peer{};
+  socklen_t size = sizeof(peer);
+  if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0) return false;
+  return peer.pid > 0 && peer.pid == ::getppid();
+}
+
 // The scenarios of v5 Task 5, driven by the newest status.
 class Scenario {
  public:
   enum class Result { kRunning, kDone, kFailed };
 
   // parse_args guarantees the targets each scenario needs; a missing one is all zeros.
-  Scenario(const Args& a, mf::ManagerCore& core, Link& link, rc::MonoTime started)
+  // `wait_fresh` holds the first arm until the newest status is fresh (the kill-point seam).
+  Scenario(const Args& a, mf::ManagerCore& core, Link& link, rc::MonoTime started, bool wait_fresh)
       : a_(a),
         target_(a.target.value_or(mf::Joints{})),
         target2_(a.target2.value_or(mf::Joints{})),
         core_(core),
         link_(link),
-        started_(started) {
+        started_(started),
+        wait_fresh_(wait_fresh) {
     const bool timed = a.scenario == "stream" || a.scenario == "generation_block";
     run_for_ = rc::milliseconds(a.duration_ms.value_or(timed ? 10'000 : 60'000));
     // A timed scenario may finish its last trajectory after the duration.
@@ -332,6 +359,10 @@ class Scenario {
     if (!s) return Result::kRunning;
     switch (phase_) {
       case Phase::kFirstStatus:
+        // A host stall between reading a status and acting on it leaves that status stale.
+        // Without the seam the arm is refused and the scenario fails, as it should.
+        // The kill-point test waits for a fresh status instead, since a stall is not its subject.
+        if (wait_fresh_ && !core_.feedback_fresh(t)) return Result::kRunning;
         return send(core_.arm(t), Phase::kArming);
       case Phase::kArming:
         if (core_.state() != rc::RobotState::kEnabled) return Result::kRunning;
@@ -427,6 +458,7 @@ class Scenario {
   mf::ManagerCore& core_;
   Link& link_;
   rc::MonoTime started_;
+  bool wait_fresh_;
   rc::Duration run_for_{};
   rc::MonoTime give_up_{};
   Phase phase_{Phase::kFirstStatus};
@@ -444,6 +476,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
   // A restarted fixture has a larger instance than any before it (v5 D7).
   config.manager = rc::ManagerInstance{a.manager.value_or(static_cast<std::uint64_t>(started.ns))};
   config.renew = !a.no_renew;
+  config.renew_for = hook.renew_for;
   std::optional<mi::AuthorityId> copied;
   if (a.scenario == "bypass") {
     copied = copied_identity(a.copy_from);
@@ -459,6 +492,11 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
   auto conn = connect_within(a.ipc, rc::milliseconds(2000));
   if (!conn) {
     core.fail("connect_failed", now());
+    return kExitFailed;
+  }
+  // Checked before anything is sent: a controller started on its own is never renewed this way.
+  if (hook.renew_for && !peer_is_parent(conn->fd())) {
+    core.fail("lease_peer_not_parent", now());
     return kExitFailed;
   }
   Link link(std::move(*conn), core, hook);
@@ -478,7 +516,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
     core.fail("send_failed", now());
     return kExitFailed;
   }
-  Scenario scenario(a, core, link, started);
+  Scenario scenario(a, core, link, started, hook.point != KillHook::Point::kNone);
   while (true) {
     const auto got = link.receive(5);
     if (!got) {

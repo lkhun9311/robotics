@@ -34,6 +34,10 @@ inline constexpr std::uint64_t kHarnessVersion = 1;
 struct ManagerConfig {
   runtime_core::ManagerInstance manager{};
   runtime_core::Duration lease{runtime_core::milliseconds(48)};
+  // How long after a permit this manager still renews it; unset means for the lease.
+  // It never lengthens a permit: every permit sent lasts one lease.
+  // The trace declares it as the lease, so the oracle refuses a run that renewed for longer.
+  std::optional<runtime_core::Duration> renew_for{};
   runtime_core::Duration renew_feedback_age{runtime_core::milliseconds(40)};
   runtime_core::Duration hold{runtime_core::milliseconds(1000)};
   runtime_core::Duration accept_window{runtime_core::milliseconds(100)};
@@ -101,6 +105,10 @@ class ManagerCore {
   bool failed() const { return failed_; }
   runtime_core::RobotState state() const { return policy_.state(); }
   const std::optional<manager_ipc::Status>& last_status() const { return last_status_; }
+  // True when the newest status has feedback young enough to enable on at `now`.
+  bool feedback_fresh(runtime_core::MonoTime now) const {
+    return last_status_ && fresh_feedback(*last_status_, now);
+  }
   // The identity of the current arming (zero before the first).
   manager_ipc::AuthorityId authority() const;
   const std::optional<runtime_core::MotionPermit>& permit() const { return permit_; }

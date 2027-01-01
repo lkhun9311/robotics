@@ -23,7 +23,8 @@ constexpr std::uint64_t kInstance = 4242;
 constexpr std::uint64_t kForwarded = 777;
 
 struct Rig {
-  explicit Rig(bool renew = true) : core(config(renew), trace) {
+  explicit Rig(bool renew = true) : Rig(config(renew)) {}
+  explicit Rig(const mf::ManagerConfig& c) : core(c, trace) {
     EXPECT_TRUE(core.begin("unit", now));
     const auto hello = core.start(now);
     EXPECT_EQ(count<mi::Hello>(hello), 1U);
@@ -321,6 +322,28 @@ TEST(ManagerCore, RenewsOnlyOnProgress) {
   rig.step();
   out = rig.core.on_status(rig.confirming(50), rig.now);
   EXPECT_EQ(count<mi::Permit>(out), 1U);
+}
+
+TEST(ManagerCore, LongerRenewalNeverSendsALongerPermit) {
+  // A status 200 ms after the permit: past the lease, so only a longer renewal time renews.
+  for (const bool longer : {false, true}) {
+    auto config = Rig::config(true);
+    if (longer) config.renew_for = rc::milliseconds(60'000);
+    Rig rig(config);
+    rig.to_enabled();
+    const auto* first = find<mi::Permit>(rig.sent);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->expires_ns, rig.now.ns + 48'000'000);
+    rig.step(rc::milliseconds(200));
+    const auto out = rig.core.on_status(rig.confirming(11), rig.now);
+    const auto* next = find<mi::Permit>(out);
+    ASSERT_EQ(next != nullptr, longer);
+    if (longer) {
+      EXPECT_EQ(next->expires_ns, rig.now.ns + 48'000'000);
+      // The trace declares the longer time, so the oracle refuses it.
+      EXPECT_TRUE(has(rig.sink.lines.front(), "\"lease_ns\":60000000000"));
+    }
+  }
 }
 
 TEST(ManagerCore, StaleFeedbackRefusesRenewal) {
