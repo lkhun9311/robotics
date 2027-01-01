@@ -133,11 +133,19 @@ def judge(cup, shots, button, contacts, geo, dt):
         contacts = list(contacts)
     except (TypeError, ValueError, AttributeError):
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is not an array"})
-    hold_n = int(round(HOLD_S / dt))
+    try:
+        dt = float(dt)
+    except (TypeError, ValueError):
+        return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not a number"})
+    if not (np.isfinite(dt) and dt > 0):
+        return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not finite and positive"})
+    # Both ends of the hold count, so HOLD_S / dt intervals need one more sample than that.
+    hold_n = int(round(HOLD_S / dt)) + 1
     if cup.ndim != 2:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     n = len(cup)
-    if (n < hold_n + 2 or int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
+    if (n < hold_n + 2 or int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8)
+            or _bad(button, n, 2) or len(contacts) != n
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
             or not np.array_equal(button[:, 0], cup[:, 0])
@@ -206,8 +214,8 @@ def judge(cup, shots, button, contacts, geo, dt):
     tilt = np.array([_tilt(r[4:8]) for r in hold])
     base = hold[:, 3] - geo.board_top
     drift = np.linalg.norm(hold[:, 1:4] - hold[0, 1:4], axis=1).max()
-    settle = cup[-int(round(SETTLE_S / dt)):]
-    speed = np.linalg.norm(np.diff(settle[:, 1:4], axis=0), axis=1).max() / dt
+    # The sliding speed through the whole hold, as for turning, so a cup that wobbles and then stops is not at rest.
+    speed = np.linalg.norm(np.diff(hold[:, 1:4], axis=0), axis=1).max() / dt
     # The turning rate through the whole hold, so a cup that rocks and then stops is not at rest.
     settle_turn = float(_angle(hold[1:, 4:8], hold[:-1, 4:8]).max() / dt)
     # Through the whole hold, the cup may turn no more than HOLD_TURN from where the hold began.

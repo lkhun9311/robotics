@@ -214,3 +214,25 @@ def test_streams_too_coarse_to_see_the_settling_are_inconclusive():
     for arr in [c, b, *coarse.values()]:
         arr[:, 0] = np.arange(len(arr)) * dt
     assert sj.judge(c, coarse, b, contacts[k], GEO, dt).verdict == "INCONCLUSIVE"
+
+
+def test_a_touch_exactly_at_the_start_of_the_hold_is_not_served():
+    cup, shots, button, contacts = _good()
+    contacts[N - 1 - int(round(sj.HOLD_S / DT))] = [("gripper/left_pad", "cup_wall0", None, None)]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
+
+
+def test_a_cup_that_slides_early_in_the_hold_then_stops_is_not_served():
+    cup, shots, button, contacts = _good()
+    t = cup[-200:, 0] - cup[-200, 0]
+    dx = np.where(t < 1.5, 0.001 * np.sin(20.0 * t), 0.0)  # 1 mm at 0.02 m/s
+    cup[-200:, 1] += dx
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
+
+
+def test_a_sampling_interval_that_is_not_positive_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    for dt in (0.0, -0.01, float("nan"), float("inf"), None):
+        assert sj.judge(cup, shots, button, contacts, GEO, dt).verdict == "INCONCLUSIVE", dt
