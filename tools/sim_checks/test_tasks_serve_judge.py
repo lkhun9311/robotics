@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The brew and serve judge (#126) on synthetic streams, without a simulation."""
 import numpy as np
+import pytest
 
 from tasks import serve_judge as sj
 
@@ -359,3 +360,19 @@ def test_shots_in_the_cup_as_the_plate_opens_are_not_brewed():
         s[first:450, 1:4] = s[450, 1:4]
     v = sj.judge(cup, shots, button, contacts, GEO, DT)
     assert "brewed" in v.failed, v
+
+
+@pytest.mark.parametrize("dtype", [complex, str, object, bool])
+def test_streams_that_are_not_real_numbers_are_inconclusive(dtype):
+    cup, shots, button, contacts = _good()
+    other = {n: s.copy() for n, s in shots.items()}
+    other["shot_02"] = other["shot_02"].astype(dtype)
+    for c, s, b in ((cup.astype(dtype), shots, button), (cup, other, button), (cup, shots, button.astype(dtype))):
+        assert sj.judge(c, s, b, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_an_interval_that_is_not_a_real_number_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    for dt in (np.complex128(DT + 1j), str(DT), np.array([DT])):
+        assert sj.judge(cup, shots, button, contacts, GEO, dt).verdict == "INCONCLUSIVE", dt
+    assert sj.judge(cup, shots, button, contacts, GEO, np.float32(DT)).verdict == "PASS"

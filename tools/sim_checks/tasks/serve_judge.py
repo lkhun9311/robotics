@@ -25,6 +25,7 @@ quaternion that is not a rotation, with a malformed contact, too coarse to see t
 hold.
 FAIL names each stage that did not hold.
 """
+import numbers
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -118,6 +119,14 @@ def _angle(q1, q2):
     return 2 * np.arccos(np.clip(dots, -1.0, 1.0))
 
 
+def _real(stream):
+    """stream as a float array; anything but real numbers is refused, because a conversion could hide it."""
+    a = np.asarray(stream)
+    if a.dtype.kind not in "fiu":
+        raise TypeError(f"a stream of dtype {a.dtype}")
+    return a.astype(float)
+
+
 def _unit(stream):
     """True when every quaternion of a pose stream has a norm near one, so a rotation can be read from it."""
     return bool(np.all(np.abs(np.linalg.norm(stream[:, 4:8], axis=1) - 1.0) < 1e-3))
@@ -129,13 +138,14 @@ def _bad(stream, n, width):
 
 def judge(cup, shots, button, contacts, geo, dt):
     try:
-        cup = np.asarray(cup, dtype=float)
-        button = np.asarray(button, dtype=float)
-        shot_list = [np.asarray(s, dtype=float) for _, s in sorted(shots.items())]
+        cup, button = _real(cup), _real(button)
+        shot_list = [_real(s) for _, s in sorted(shots.items())]
         contacts = list(contacts)
     except (TypeError, ValueError, AttributeError, OverflowError):
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is not an array"})
     try:
+        if isinstance(dt, bool) or not isinstance(dt, numbers.Real):
+            raise TypeError("not a real number")
         dt = float(dt)
     except (TypeError, ValueError, OverflowError):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not a number"})
