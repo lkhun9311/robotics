@@ -156,7 +156,7 @@ def judge(cup, shots, button, contacts, geo, dt):
     t = cup[:, 0]
     # The hold starts at the sample at or just before HOLD_S from the end, read from the clock and not from dt.
     hold_i = int(np.searchsorted(t, t[-1] - HOLD_S + 1e-9, side="right")) - 1
-    if hold_i < 1:
+    if hold_i < 0:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     shot_rows = np.stack(shot_list, axis=1)  # (n, shots, 8)
     touched = np.array([_gripper_on_cup(c, geo) for c in contacts])
@@ -228,9 +228,11 @@ def judge(cup, shots, button, contacts, geo, dt):
     base = hold[:, 3] - geo.board_top
     drift = np.linalg.norm(hold[:, 1:4] - hold[0, 1:4], axis=1).max()
     # The sliding speed through the whole hold, as for turning, so a cup that wobbles and then stops is not at rest.
-    speed = np.linalg.norm(np.diff(hold[:, 1:4], axis=0), axis=1).max() / dt
+    # Each step is divided by its own measured interval, because the clock may differ a little from dt.
+    steps = np.diff(hold[:, 0])
+    speed = (np.linalg.norm(np.diff(hold[:, 1:4], axis=0), axis=1) / steps).max()
     # The turning rate through the whole hold, so a cup that rocks and then stops is not at rest.
-    settle_turn = float(_angle(hold[1:, 4:8], hold[:-1, 4:8]).max() / dt)
+    settle_turn = float((_angle(hold[1:, 4:8], hold[:-1, 4:8]) / steps).max())
     # Through the whole hold, the cup may turn no more than HOLD_TURN from where the hold began.
     hold_turn = float(_angle(hold[:, 4:8], hold[:1, 4:8]).max())
     detail["settle_turn"], detail["hold_turn"] = settle_turn, hold_turn

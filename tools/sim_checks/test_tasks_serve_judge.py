@@ -301,3 +301,25 @@ def test_a_clock_slightly_fast_does_not_shorten_the_hold():
     contacts[N - 1 - 201] = [("gripper/left_pad", "cup_wall0", None, None)]
     v = sj.judge(cup, shots, button, contacts, GEO, DT)
     assert v.failed == ["served"], v
+
+
+def test_a_stream_exactly_as_long_as_the_hold_is_judged():
+    cup, shots, button, contacts = _good()
+    k = slice(0, int(round(sj.HOLD_S / DT)) + 1)  # two seconds with the cup still on its stand
+    v = sj.judge(cup[k], {n: s[k] for n, s in shots.items()}, button[k], contacts[k], GEO, DT)
+    assert v.verdict == "FAIL" and "served" in v.failed, v
+
+
+def test_speeds_use_the_measured_interval():
+    # Steps just over the limits at the measured interval, just under them at the nominal one.
+    for column, limit in (("slide", sj.SETTLE_SPEED), ("turn", sj.SETTLE_TURN)):
+        cup, shots, button, contacts = _good()
+        for s in (cup, button, *shots.values()):
+            s[:, 0] *= 0.9992
+        step = limit * DT * 0.9996
+        if column == "slide":
+            cup[-100:, 1] += step
+        else:
+            cup[-100:, 4:8] = (np.cos(step / 2), 0.0, 0.0, np.sin(step / 2))
+        v = sj.judge(cup, shots, button, contacts, GEO, DT)
+        assert v.failed == ["served"], (column, v)
