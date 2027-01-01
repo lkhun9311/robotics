@@ -49,6 +49,7 @@ BUTTON_TRAVEL = 0.022  # m, the joint's range.
 BUTTON_STIFFNESS = 80.0  # N/m
 BUTTON_DAMPING = 2.0
 GATE_OPEN_AT = GATE_HALF[0] + TUBE_IN  # m of travel at which the plate no longer covers any of the tube.
+GATE_CLOSED_TO = GATE_HALF[0] - TUBE_IN  # m of travel up to which the plate still covers all of the tube.
 
 STEEL = [0.4, 0.005, 0.0001]
 # The default contact time constant (0.02 s) lets a shot landing at 1.5 m/s sink about 3 cm, through the cup's floor.
@@ -102,7 +103,7 @@ def geometry(seed=Seed()):
     return serve_judge.Geometry(
         spout=tuple(lay.spout), board=tuple(lay.board), plat_z=PLAT_Z, board_top=BOARD_TOP,
         cup_inner_r=CUP_R - CUP_WALL, cup_floor=CUP_BASE, cup_rim=CUP_H, cup_prefix=CUP_PREFIX,
-        start=tuple(lay.cup), open_travel=GATE_OPEN_AT)
+        start=tuple(lay.cup), open_travel=GATE_OPEN_AT, close_travel=GATE_CLOSED_TO)
 
 
 def build(seed=Seed(), *, cup_start=None):

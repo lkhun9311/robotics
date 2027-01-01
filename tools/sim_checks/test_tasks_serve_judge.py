@@ -6,7 +6,8 @@ from tasks import serve_judge as sj
 
 DT = 0.01
 GEO = sj.Geometry(spout=(0.0, 0.6), board=(0.4, 0.3), plat_z=0.17, board_top=0.182, cup_inner_r=0.029,
-                  cup_floor=0.01, cup_rim=0.09, cup_prefix="cup_", start=(-0.3, 0.4), open_travel=0.0175)
+                  cup_floor=0.01, cup_rim=0.09, cup_prefix="cup_", start=(-0.3, 0.4), open_travel=0.0175,
+                  close_travel=0.0035)
 N = 1000  # 10 s
 UP = (1.0, 0.0, 0.0, 0.0)
 
@@ -98,3 +99,40 @@ def test_uneven_or_short_streams_are_inconclusive():
     nan = cup.copy()
     nan[9, 2] = np.nan
     assert sj.judge(nan, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_a_cup_hanging_over_its_stand_fails_started():
+    cup, shots, button, contacts = _good()
+    cup[:200, 3] = 0.2
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "started" in v.failed, v
+
+
+def test_a_stream_on_another_clock_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    shifted = button.copy()
+    shifted[:, 0] += DT
+    assert sj.judge(cup, shots, shifted, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    late = {k: v.copy() for k, v in shots.items()}
+    late["shot_03"][:, 0] += DT
+    assert sj.judge(cup, late, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_a_cup_taken_while_the_plate_is_still_closing_is_not_placed():
+    cup, shots, button, contacts = _good()
+    t = button[:, 0]
+    # The plate closes slowly from 5 s to 5.4 s, partly open, and the cup is taken away at 5.2 s.
+    closing = (t >= 5) & (t < 5.4)
+    button[closing, 1] = 0.01
+    cup[520:600, 1:4] = (0.1, 0.55, 0.2)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "placed" in v.failed, v
+
+
+def test_a_cup_spinning_on_the_board_is_not_served():
+    cup, shots, button, contacts = _good()
+    t = cup[:, 0]
+    a = 0.5 * (t[700:] - t[700])  # 0.5 rad/s about the vertical
+    cup[700:, 4:8] = np.stack([np.cos(a / 2), 0 * a, 0 * a, np.sin(a / 2)], 1)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
