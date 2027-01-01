@@ -95,8 +95,9 @@ class Episode:
     dt: float
     grip: np.ndarray = field(default_factory=lambda: np.zeros(0))  # The gripper command per sample.
     joints: dict = field(default_factory=dict)  # Joint name -> array (N, 2) of t and position, for joints= names.
-    # (N, 7): t, then the net force (N) and the net moment about the pinch site (N m) that the gripper puts on the
-    # objects, along the pinch site's own axes as a gripper's rating is given, over the step that ends at t.
+    # (N, 7): t, then the net force (N) and the net moment about the pinch site (N m) that the gripper puts on
+    # everything it touches, along the pinch site's own axes, as a gripper's rating is given.
+    # Each row covers the step that ends at t.
     load: np.ndarray = field(default_factory=lambda: np.zeros((0, 7)))
 
 
@@ -291,7 +292,8 @@ def _run(model, controller, objects, seconds, schedule, observe, privileged, sta
         for i in range(data.ncon):
             c = data.contact[i]
             first = c.geom1 in gripper_geoms
-            if first == (c.geom2 in gripper_geoms) or (c.geom2 if first else c.geom1) not in tracked:
+            # The jaws against each other load nothing outside the gripper.
+            if first == (c.geom2 in gripper_geoms):
                 continue
             mujoco.mj_contactForce(model, data, i, f6)
             frame = c.frame.reshape(3, 3).T

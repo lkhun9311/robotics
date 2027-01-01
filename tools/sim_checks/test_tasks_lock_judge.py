@@ -177,6 +177,29 @@ def test_one_sample_over_the_grippers_rating_fails(column, value):
     assert v.verdict == "FAIL" and v.failed == ("within_rating",), v
 
 
+@pytest.mark.parametrize("clamped", [True, False])
+def test_a_jump_as_the_jaws_let_go_is_not_tight(clamped):
+    s, c = _lock()
+    s[1250:, 1] += 0.0004
+    gasket, _ = _forces(s)
+    gasket[:, 1] *= clamped
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "FAIL" and "tight" in v.failed, v
+
+
+def test_a_late_touch_does_not_restart_the_tightness_check():
+    s, c = _lock()
+    s[1300:1310, 1] += 0.0004  # an excursion after the release, then a brief touch before the hold
+    c[1350] = c[1350] + GRIPPED
+    s2 = np.vstack([s, s[-1:].repeat(200, axis=0)])
+    s2[:, 0] = np.arange(len(s2)) * DT
+    c2 = c + [SEATED] * 200
+    gasket, load = _forces(s2)
+    gasket[1250:, 1] = 0.0008
+    v = _judge(s2, c2, DT, gasket=gasket, load=load)
+    assert v.verdict == "FAIL" and v.failed == ("tight",), v
+
+
 def test_forces_that_cannot_be_read_are_inconclusive():
     s, c = _lock()
     gasket, load = _forces(s)
@@ -184,6 +207,9 @@ def test_forces_that_cannot_be_read_are_inconclusive():
     nan[3, 2] = np.nan
     for g, f in ((gasket[:-1], load), (gasket, load[:, :6]), (gasket, nan), ("x", load)):
         assert _judge(s, c, DT, gasket=g, load=f).failed == ("malformed_forces",)
+    huge = gasket.astype(object)
+    huge[0, 1] = 10 ** 400
+    assert _judge(s, c, DT, gasket=huge).failed == ("malformed_forces",)
     late = gasket.copy()
     late[:, 0] += DT
     assert _judge(s, c, DT, gasket=late).failed == ("different_clocks",)

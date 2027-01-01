@@ -18,7 +18,7 @@ PASS needs every condition in CONDITIONS:
 - supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
 - settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest;
-- tight: from the moment it is let go it does not shift, turn or tip, so the head clamps it and it does not rattle;
+- tight: from the moment it is clamped (or last touched, if it never is) it does not shift, turn or tip;
 - clamped: through the final HOLD_S the squeezed gasket pushes back with at least CLAMP_MIN;
 - within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
 INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
@@ -42,7 +42,7 @@ KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the
 LOCK_DEPTH = (0.0005, 0.0012)
 LOCK_LATERAL = 0.001  # m, how far off the axis a clamped rim may sit.
 LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through the turn and the lock.
-# From the last touch of anything but the head, a clamped portafilter neither shifts, turns nor tips.
+# Once clamped, the portafilter neither shifts, turns nor tips, whatever lets go of it or touches it.
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
 TIGHT_TILT = np.radians(0.5)
@@ -127,7 +127,7 @@ def _matrix(x, n, width):
     """x as an (n, width) float array of finite numbers, or None."""
     try:
         a = np.ma.filled(np.ma.asarray(x, dtype=float), np.nan)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return a if a.shape == (n, width) and np.isfinite(a).all() else None
 
@@ -136,13 +136,13 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     """The verdict; gasket is (t, compression in m) and load is (t, force, moment) along the gripper's own axes."""
     try:
         dt = float(sample_dt)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return Verdict("INCONCLUSIVE", ("bad_interval",))
     if not (np.isfinite(dt) and dt > 0):
         return Verdict("INCONCLUSIVE", ("bad_interval",))
     try:
         s = np.ma.filled(np.ma.asarray(stream, dtype=float), np.nan)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return Verdict("INCONCLUSIVE", ("malformed",))
     if s.ndim != 2 or s.shape[1] != 8 or len(s) < 3 or len(contacts) != len(s):
         return Verdict("INCONCLUSIVE", ("malformed",))
@@ -186,8 +186,10 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     touched = [i for i in range(w.start, len(s)) if _foreign(contacts[i], head)]
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
     foreign = [i for i in range(len(s)) if _foreign(contacts[i], head)]
-    # From the release on, and at least through the hold.
-    free = slice(min(foreign[-1] + 1 if foreign else 0, w.start), len(s))
+    # The last touched sample is the reference, so a jump as the jaws let go counts.
+    squeezed = np.flatnonzero(gasket[:, 1] * head.gasket_k >= CLAMP_MIN)
+    begin = min([int(i) for i in squeezed[:1]] + foreign[-1:] + [w.start])
+    free = slice(begin, len(s))
     shifted = float(np.linalg.norm(pos[free] - pos[free.start], axis=1).max())
     free_turn = float((2.0 * np.arccos(np.clip(np.abs(quat[free] @ quat[free.start]), 0.0, 1.0))).max())
     clamp = gasket[w, 1] * head.gasket_k

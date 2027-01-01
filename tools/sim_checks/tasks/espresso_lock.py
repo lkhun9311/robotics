@@ -524,7 +524,9 @@ class Expert:
         pos, mat = self.kin.fk(self.q)
         back = pos - mat[:, 2] * RETREAT
         self._add(self.kin.line(self.q, back, mat, 0.6), gripper.OPEN)
-        self._add(self.kin.line(self.q, back + mat[:, 0] * SIDEWAYS, mat, 0.7), gripper.OPEN)
+        # Outward along the handle: the grasp's x axis points that way or back at the head, depending on the turn.
+        out = mat[:, 0] * np.sign(self.seed.rot)
+        self._add(self.kin.line(self.q, back + out * SIDEWAYS, mat, 0.7), gripper.OPEN)
         self._hold(HOLD_S, gripper.OPEN)
 
     def _yield(self, snap):
@@ -652,7 +654,7 @@ def head(seed=Seed()):
     return lock_judge.Head(tuple(lay.centre), lay.insert, lay.lock, HEAD_PREFIX, PF_PREFIX, GASKET_K)
 
 
-SECONDS = 22.0  # Longer than the expert's plan, which ends the run when it is done.
+SECONDS = 24.0  # Longer than the expert's plan, which ends the run when it is done.
 STILL_SECONDS = 4.0  # Long enough for the clamp and then the judge's hold.
 
 

@@ -86,6 +86,7 @@ def test_the_expert_locks_the_portafilter(seed):
     model, episode = el.run(seed)
     assert episode.error is None
     assert episode.audit.clean(), episode.audit
+    assert episode.pinch[-1, 0] < el.SECONDS - 0.1  # The plan ended by itself and was not cut short.
     v = el.verdict(seed, episode)
     assert v.verdict == "PASS", v
     # While the arm holds the portafilter still in the air, the recorded load is its weight, upwards in the world.

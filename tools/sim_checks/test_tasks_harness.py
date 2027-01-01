@@ -617,6 +617,26 @@ def test_the_load_is_given_along_the_grippers_own_axes():
     assert late == pytest.approx([-3.0, 0.0, 0.0], abs=0.3), late
 
 
+def test_the_load_counts_what_the_gripper_hits_besides_the_objects():
+    # A fixed post stands between the open jaws' path, and the arm drives the gripper into it.
+    import mujoco
+
+    spec = gripper.task_spec()
+    probe = _scene()
+    data = mujoco.MjData(probe)
+    data.qpos[[probe.jnt_qposadr[probe.joint(j).id] for j in JOINTS]] = HOME
+    mujoco.mj_forward(probe, data)
+    pos = data.site_xpos[probe.site(gripper.PINCH_SITE).id]
+    spec.worldbody.add_geom(name="post", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02, 0.02, 0.1], pos=pos.tolist())
+
+    class Shove(Hold):
+        def act(self, snapshot):
+            return np.array(HOME) + [0.3 * min(1.0, snapshot.t), 0, 0, 0, 0, 0], gripper.CLOSED
+
+    episode = harness.run(spec.compile(), Shove(), objects=[], seconds=1.5)
+    assert np.abs(episode.load[:, 1:4]).max() > 20.0
+
+
 def _scene_with_a_motor():
     import mujoco
 
