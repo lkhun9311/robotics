@@ -4,6 +4,7 @@
 // Exit 0 when the scenario completed, 1 on scenario_failed, 2 on bad arguments.
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <array>
@@ -65,7 +66,8 @@ void usage() {
 }
 
 std::optional<std::uint64_t> parse_u64(const std::string& s) {
-  if (s.empty() || s[0] == '-') return std::nullopt;
+  // Digits only: strtoull itself would skip spaces and wrap a negative number.
+  if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
   char* end = nullptr;
   errno = 0;
   const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
@@ -158,6 +160,8 @@ std::optional<Args> parse_args(int argc, char** argv) {
 // The test needs n renewals in a row, and under host load a stall of either process longer than
 // the lease expires the permit, after which it is never renewed and the kill never comes.
 // A trace with that lease declares it in scenario_begin, and the oracle refuses a lease that long.
+// That lease is only for a link to the process that started this one, which is the test and never
+// a controller: a controller would go on moving the arm under it after this process stops.
 // With a kill point set, the first arm also waits for a fresh status (Scenario::step).
 struct KillHook {
   enum class Point { kNone, kBeforeWrite, kAfterWrite, kAfterSend };
@@ -315,6 +319,14 @@ std::optional<mi::Connection> connect_within(const std::string& path, rc::Durati
     if (now() >= give_up) return std::nullopt;
     ::usleep(10'000);
   }
+}
+
+// True if the process listening on the other end of `fd` is the one that started this process.
+bool peer_is_parent(int fd) {
+  ucred peer{};
+  socklen_t size = sizeof(peer);
+  if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0) return false;
+  return peer.pid > 0 && peer.pid == ::getppid();
 }
 
 // The scenarios of v5 Task 5, driven by the newest status.
@@ -480,6 +492,11 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
   auto conn = connect_within(a.ipc, rc::milliseconds(2000));
   if (!conn) {
     core.fail("connect_failed", now());
+    return kExitFailed;
+  }
+  // Checked before anything is sent, so no permit with the long lease can reach a controller.
+  if (hook.lease && !peer_is_parent(conn->fd())) {
+    core.fail("lease_peer_not_parent", now());
     return kExitFailed;
   }
   Link link(std::move(*conn), core, hook);

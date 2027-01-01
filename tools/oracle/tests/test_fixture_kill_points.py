@@ -14,12 +14,16 @@ records show exactly where the kill hit, and the trace has at most one partial l
 Every child is reaped inside its run.
 A missing binary fails the test: a skip is never a pass.
 """
+import array
+import fcntl
 import json
 import os
 import signal
 import socket
 import struct
 import subprocess
+import sys
+import termios
 import time
 
 import pytest
@@ -40,8 +44,6 @@ RUNS = 20
 PAUSE = 0.2
 # The lease the fixture issues here, longer than a whole run, so no stall expires a permit.
 LEASE_MS = 60_000
-# Longer than the 40 ms feedback age the fixture accepts.
-QUIET = 0.05
 
 
 def _binary() -> str:
@@ -96,6 +98,30 @@ def test_receive_keeps_reading_past_a_reset_to_the_end():
     finally:
         ours.close()
         theirs.close()
+
+
+def _sleeps(pid):
+    """How many times process `pid` has gone to sleep by itself."""
+    with open(f"/proc/{pid}/status", encoding="ascii") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("voluntary_ctxt_switches"))
+
+
+def _wait_until_acted(conn, pid):
+    """Return once the fixture has read every status sent on `conn` and then run a whole step.
+
+    The fixture sleeps only in its receive, so its second sleep after the queue is empty comes
+    after a step on what it read, however long the host holds it back.
+    """
+    deadline = time.monotonic() + 5
+    unread = array.array("i", [1])
+    while unread[0]:
+        assert time.monotonic() < deadline, "the fixture never read the status"
+        fcntl.ioctl(conn, termios.TIOCOUTQ, unread)
+        time.sleep(0.001)
+    base = _sleeps(pid)
+    while _sleeps(pid) < base + 2:
+        assert time.monotonic() < deadline, "the fixture never stepped on the status"
+        time.sleep(0.001)
 
 
 def _run(tmp_path, point, n, pause_after=None, stop_first=False):
@@ -160,8 +186,8 @@ def _run(tmp_path, point, n, pause_after=None, stop_first=False):
                 conn.send(_status(hello, seq, arm, progress))
                 time.sleep(PAUSE)
                 os.kill(proc.pid, signal.SIGCONT)
-                # No newer status until the fixture has had time to act on that one.
-                quiet_until = time.monotonic() + QUIET
+                # No newer status until the fixture has provably acted on that one.
+                _wait_until_acted(conn, proc.pid)
                 continue
             if sending and hello and time.monotonic() - last_status >= 0.005:
                 seq += 1
@@ -319,7 +345,8 @@ def test_a_stall_longer_than_the_contract_lease_still_reaches_the_kill(tmp_path)
 
 @pytest.mark.parametrize("kill_at", ["before_write:1:0", "before_write:1:", "before_write:1:x",
                                      "before_write:1:3600001", "before_write:1:100:1",
-                                     "before_write:0:100"])
+                                     "before_write:0:100", "before_write:+1:100",
+                                     "before_write:1: -18446744073709551615"])
 def test_a_bad_kill_point_lease_exits_2(tmp_path, kill_at):
     run = subprocess.run(
         [_binary(), "--ipc", "s", "--scenario", "normal", "--trace", "t", "--target",
@@ -332,3 +359,41 @@ def test_a_bad_kill_point_lease_exits_2(tmp_path, kill_at):
 def test_a_stall_before_the_first_status_is_acted_on_still_reaches_the_kill(tmp_path):
     permits, trace = _run(tmp_path, "before_write", 2, stop_first=True)
     _check("before_write", 2, permits, trace)
+
+
+# A server in a process of its own, as a controller is: it takes one link and counts its datagrams.
+OTHER_SERVER = """
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+s.bind(sys.argv[1])
+s.listen(1)
+s.settimeout(10)
+print("ready", flush=True)
+c, _ = s.accept()
+c.settimeout(10)
+n = 0
+while c.recv(65536):
+    n += 1
+print(n, flush=True)
+"""
+
+
+@pytest.mark.parametrize("kill_at, refused", [("after_send:20:60000", True), ("after_send:20", False)])
+def test_the_long_lease_is_refused_on_a_link_to_another_process(tmp_path, kill_at, refused):
+    path, trace = tmp_path / "s", tmp_path / "m.jsonl"
+    with subprocess.Popen([sys.executable, "-c", OTHER_SERVER, str(path)], stdout=subprocess.PIPE,
+                          text=True) as server:
+        try:
+            assert server.stdout.readline() == "ready\n"
+            fixture = subprocess.Popen(
+                [_binary(), "--ipc", str(path), "--scenario", "normal", "--trace", str(trace),
+                 "--target", "0,0,0,0,0,0", "--duration-ms", "500"],
+                env=dict(os.environ, MANAGER_FIXTURE_KILL_AT=kill_at))
+            code = fixture.wait(timeout=20)
+            sent = int(server.stdout.readline())
+        finally:
+            server.kill()
+    # Nothing at all goes to the other process with the long lease; the contract lease still talks.
+    assert code not in (0, -signal.SIGKILL)
+    assert (sent == 0) is refused, sent
+    assert ("lease_peer_not_parent" in trace.read_text(encoding="utf-8")) is refused
