@@ -19,7 +19,7 @@ PASS needs every condition in CONDITIONS:
 - released: through the final HOLD_S nothing but the head touches the portafilter;
 - settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest;
 - tight: from the moment it is clamped (or last touched, if it never is) it does not shift, turn or tip;
-- clamped: through the final HOLD_S the squeezed gasket pushes back with at least CLAMP_MIN;
+- clamped: through the final HOLD_S the gasket touches the portafilter and pushes back with at least CLAMP_MIN;
 - within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
 INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
 FAIL names each condition that did not hold.
@@ -46,6 +46,7 @@ LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through th
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
 TIGHT_TILT = np.radians(0.5)
+CLAMPED_S = 0.1  # An unbroken clamp this long is a clamp; anything shorter is a brush of the gasket.
 # At the lock angle (40 degree turn, 22 degree half notch, 19.6 degree half lug) 96 percent of a lug is on its ledge.
 LOCK_ANGLE = np.radians(3.0)
 # N: a commercial machine is tightened with 15 to 25 N m (EP 4491071 A1), about 2000 N on the gasket.
@@ -56,6 +57,7 @@ LATERAL = 0.004  # m: the rim's clearance inside the ledges is under 1 mm.
 TILT = np.radians(6.0)
 LUG = "lug"  # The name of a portafilter lug geom, after the portafilter prefix.
 LEDGE = "ledge"  # The name of a retaining ledge geom, after the head prefix.
+GASKET = "gasket"  # The name of the gasket geom, after the head prefix.
 DT_REL_TOL = 1e-6
 QUAT_NORM_TOL = 1e-6
 
@@ -93,6 +95,31 @@ def _frames(quat):
     return yaw, tilt
 
 
+def _diameter(points):
+    """The largest distance between any two of the (n, 3) points, to within 2e-6."""
+    p = np.unique(np.round(points, 6), axis=0)
+    return max(float(np.sqrt(((p[i:i + 256, None] - p[None]) ** 2).sum(axis=2).max())) for i in range(0, len(p), 256))
+
+
+def _first_run(flags, n):
+    """The start of the first n True values in a row, or None."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(int), [0]])))
+    starts = [a for a, b in zip(edges[::2], edges[1::2]) if b - a >= n]
+    return int(starts[0]) if starts else None
+
+
+def _rotation_vectors(quat):
+    """Each orientation as a rotation vector from the first one."""
+    w0, v0 = quat[0, 0], quat[0, 1:]
+    w, v = quat[:, :1], quat[:, 1:]
+    # Each rotation relative to the first one.
+    rw = w * w0 + (v @ v0)[:, None]
+    rv = w0 * v - w * v0 - np.cross(np.broadcast_to(v0, v.shape), v)
+    rv = np.where(rw < 0, -rv, rv)
+    size = np.linalg.norm(rv, axis=1, keepdims=True)
+    return rv * np.where(size > 1e-12, 2.0 * np.arctan2(size, np.abs(rw)) / np.maximum(size, 1e-12), 2.0)
+
+
 def _contacts_ok(contacts):
     """True if every sample is a sequence of records that start with two geom names."""
     try:
@@ -114,13 +141,15 @@ def _foreign(sample, head):
     return False
 
 
+def _touches(sample, one, other):
+    """True if a geom whose name starts with one touches a geom whose name starts with other in this sample."""
+    return any((a.startswith(one) and b.startswith(other)) or (b.startswith(one) and a.startswith(other))
+               for a, b, *_ in sample)
+
+
 def _supported(sample, head):
     """True if a lug of the portafilter touches a retaining ledge of the head in this sample's contacts."""
-    lug, ledge = head.pf_prefix + LUG, head.prefix + LEDGE
-    for a, b, *_ in sample:
-        if (a.startswith(lug) and b.startswith(ledge)) or (b.startswith(lug) and a.startswith(ledge)):
-            return True
-    return False
+    return _touches(sample, head.pf_prefix + LUG, head.prefix + LEDGE)
 
 
 def _matrix(x, n, width):
@@ -187,12 +216,16 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
     foreign = [i for i in range(len(s)) if _foreign(contacts[i], head)]
     # The last touched sample is the reference, so a jump as the jaws let go counts.
-    squeezed = np.flatnonzero(gasket[:, 1] * head.gasket_k >= CLAMP_MIN)
-    begin = min([int(i) for i in squeezed[:1]] + foreign[-1:] + [w.start])
-    free = slice(begin, len(s))
-    shifted = float(np.linalg.norm(pos[free] - pos[free.start], axis=1).max())
-    free_turn = float((2.0 * np.arccos(np.clip(np.abs(quat[free] @ quat[free.start]), 0.0, 1.0))).max())
+    # The clamp begins with the first unbroken CLAMPED_S in which the gasket touches the portafilter and pushes with
+    # the limit: a brush before that is no start, and nothing that happens later moves the start.
+    on_gasket = np.array([_touches(x, head.pf_prefix, head.prefix + GASKET) for x in contacts])
+    grip = _first_run(on_gasket & (gasket[:, 1] * head.gasket_k >= CLAMP_MIN), int(np.ceil(CLAMPED_S / dt - 1e-9)) + 1)
+    free = slice(min([w.start] + foreign[-1:] + ([] if grip is None else [grip])), len(s))
+    # The largest change between any two samples, so a move one way and then the other counts in whole.
+    shifted = _diameter(pos[free])
+    free_turn = _diameter(_rotation_vectors(quat[free]))
     clamp = gasket[w, 1] * head.gasket_k
+    apart = int((~on_gasket[w]).sum())
     metrics = {
         "clamp_force_n": float(clamp.min()),
         "gripper_force_n": float(np.abs(load[:, 1:4]).max()),
@@ -212,6 +245,7 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
         "hold_turn_rad": turned,
         "unsupported_samples": len(unsupported),
         "foreign_contact_samples": len(touched),
+        "gasket_apart_samples": apart,
         "tail_speed_mps": float(speed[-settle:].max()),
         "tail_turn_radps": float(turn[-settle:].max()),
     }
@@ -226,7 +260,7 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
         "settled": drift <= HOLD_DRIFT and turned <= HOLD_TURN and metrics["tail_speed_mps"] < SETTLE_SPEED
         and metrics["tail_turn_radps"] < SETTLE_TURN,
         "tight": shifted <= TIGHT_SHIFT and free_turn <= TIGHT_TURN and metrics["free_tilt_rad"] <= TIGHT_TILT,
-        "clamped": bool((clamp >= CLAMP_MIN).all()),
+        "clamped": bool((clamp >= CLAMP_MIN).all()) and not apart,
         "within_rating": metrics["gripper_force_n"] <= RATED_FORCE and metrics["gripper_moment_nm"] <= RATED_MOMENT,
     }
     failed = tuple(k for k in CONDITIONS if not held[k])

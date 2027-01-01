@@ -79,6 +79,9 @@ def test_the_machine_clamps_only_what_has_stayed_in_place():
     assert machine.act(3.1, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0
     force = [machine.act(t, pose(lay.lock))[el.CLAMP_ACTUATOR] for t in np.arange(4.0, 7.0, 0.01)]
     assert force[10] == 0.0 and force[-1] == el.CLAMP_FORCE and np.all(np.diff(force) >= 0)
+    # A second episode starts with the motor off, however late the first one clamped.
+    machine.reset()
+    assert machine.act(0.0, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0
 
 
 @pytest.mark.parametrize("seed", el.SEEDS, ids=[f"seed{i}" for i in range(len(el.SEEDS))])

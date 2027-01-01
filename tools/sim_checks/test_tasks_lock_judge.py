@@ -213,3 +213,84 @@ def test_forces_that_cannot_be_read_are_inconclusive():
     late = gasket.copy()
     late[:, 0] += DT
     assert _judge(s, c, DT, gasket=late).failed == ("different_clocks",)
+
+
+def test_two_small_moves_in_opposite_directions_add_up():
+    s, c = _lock()
+    s[1250:1400, 1] += 0.0002
+    s[1400:, 1] -= 0.0002
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and "tight" in v.failed, v
+
+
+def test_a_squeezed_gasket_that_does_not_touch_the_portafilter_clamps_nothing():
+    s, c = _lock()
+    c[1250:] = [[SEATED[1]]] * 1250
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and v.failed == ("clamped",), v
+
+
+def test_a_brush_of_the_gasket_before_the_lock_does_not_start_the_tightness_check():
+    s, c = _lock()
+    gasket, _ = _forces(s)
+    gasket[700, 1] = 0.0008
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "PASS", v
+    # Nor does a gasket that stays squeezed from there on but does not touch the portafilter until the lock.
+    gasket[700:, 1] = 0.0008
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "PASS", v
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2], ids=["roll", "pitch", "yaw"])
+def test_rocking_both_ways_about_any_axis_is_not_tight(axis):
+    # 0.4 degrees one way and then the other: never half a degree from level or from the start.
+    import mujoco
+
+    s, c = _lock()
+    for rows, deg in ((slice(1250, 1400), -0.4), (slice(1400, None), 0.4)):
+        q, tip, out = np.array(_quat(HEAD.lock)), np.zeros(4), np.zeros(4)
+        mujoco.mju_axisAngle2Quat(tip, np.eye(3)[axis], np.radians(deg))
+        mujoco.mju_mulQuat(out, tip, q)
+        s[rows, 4:8] = out
+    v = _judge(s, c, DT)
+    assert v.verdict == "FAIL" and "tight" in v.failed, v
+    assert v.metrics["free_turn_rad"] == pytest.approx(np.radians(0.8), rel=0.01)
+
+
+def test_slipping_and_clamping_again_does_not_hide_a_move():
+    s, c = _lock()
+    gasket, _ = _forces(s)
+    s[1300:, 1] += 0.0004
+    gasket[1450, 1] = 0.0
+    c[1450] = GRIPPED
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "FAIL" and v.failed == ("tight",), v
+
+
+def test_the_excursion_is_the_largest_distance_between_two_samples():
+    # Three corners 0.28 mm apart, under the 0.3 mm limit, though the box around them has a 0.35 mm diagonal.
+    s, c = _lock()
+    for k in range(3):
+        s[1300 + 50 * k:1350 + 50 * k, 1 + k] += 0.0002
+    v = _judge(s, c, DT)
+    assert v.verdict == "PASS", v
+    assert v.metrics["free_shift_m"] == pytest.approx(0.0002 * np.sqrt(2), abs=3e-6)
+
+
+def test_the_excursion_in_turn_does_not_depend_on_the_axes():
+    import mujoco
+
+    spans = []
+    for spin in (0.0, 45.0):
+        s, c = _lock()
+        for k in range(2):
+            a = np.radians(spin) + k * np.pi / 2
+            tip, out = np.zeros(4), np.zeros(4)
+            mujoco.mju_axisAngle2Quat(tip, np.array([np.cos(a), np.sin(a), 0.0]), np.radians(0.32))
+            mujoco.mju_mulQuat(out, np.array(_quat(HEAD.lock)), tip)
+            s[1300 + 100 * k:1400 + 100 * k, 4:8] = out
+        v = _judge(s, c, DT)
+        assert v.verdict == "PASS", (spin, v)
+        spans.append(v.metrics["free_turn_rad"])
+    assert spans[0] == pytest.approx(spans[1], abs=3e-6)
