@@ -141,11 +141,10 @@ def judge(cup, shots, button, contacts, geo, dt):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not a number"})
     if not (np.isfinite(dt) and dt > 0):
         return Verdict("INCONCLUSIVE", detail={"reason": "the sampling interval is not finite and positive"})
-    # The ratio is compared before it becomes an integer, because a tiny interval makes it infinite.
-    if cup.ndim != 2 or not HOLD_S / dt < len(cup):
+    if cup.ndim != 2 or len(cup) < 2:
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     n = len(cup)
-    if (int(round(SETTLE_S / dt)) < 2 or not _contacts_ok(contacts) or _bad(cup, n, 8)
+    if (SETTLE_S / dt < 1.5 or not _contacts_ok(contacts) or _bad(cup, n, 8)
             or _bad(button, n, 2) or len(contacts) != n
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
@@ -184,7 +183,7 @@ def judge(cup, shots, button, contacts, geo, dt):
     gap = np.flatnonzero(travel > geo.close_travel)
     if len(opened):
         first, last = int(gap[0]), int(gap[-1]) + 1
-        for i in range(first):
+        for i in range(first + 1):
             early |= _inside(cup[i], shot_rows[i], geo)
         # The cup must be seen standing there for PRE_OPEN_S before the plate opens, so the run needs that history.
         begin = int(np.searchsorted(t, t[first] - PRE_OPEN_S + 1e-9, side="right")) - 1
@@ -199,7 +198,7 @@ def judge(cup, shots, button, contacts, geo, dt):
     else:
         # With no flow there is no window; the cup must still have stood under the spout at some point.
         under = [i for i in range(n) if np.linalg.norm(cup[i, 1:3] - spout) <= PLACE_TOL
-                 and abs(cup[i, 3] - geo.plat_z) <= REST_TOL and not touched[i]]
+                 and abs(cup[i, 3] - geo.plat_z) <= REST_TOL and _tilt(cup[i, 4:8]) <= UPRIGHT and not touched[i]]
         if not under:
             failed.append("placed")
         last = under[-1] if under else n - 1

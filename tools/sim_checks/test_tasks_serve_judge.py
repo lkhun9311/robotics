@@ -323,3 +323,39 @@ def test_speeds_use_the_measured_interval():
             cup[-100:, 4:8] = (np.cos(step / 2), 0.0, 0.0, np.sin(step / 2))
         v = sj.judge(cup, shots, button, contacts, GEO, DT)
         assert v.failed == ["served"], (column, v)
+
+
+def test_the_clock_and_not_the_nominal_interval_decides_whether_the_hold_fits():
+    # 2000 samples at a nominal 0.001 s look one interval short, but the clock spans just over two seconds.
+    cup, shots, button, _ = _good()
+    n, dt = 2000, 0.001
+    still = {name: np.repeat(a[:1], n, axis=0) for name, a in {"cup": cup, "button": button, **shots}.items()}
+    for a in still.values():
+        a[:, 0] = np.arange(n) * 0.0010006
+    c, b = still.pop("cup"), still.pop("button")
+    v = sj.judge(c, still, b, [[] for _ in range(n)], GEO, dt)
+    assert v.verdict == "FAIL" and "served" in v.failed, v
+
+
+def test_a_cup_on_its_side_under_the_spout_is_not_placed_without_a_press():
+    cup, shots, button, contacts = _good()
+    button[:, 1] = 0.0
+    a = np.pi / 2
+    cup[200:600, 4:8] = (np.cos(a / 2), np.sin(a / 2), 0.0, 0.0)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert {"placed", "pressed"} <= set(v.failed), v
+
+
+def test_an_empty_stream_is_inconclusive():
+    cup, shots, button, _ = _good()
+    empty = {n: s[:0] for n, s in shots.items()}
+    assert sj.judge(cup[:0], empty, button[:0], [], GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_shots_in_the_cup_as_the_plate_opens_are_not_brewed():
+    cup, shots, button, contacts = _good()
+    first = int(np.flatnonzero(button[:, 1] > GEO.close_travel)[0])
+    for s in shots.values():
+        s[first:450, 1:4] = s[450, 1:4]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "brewed" in v.failed, v
