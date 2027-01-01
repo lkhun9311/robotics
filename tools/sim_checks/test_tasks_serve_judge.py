@@ -146,3 +146,35 @@ def test_a_quaternion_that_is_not_a_rotation_is_inconclusive():
     bad = {k: v.copy() for k, v in shots.items()}
     bad["shot_05"][40, 4:8] = (2.0, 0.0, 0.0, 0.0)
     assert sj.judge(cup, bad, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+
+
+def test_touching_the_empty_stand_is_not_touching_the_cup():
+    from tasks import espresso_serve as es
+
+    model = es.build()
+    cup_geoms = [model.geom(g).name for g in range(model.ngeom) if model.geom(g).name.startswith(es.CUP_PREFIX)]
+    assert cup_geoms and all(model.body(model.geom_bodyid[model.geom(n).id]).name == es.CUP for n in cup_geoms)
+
+
+def test_a_cup_never_taken_from_the_tray_is_not_brewed_or_carried():
+    cup, shots, button, contacts = _good()
+    for i in range(560, 700):
+        contacts[i] = []
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert {"brewed", "carried"} <= set(v.failed), v
+
+
+def test_a_cup_that_turns_early_in_the_hold_is_not_served():
+    cup, shots, button, contacts = _good()
+    t = cup[:, 0]
+    a = np.clip(0.2 * (t - t[-200]), 0.0, 0.2)  # turns 0.2 rad in the first second of the hold, then stops
+    cup[-200:, 4:8] = np.stack([np.cos(a[-200:] / 2), 0 * a[-200:], 0 * a[-200:], np.sin(a[-200:] / 2)], 1)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
+
+
+def test_inputs_that_are_not_streams_are_inconclusive():
+    cup, shots, button, contacts = _good()
+    assert sj.judge(3.0, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    assert sj.judge(cup, shots, object(), contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    assert sj.judge(cup, shots, button, None, GEO, DT).verdict == "INCONCLUSIVE"

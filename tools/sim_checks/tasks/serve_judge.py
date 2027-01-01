@@ -31,6 +31,7 @@ HOLD_S = 2.0
 SETTLE_S = 0.5
 SETTLE_SPEED = 0.005  # m/s
 SETTLE_TURN = 0.05  # rad/s
+HOLD_TURN = np.radians(1.0)  # How far it may turn through the hold.
 HOLD_DRIFT = 0.002  # m
 UPRIGHT = np.radians(8.0)  # The largest tilt of an upright cup.
 PLACE_TOL = 0.012  # m, how far the cup's axis may stand from the spout's.
@@ -95,6 +96,12 @@ def _gripper_on_cup(pairs, geo):
     return False
 
 
+def _angle(q1, q2):
+    """The rotation angle between unit quaternions, row by row (q2 may be one row)."""
+    dots = np.abs(np.sum(q1 * q2, axis=1))
+    return 2 * np.arccos(np.clip(dots, -1.0, 1.0))
+
+
 def _unit(stream):
     """True when every quaternion of a pose stream has a norm near one, so a rotation can be read from it."""
     return bool(np.all(np.abs(np.linalg.norm(stream[:, 4:8], axis=1) - 1.0) < 1e-3))
@@ -105,12 +112,18 @@ def _bad(stream, n, width):
 
 
 def judge(cup, shots, button, contacts, geo, dt):
-    cup = np.asarray(cup, dtype=float)
-    button = np.asarray(button, dtype=float)
-    shot_list = [np.asarray(s, dtype=float) for _, s in sorted(shots.items())]
-    n = len(cup)
+    try:
+        cup = np.asarray(cup, dtype=float)
+        button = np.asarray(button, dtype=float)
+        shot_list = [np.asarray(s, dtype=float) for _, s in sorted(shots.items())]
+        contacts = list(contacts)
+    except (TypeError, ValueError, AttributeError):
+        return Verdict("INCONCLUSIVE", detail={"reason": "a stream is not an array"})
     hold_n = int(round(HOLD_S / dt))
-    if (cup.ndim != 2 or n < hold_n + 2 or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
+    if cup.ndim != 2:
+        return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
+    n = len(cup)
+    if (n < hold_n + 2 or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
             or not np.array_equal(button[:, 0], cup[:, 0])
@@ -158,9 +171,10 @@ def judge(cup, shots, button, contacts, geo, dt):
         last = under[-1] if under else n - 1
 
     # brewed: counted when the gripper next touches the cup after the gate closed (or at the end).
+    # With no such touch the cup was never taken from the tray, so nothing was brewed into a cup that was carried.
     after = np.flatnonzero(touched[last + 1:]) if len(opened) else np.array([], dtype=int)
-    at = int(last + 1 + after[0]) if len(after) else n - 1
-    brewed_in = _inside(cup[at], shot_rows[at], geo)
+    at = int(last + 1 + after[0]) if len(after) else None
+    brewed_in = _inside(cup[at], shot_rows[at], geo) if at is not None else np.zeros(len(shot_list), dtype=bool)
     detail["brewed"] = int(brewed_in.sum())
     if brewed_in.sum() < BREW_MIN * len(shot_list):
         failed.append("brewed")
@@ -180,14 +194,14 @@ def judge(cup, shots, button, contacts, geo, dt):
     drift = np.linalg.norm(hold[:, 1:4] - hold[0, 1:4], axis=1).max()
     settle = cup[-int(round(SETTLE_S / dt)):]
     speed = np.linalg.norm(np.diff(settle[:, 1:4], axis=0), axis=1).max() / dt
-    dots = np.abs(np.sum(settle[1:, 4:8] * settle[:-1, 4:8], axis=1)) / (
-        np.linalg.norm(settle[1:, 4:8], axis=1) * np.linalg.norm(settle[:-1, 4:8], axis=1))
-    turn = float((2 * np.arccos(np.clip(dots, -1.0, 1.0))).max() / dt)
-    detail["settle_turn"] = turn
+    settle_turn = float(_angle(settle[1:, 4:8], settle[:-1, 4:8]).max() / dt)
+    # Through the whole hold, the cup may turn no more than HOLD_TURN from where the hold began.
+    hold_turn = float(_angle(hold[:, 4:8], hold[:1, 4:8]).max())
+    detail["settle_turn"], detail["hold_turn"] = settle_turn, hold_turn
     detail["serve_offset_max"] = float(off.max())
     if not (off.max() <= SERVE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
             and not touched[-hold_n:].any() and drift <= HOLD_DRIFT and speed <= SETTLE_SPEED
-            and turn <= SETTLE_TURN):
+            and settle_turn <= SETTLE_TURN and hold_turn <= HOLD_TURN):
         failed.append("served")
 
     return Verdict("FAIL" if failed else "PASS", failed, detail)

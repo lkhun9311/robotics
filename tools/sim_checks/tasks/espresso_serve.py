@@ -153,8 +153,8 @@ def build(seed=Seed(), *, cup_start=None):
     btn.add_geom(name="gate_plate", type=box, size=list(GATE_HALF), pos=plate.tolist(), rgba=steel, mass=0.01,
                  friction=[0.2, 0.005, 0.0001], contype=2, conaffinity=2)
 
-    # The cup stand, the pass shelf and the board.
-    for name, (x, y) in (("cup_stand", lay.cup), ("pass_shelf", lay.board)):
+    # The cup stand, the pass shelf and the board; no fixed geom takes the cup prefix, which the judge reads.
+    for name, (x, y) in (("stand", lay.cup), ("pass_shelf", lay.board)):
         world.add_geom(name=name, type=box, size=[0.06, 0.06, PLAT_Z / 2], pos=[x, y, PLAT_Z / 2], rgba=dark,
                        friction=STEEL, contype=3, conaffinity=3)
     b_yaw = float(np.arctan2(lay.board[1], lay.board[0]))
