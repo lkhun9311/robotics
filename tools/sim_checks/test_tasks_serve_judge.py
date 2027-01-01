@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The brew and serve judge (#126) on synthetic streams, without a simulation."""
+import numpy as np
+
+from tasks import serve_judge as sj
+
+DT = 0.01
+GEO = sj.Geometry(spout=(0.0, 0.6), board=(0.4, 0.3), plat_z=0.17, board_top=0.182, cup_inner_r=0.029,
+                  cup_floor=0.01, cup_rim=0.09, cup_prefix="cup_", start=(-0.3, 0.4), open_travel=0.0175)
+N = 1000  # 10 s
+UP = (1.0, 0.0, 0.0, 0.0)
+
+
+def _good():
+    """A run that passes: on the stand, under the spout from 2 s, pressed 4-5 s, on the board from 7 s."""
+    t = np.arange(N) * DT
+    cup = np.zeros((N, 8))
+    cup[:, 0] = t
+    cup[:, 4:8] = UP
+    cup[:, 1:4] = (-0.3, 0.4, 0.17)
+    cup[200:600, 1:4] = (0.0, 0.6, 0.17)
+    cup[600:700, 1:4] = (0.2, 0.45, 0.2)
+    cup[700:, 1:4] = (0.4, 0.3, 0.182)
+    button = np.stack([t, np.where((t >= 4) & (t < 5), 0.02, 0.0)], 1)
+    shots = {}
+    for k in range(10):
+        s = np.zeros((N, 8))
+        s[:, 0] = t
+        s[:, 4:8] = UP
+        s[:, 1:4] = (0.0, 0.6, 0.3)  # in the tube
+        s[450:, 1:4] = cup[450:, 1:4] + (0.002 * k - 0.01, 0.0, 0.015)  # in the cup
+        shots[f"shot_{k:02d}"] = s
+    contacts = [[] for _ in range(N)]
+    for i in list(range(150, 200)) + list(range(560, 700)):
+        contacts[i] = [("gripper/left_pad", "cup_wall0", None, None)]
+    return cup, shots, button, contacts
+
+
+def test_a_good_run_passes():
+    v = sj.judge(*_good(), GEO, DT)
+    assert v.verdict == "PASS", v
+
+
+def test_no_press_fails_pressed_and_brewed():
+    cup, shots, button, contacts = _good()
+    button[:, 1] = 0.01  # pushed, but not far enough to open the gate
+    for s in shots.values():
+        s[:, 1:4] = (0.0, 0.6, 0.3)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert {"pressed", "brewed"} <= set(v.failed), v
+
+
+def test_a_cup_held_under_the_spout_is_not_placed():
+    cup, shots, button, contacts = _good()
+    for i in range(390, 510):
+        contacts[i] = [("cup_wall3", "gripper/right_pad", None, None)]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "placed" in v.failed, v
+
+
+def test_a_spill_fails_carried():
+    cup, shots, button, contacts = _good()
+    for k, s in enumerate(shots.values()):
+        if k < 3:
+            s[650:, 1:4] = (0.2, 0.45, 0.0)  # on the floor
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["carried"], v
+
+
+def test_a_cup_still_held_on_the_board_is_not_served():
+    cup, shots, button, contacts = _good()
+    contacts[-1] = [("gripper/left_pad", "cup_wall0", None, None)]
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert v.failed == ["served"], v
+
+
+def test_a_tilted_cup_is_not_served():
+    cup, shots, button, contacts = _good()
+    a = np.radians(12.0)
+    cup[700:, 4:8] = (np.cos(a / 2), np.sin(a / 2), 0.0, 0.0)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "served" in v.failed, v
+
+
+def test_a_cup_spawned_full_under_the_spout_fails_started():
+    cup, shots, button, contacts = _good()
+    cup[:200, 1:4] = (0.0, 0.6, 0.17)
+    v = sj.judge(cup, shots, button, contacts, GEO, DT)
+    assert "started" in v.failed, v
+
+
+def test_uneven_or_short_streams_are_inconclusive():
+    cup, shots, button, contacts = _good()
+    assert sj.judge(cup[:100], shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    bad = cup.copy()
+    bad[5, 0] += 0.003
+    assert sj.judge(bad, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    nan = cup.copy()
+    nan[9, 2] = np.nan
+    assert sj.judge(nan, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"

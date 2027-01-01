@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Judge of brew and serve (#126), from the cup's and the shots' pose streams, the button joint and contacts only.
+
+The inputs are the (t, x, y, z, qw, qx, qy, qz) samples of the cup's and each shot's free joint, the (t, position)
+samples of the button joint, the contact pairs of each sample and the fixed geometry of the scene.
+Nothing about the arm's commands or the script is read, so a verdict cannot come from what the controller meant to do.
+
+The cup's frame has its origin at the centre of the outside of its base and z up.
+A shot is in the cup when, in the cup's frame, it is inside the inner radius and between the floor and the rim.
+The gripper is any geom whose name starts with "gripper/".
+
+Stages, in order; PASS needs every one:
+- started: at the first sample the cup is on its stand, away from the spout, no shot is in it and the button is out;
+- placed: the cup stood under the spout, upright, on the tray and untouched by the gripper, from before the button
+  first opened the gate until the gate closed again;
+- pressed: the button travelled far enough to open the gate;
+- brewed: when the gripper next touched the cup after the gate closed, at least BREW_MIN of the shots were in it;
+- carried: at the end, at least CARRY_MIN of the shots that were in the cup then are still in it;
+- served: through the final HOLD_S the cup is on the board near its centre, upright, untouched by the gripper and at
+  rest.
+INCONCLUSIVE means the streams cannot be judged: malformed, not finite, uneven, or shorter than the hold.
+FAIL names each stage that did not hold.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+HOLD_S = 2.0
+SETTLE_S = 0.5
+SETTLE_SPEED = 0.005  # m/s
+HOLD_DRIFT = 0.002  # m
+UPRIGHT = np.radians(8.0)  # The largest tilt of an upright cup.
+PLACE_TOL = 0.012  # m, how far the cup's axis may stand from the spout's.
+SERVE_TOL = 0.035  # m, how far the cup's axis may stand from the board's centre.
+REST_TOL = 0.004  # m, how far above a surface the cup's base may be and still stand on it.
+START_AWAY = 0.10  # m, how far from the spout the cup must start.
+START_TOL = 0.01  # m, how far from its stand's centre the cup may start.
+BUTTON_OUT = 0.002  # m of travel below which the button counts as out.
+BREW_MIN = 0.8
+CARRY_MIN = 0.9
+GRIPPER = "gripper/"
+
+STAGES = ("started", "placed", "pressed", "brewed", "carried", "served")
+
+
+@dataclass(frozen=True)
+class Geometry:
+    spout: tuple  # (x, y) of the tube's axis.
+    board: tuple  # (x, y) of the board's centre.
+    plat_z: float  # The top of the drip tray.
+    board_top: float
+    cup_inner_r: float
+    cup_floor: float  # The inside floor's height in the cup frame.
+    cup_rim: float  # The rim's height in the cup frame.
+    cup_prefix: str
+    start: tuple  # (x, y) of the cup stand's centre.
+    open_travel: float  # Button travel at which the gate no longer covers the tube.
+
+
+@dataclass
+class Verdict:
+    verdict: str
+    failed: list = field(default_factory=list)
+    detail: dict = field(default_factory=dict)
+
+
+def _mat(q):
+    w, x, y, z = q / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def _tilt(q):
+    return float(np.arccos(np.clip(_mat(q)[2, 2], -1.0, 1.0)))
+
+
+def _inside(cup_row, shot_rows, geo):
+    """Per shot, True when it is in the cup at this sample."""
+    pos, m = cup_row[1:4], _mat(cup_row[4:8])
+    local = (shot_rows[:, 1:4] - pos) @ m
+    r = np.hypot(local[:, 0], local[:, 1])
+    return (r < geo.cup_inner_r) & (local[:, 2] > geo.cup_floor - 0.001) & (local[:, 2] < geo.cup_rim)
+
+
+def _gripper_on_cup(pairs, geo):
+    for a, b, *_ in pairs:
+        if (a.startswith(GRIPPER) and b.startswith(geo.cup_prefix)) or (
+                b.startswith(GRIPPER) and a.startswith(geo.cup_prefix)):
+            return True
+    return False
+
+
+def _bad(stream, n, width):
+    return stream.ndim != 2 or stream.shape != (n, width) or not np.all(np.isfinite(stream))
+
+
+def judge(cup, shots, button, contacts, geo, dt):
+    cup = np.asarray(cup, dtype=float)
+    button = np.asarray(button, dtype=float)
+    shot_list = [np.asarray(s, dtype=float) for _, s in sorted(shots.items())]
+    n = len(cup)
+    hold_n = int(round(HOLD_S / dt))
+    if (cup.ndim != 2 or n < hold_n + 2 or _bad(cup, n, 8) or _bad(button, n, 2) or len(contacts) != n
+            or not shot_list or any(_bad(s, n, 8) for s in shot_list)
+            or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)):
+        return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
+    shot_rows = np.stack(shot_list, axis=1)  # (n, shots, 8)
+    touched = np.array([_gripper_on_cup(c, geo) for c in contacts])
+    travel = button[:, 1]
+    gate_open = travel >= geo.open_travel
+    spout, board, start = np.array(geo.spout), np.array(geo.board), np.array(geo.start)
+    failed, detail = [], {}
+
+    # started
+    c0 = cup[0]
+    ok = (np.linalg.norm(c0[1:3] - start) <= START_TOL and np.linalg.norm(c0[1:3] - spout) >= START_AWAY
+          and not _inside(c0, shot_rows[0], geo).any() and travel[0] <= BUTTON_OUT)
+    if not ok:
+        failed.append("started")
+
+    # pressed
+    opened = np.flatnonzero(gate_open)
+    detail["max_travel"] = float(travel.max())
+    if not len(opened):
+        failed.append("pressed")
+    # placed: the cup stands under the spout from just before the gate opens until it closes.
+    if len(opened):
+        first, last = int(opened[0]), int(opened[-1])
+        window = slice(max(0, first - int(round(0.2 / dt))), last + 1)
+        off = np.linalg.norm(cup[window, 1:3] - spout, axis=1)
+        tilt = np.array([_tilt(r[4:8]) for r in cup[window]])
+        base = cup[window, 3] - geo.plat_z
+        detail["place_offset_max"] = float(off.max())
+        if not (off.max() <= PLACE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
+                and not touched[window].any()):
+            failed.append("placed")
+    else:
+        # With no flow there is no window; the cup must still have stood under the spout at some point.
+        under = [i for i in range(n) if np.linalg.norm(cup[i, 1:3] - spout) <= PLACE_TOL
+                 and abs(cup[i, 3] - geo.plat_z) <= REST_TOL and not touched[i]]
+        if not under:
+            failed.append("placed")
+        last = under[-1] if under else n - 1
+
+    # brewed: counted when the gripper next touches the cup after the gate closed (or at the end).
+    after = np.flatnonzero(touched[last + 1:]) if len(opened) else np.array([], dtype=int)
+    at = int(last + 1 + after[0]) if len(after) else n - 1
+    brewed_in = _inside(cup[at], shot_rows[at], geo)
+    detail["brewed"] = int(brewed_in.sum())
+    if brewed_in.sum() < BREW_MIN * len(shot_list):
+        failed.append("brewed")
+
+    # carried: the brewed shots still in the cup at the end.
+    end_in = _inside(cup[-1], shot_rows[-1], geo)
+    kept = int((end_in & brewed_in).sum())
+    detail["kept"] = kept
+    if not brewed_in.any() or kept < CARRY_MIN * brewed_in.sum():
+        failed.append("carried")
+
+    # served
+    hold = cup[-hold_n:]
+    off = np.linalg.norm(hold[:, 1:3] - board, axis=1)
+    tilt = np.array([_tilt(r[4:8]) for r in hold])
+    base = hold[:, 3] - geo.board_top
+    drift = np.linalg.norm(hold[:, 1:4] - hold[0, 1:4], axis=1).max()
+    settle = cup[-int(round(SETTLE_S / dt)):]
+    speed = np.linalg.norm(np.diff(settle[:, 1:4], axis=0), axis=1).max() / dt
+    detail["serve_offset_max"] = float(off.max())
+    if not (off.max() <= SERVE_TOL and tilt.max() <= UPRIGHT and np.all(np.abs(base) <= REST_TOL)
+            and not touched[-hold_n:].any() and drift <= HOLD_DRIFT and speed <= SETTLE_SPEED):
+        failed.append("served")
+
+    return Verdict("FAIL" if failed else "PASS", failed, detail)
