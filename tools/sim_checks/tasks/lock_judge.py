@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Judge of the portafilter lock (#124), from the portafilter's own pose stream and contacts only.
+"""Judge of the portafilter lock (#124), from the simulator's state only.
 
 The inputs are the (t, x, y, z, qw, qx, qy, qz) samples of the portafilter's free joint, the contact pairs of each
-sample and the fixed geometry of the head.
+sample, the gasket's compression, the load the gripper puts on the portafilter and the fixed geometry of the head.
 Nothing about the arm's commands or the script is read, so a verdict cannot come from what the controller meant to do.
 
 The portafilter's frame has its origin at the centre of the rim top and its x axis along the handle.
@@ -18,7 +18,9 @@ PASS needs every condition in CONDITIONS:
 - supported: through the final HOLD_S a lug is in contact with a retaining ledge, so it is held and not hanging;
 - released: through the final HOLD_S nothing but the head touches the portafilter;
 - settled: through the final HOLD_S it stays put, and in the last SETTLE_S it is at rest;
-- tight: from the moment it is let go it does not shift, turn or tip, so the head clamps it and it does not rattle.
+- tight: from the moment it is let go it does not shift, turn or tip, so the head clamps it and it does not rattle;
+- clamped: through the final HOLD_S the squeezed gasket pushes back with at least CLAMP_MIN;
+- within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
 INCONCLUSIVE means the stream cannot be judged: malformed, not finite, uneven, or shorter than the hold.
 FAIL names each condition that did not hold.
 """
@@ -34,27 +36,31 @@ HOLD_DRIFT = 0.001  # m, how far it may move through the hold.
 HOLD_TURN = np.radians(1.0)  # How far it may turn through the hold.
 OUTSIDE_BELOW = 0.03  # m, how far below the gasket face the rim must start.
 INSERT_DEPTH = 0.003  # m, the deepest the rim may sit below the gasket face and still count as inserted.
-INSERT_ANGLE = np.radians(10.0)  # The notch leaves the lugs about 10.4 degrees either way; this keeps them inside.
+INSERT_ANGLE = np.radians(2.0)  # The notch leaves the lugs about 2.4 degrees either way; this keeps them inside.
 KEEP_DEPTH = 0.006  # m: below this the lugs are under the ledges' level and the turn no longer holds anything.
 # m, the rim's depth range when the ledges clamp it: above the gasket's rest face, so the gasket is squeezed.
-LOCK_DEPTH = (0.0005, 0.002)
+LOCK_DEPTH = (0.0005, 0.0012)
 LOCK_LATERAL = 0.001  # m, how far off the axis a clamped rim may sit.
 LOCK_TILT = np.radians(1.0)  # How far it may tip from the insert on, through the turn and the lock.
 # From the last touch of anything but the head, a clamped portafilter neither shifts, turns nor tips.
 TIGHT_SHIFT = 0.0003  # m
 TIGHT_TURN = np.radians(0.5)
 TIGHT_TILT = np.radians(0.5)
-# The lugs stay wholly under the ledges while the handle is within this of the lock angle (60 degree turn,
-# 31 degree half notch, 18.7 degree half lug).
-LOCK_ANGLE = np.radians(8.0)
-LATERAL = 0.004  # m: the rim's clearance inside the ledges is 1.4 mm.
+# At the lock angle (40 degree turn, 22 degree half notch, 19.6 degree half lug) 96 percent of a lug is on its ledge.
+LOCK_ANGLE = np.radians(3.0)
+# N: a commercial machine is tightened with 15 to 25 N m (EP 4491071 A1), about 2000 N on the gasket.
+CLAMP_MIN = 1500.0
+# The 2F-85's limits on an external load: N along each axis and N m about each axis.
+RATED_FORCE, RATED_MOMENT = 50.0, 5.0
+LATERAL = 0.004  # m: the rim's clearance inside the ledges is under 1 mm.
 TILT = np.radians(6.0)
 LUG = "lug"  # The name of a portafilter lug geom, after the portafilter prefix.
 LEDGE = "ledge"  # The name of a retaining ledge geom, after the head prefix.
 DT_REL_TOL = 1e-6
 QUAT_NORM_TOL = 1e-6
 
-CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "released", "settled", "tight")
+CONDITIONS = ("started_outside", "inserted", "kept_in", "locked", "supported", "released", "settled", "tight",
+              "clamped", "within_rating")
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,7 @@ class Head:
     lock: float  # rad, the handle yaw with the lugs on the ledges.
     prefix: str  # The name prefix of every head geom.
     pf_prefix: str  # The name prefix of every portafilter geom.
+    gasket_k: float  # N/m, the gasket's stiffness, which turns its compression into the clamping force.
 
 
 @dataclass
@@ -116,7 +123,17 @@ def _supported(sample, head):
     return False
 
 
-def judge(stream, contacts, head, sample_dt):
+def _matrix(x, n, width):
+    """x as an (n, width) float array of finite numbers, or None."""
+    try:
+        a = np.ma.filled(np.ma.asarray(x, dtype=float), np.nan)
+    except (TypeError, ValueError):
+        return None
+    return a if a.shape == (n, width) and np.isfinite(a).all() else None
+
+
+def judge(stream, contacts, gasket, load, head, sample_dt):
+    """The verdict; gasket is (t, compression in m) and load is (t, force, moment) of the gripper, one row a sample."""
     try:
         dt = float(sample_dt)
     except (TypeError, ValueError):
@@ -136,6 +153,11 @@ def judge(stream, contacts, head, sample_dt):
     t, pos, quat = s[:, 0], s[:, 1:4], s[:, 4:8]
     if np.abs(np.diff(t) - dt).max() > DT_REL_TOL * dt:
         return Verdict("INCONCLUSIVE", ("uneven_samples",))
+    gasket, load = _matrix(gasket, len(s), 2), _matrix(load, len(s), 7)
+    if gasket is None or load is None:
+        return Verdict("INCONCLUSIVE", ("malformed_forces",))
+    if not (np.array_equal(gasket[:, 0], t) and np.array_equal(load[:, 0], t)):
+        return Verdict("INCONCLUSIVE", ("different_clocks",))
     if np.abs(np.linalg.norm(quat, axis=1) - 1.0).max() > QUAT_NORM_TOL:
         return Verdict("INCONCLUSIVE", ("not_unit_quaternion",))
     quat = quat / np.linalg.norm(quat, axis=1, keepdims=True)
@@ -168,7 +190,11 @@ def judge(stream, contacts, head, sample_dt):
     free = slice(min(foreign[-1] + 1 if foreign else 0, w.start), len(s))
     shifted = float(np.linalg.norm(pos[free] - pos[free.start], axis=1).max())
     free_turn = float((2.0 * np.arccos(np.clip(np.abs(quat[free] @ quat[free.start]), 0.0, 1.0))).max())
+    clamp = gasket[w, 1] * head.gasket_k
     metrics = {
+        "clamp_force_n": float(clamp.min()),
+        "gripper_force_n": float(np.abs(load[:, 1:4]).max()),
+        "gripper_moment_nm": float(np.abs(load[:, 4:]).max()),
         "free_shift_m": shifted,
         "free_turn_rad": free_turn,
         "free_tilt_rad": float(tilt[free].max()),
@@ -198,6 +224,8 @@ def judge(stream, contacts, head, sample_dt):
         "settled": drift <= HOLD_DRIFT and turned <= HOLD_TURN and metrics["tail_speed_mps"] < SETTLE_SPEED
         and metrics["tail_turn_radps"] < SETTLE_TURN,
         "tight": shifted <= TIGHT_SHIFT and free_turn <= TIGHT_TURN and metrics["free_tilt_rad"] <= TIGHT_TILT,
+        "clamped": bool((clamp >= CLAMP_MIN).all()),
+        "within_rating": metrics["gripper_force_n"] <= RATED_FORCE and metrics["gripper_moment_nm"] <= RATED_MOMENT,
     }
     failed = tuple(k for k in CONDITIONS if not held[k])
     return Verdict("FAIL" if failed else "PASS", failed, metrics)

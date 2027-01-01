@@ -32,29 +32,69 @@ def test_only_contact_can_hold_the_portafilter():
     for part in ("gasket", "ledge", "chamfer", "stop", "wall"):
         assert any(n.startswith(el.HEAD_PREFIX + part) for n in head), part
     bodies = {n: model.body(model.geom_bodyid[model.geom(n).id]).name for n in head}
-    assert bodies.pop(el.HEAD_PREFIX + "gasket") == "gasket" and set(bodies.values()) == {"grouphead"}
-    # The gasket gives on its spring alone, and no actuator reaches it.
-    j = model.joint("gasket")
-    assert model.jnt_stiffness[j.id] == el.GASKET_K and all(model.actuator_trnid[a][0] != j.id for a in range(model.nu))
+    assert bodies.pop(el.HEAD_PREFIX + "gasket") == "gasket"
+    on_ring = {n for n, b in bodies.items() if b == "clampring"}
+    assert on_ring == {n for n in bodies if n.startswith((el.HEAD_PREFIX + "ledge", el.HEAD_PREFIX + "chamfer"))}
+    assert {b for n, b in bodies.items() if n not in on_ring} == {"grouphead"}
+    # The gasket gives on its spring alone, and the one actuator beyond the robot's lifts the clamp ring.
+    gasket, ring = model.joint(el.GASKET_JOINT).id, model.joint(el.CLAMP_JOINT).id
+    assert model.jnt_stiffness[gasket] == el.GASKET_K
+    driven = {model.actuator(a).name: model.actuator_trnid[a][0] for a in range(model.nu)}
+    assert gasket not in driven.values() and [n for n, j in driven.items() if j == ring] == [el.CLAMP_ACTUATOR]
 
 
-def test_the_lock_tolerance_keeps_the_lugs_under_the_ledges():
-    lug_half = np.arctan2(el.LUG_HALF[0], el.LUG_R)
-    # At the edge of the tolerance the lug's near edge has just passed the notch edge.
-    assert np.radians(el.ROT_DEG) - el.NOTCH_HALF - lug_half >= lock_judge.LOCK_ANGLE
-    # Inside the insert tolerance the lug's widest point, at its inner corner, still clears the notch.
-    inner_half = np.arctan2(el.LUG_HALF[0], el.LUG_R - el.LUG_HALF[1])
-    assert inner_half + lock_judge.INSERT_ANGLE <= el.NOTCH_HALF
-    assert el.LEDGE_IN - (el.RIM_R + el.RIM_HALF[0]) <= lock_judge.LATERAL
+def test_the_lock_tolerance_keeps_the_lugs_over_the_ledges():
+    half, notch, turn = el.LUG_ANGLE, el.NOTCH_HALF, np.radians(el.ROT_DEG)
+    # At the lock angle at most a twentieth of each lug is still over the notch.
+    assert notch - (turn - half) <= 2 * half / 20
+    # Inside the insert tolerance the lugs clear the notch.
+    assert half + lock_judge.INSERT_ANGLE <= notch
+    # The body fits the bore with less room than the judge's lateral tolerance.
+    assert 0 < el.RING_BORE - (el.RIM_R + el.RIM_HALF[0]) < lock_judge.LOCK_LATERAL
+
+
+def test_the_sizes_are_those_measured_on_e61_parts():
+    assert 2 * (el.RIM_R + el.RIM_HALF[0]) == pytest.approx(0.073, abs=1e-4)
+    assert 2 * el.LUG_OUT == pytest.approx(0.0825, abs=1e-4)
+    assert 2 * el.LUG_OUT * np.sin(el.LUG_ANGLE) == pytest.approx(0.027, abs=1e-3)
+    assert 2 * el.LUG_HALF[2] == pytest.approx(0.0065) and -(el.LUG_Z + el.LUG_HALF[2]) == pytest.approx(0.0034)
+    assert el.ROT_DEG == 40.0
+
+
+def test_the_machine_clamps_only_what_has_stayed_in_place():
+    seed = el.SEEDS[0]
+    lay = el.layout(seed)
+
+    def pose(yaw):
+        return {el.PF: np.array([*lay.centre, *el.quat_of(el.rot_z(yaw))])}
+
+    machine = el.Machine(seed)
+    assert all(machine.act(t, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0 for t in np.arange(0.0, 3.0, 0.01))
+    # Passing through the lock angle for less than SENSE_S does not start the motor.
+    assert machine.act(3.0, pose(lay.lock))[el.CLAMP_ACTUATOR] == 0.0
+    assert machine.act(3.1, pose(lay.insert))[el.CLAMP_ACTUATOR] == 0.0
+    force = [machine.act(t, pose(lay.lock))[el.CLAMP_ACTUATOR] for t in np.arange(4.0, 7.0, 0.01)]
+    assert force[10] == 0.0 and force[-1] == el.CLAMP_FORCE and np.all(np.diff(force) >= 0)
 
 
 @pytest.mark.parametrize("seed", el.SEEDS, ids=[f"seed{i}" for i in range(len(el.SEEDS))])
 def test_the_expert_locks_the_portafilter(seed):
-    _, episode = el.run(seed)
+    model, episode = el.run(seed)
     assert episode.error is None
     assert episode.audit.clean(), episode.audit
     v = el.verdict(seed, episode)
     assert v.verdict == "PASS", v
+    # While the arm holds the portafilter still in the air, the recorded load is its weight, upwards.
+    still = (episode.load[:, 0] > 8.9) & (episode.load[:, 0] < 9.1)
+    weight = model.body_mass[model.body(el.PF).id] * 9.81
+    assert episode.load[still, 1:4].mean(axis=0) == pytest.approx([0.0, 0.0, weight], abs=0.3)
+    # Nothing touches the portafilter but the gripper on the way round, so the turn is a turn and nothing else.
+    yaw, tilt = lock_judge._frames(episode.stream[el.PF][:, 4:8])
+    lay = el.layout(seed)
+    turned = np.abs(lock_judge._wrap(yaw - lay.insert))
+    at_head = episode.stream[el.PF][:, 3] > lay.centre[2] - 0.001
+    turning = at_head & (turned > np.radians(1)) & (turned < np.radians(39))
+    assert turning.any() and np.degrees(tilt[turning].max()) < 0.1
 
 
 @pytest.mark.parametrize("name", el.CONTROLS)

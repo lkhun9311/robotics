@@ -588,3 +588,50 @@ def test_named_joints_are_recorded_each_sample():
 def test_a_free_joint_is_refused_as_a_recorded_joint():
     with pytest.raises(ValueError):
         harness.run(_scene_with_a_slider(), Hold(), objects=[], joints=["cube"], seconds=0.1)
+
+
+def _scene_with_a_motor():
+    import mujoco
+
+    spec = gripper.task_spec()
+    body = spec.worldbody.add_body(name="cube", pos=[0.3, 0.45, HALF])
+    body.add_freejoint(name="cube")
+    body.add_geom(name="cube", type=mujoco.mjtGeom.mjGEOM_BOX, size=[HALF] * 3, mass=0.05)
+    key = spec.worldbody.add_body(name="key", pos=[-0.4, 0.4, 0.2])
+    key.add_joint(name="key", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0], stiffness=50.0, damping=2.0)
+    key.add_geom(name="key", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.01] * 3, mass=0.02, contype=0, conaffinity=0)
+    spec.add_actuator(name="motor", target="key", trntype=mujoco.mjtTrn.mjTRN_JOINT).gainprm[0] = 1.0
+    return spec.compile()
+
+
+class Motor:
+    def __init__(self, **controls):
+        self.controls = controls
+
+    def act(self, t, objects):
+        objects["cube"][:] = 0.0  # A copy, so this reaches nothing.
+        return self.controls
+
+
+def test_the_machine_drives_its_own_actuator_and_the_audit_stays_clean():
+    episode = harness.run(_scene_with_a_motor(), Hold(), objects=["cube"], joints=["key"], seconds=1.0,
+                          machine=Motor(motor=0.5))
+    assert episode.error is None and episode.audit.clean(), episode.audit
+    assert episode.joints["key"][-1, 1] == pytest.approx(0.01, rel=0.02)  # 0.5 N on a 50 N/m spring
+    assert episode.stream["cube"][-1, 1] == pytest.approx(0.3, abs=1e-4)
+
+
+@pytest.mark.parametrize("name", ["elbow", gripper.ACTUATOR, "no_such_actuator"])
+def test_the_machine_cannot_drive_the_robot(name):
+    episode = harness.run(_scene_with_a_motor(), Hold(), objects=["cube"], seconds=0.1, machine=Motor(**{name: 1.0}))
+    assert episode.error is not None and episode.error.startswith("machine raised")
+    assert len(episode.stream["cube"]) == 1  # nothing was simulated with it
+
+
+def test_a_control_of_the_scene_that_the_machine_did_not_set_is_seen():
+    def tamper(model, data, step):
+        data.ctrl[model.actuator("motor").id] = 1.0
+
+    episode = harness.run(_scene_with_a_motor(), Hold(), objects=["cube"], seconds=0.1, machine=Motor(motor=0.5),
+                          tamper=tamper)
+    assert episode.audit.ctrl_mismatch > 0
