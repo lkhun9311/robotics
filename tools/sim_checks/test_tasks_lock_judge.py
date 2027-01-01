@@ -236,6 +236,10 @@ def test_a_brush_of_the_gasket_before_the_lock_does_not_start_the_tightness_chec
     gasket[700, 1] = 0.0008
     v = _judge(s, c, DT, gasket=gasket)
     assert v.verdict == "PASS", v
+    # Nor does a gasket that stays squeezed from there on but does not touch the portafilter until the lock.
+    gasket[700:, 1] = 0.0008
+    v = _judge(s, c, DT, gasket=gasket)
+    assert v.verdict == "PASS", v
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["roll", "pitch", "yaw"])

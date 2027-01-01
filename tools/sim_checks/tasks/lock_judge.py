@@ -203,15 +203,17 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
     unsupported = [i for i in range(w.start, len(s)) if not _supported(contacts[i], head)]
     foreign = [i for i in range(len(s)) if _foreign(contacts[i], head)]
     # The last touched sample is the reference, so a jump as the jaws let go counts.
-    # A clamp that holds at the end began where its force last rose over the limit, so an earlier brush is no start.
-    slack = np.flatnonzero(gasket[:, 1] * head.gasket_k < CLAMP_MIN)
+    # A clamp that holds at the end began with the last unbroken run of samples in which the gasket both touches the
+    # portafilter and pushes with the limit, so an earlier brush is no start.
+    on_gasket = np.array([_touches(x, head.pf_prefix, head.prefix + GASKET) for x in contacts])
+    slack = np.flatnonzero(~on_gasket | (gasket[:, 1] * head.gasket_k < CLAMP_MIN))
     rose = int(slack[-1]) + 1 if len(slack) else 0
     free = slice(min([rose, w.start] + foreign[-1:]), len(s))
     # Full excursions, so a move one way and then the other counts in whole.
     shifted = float(np.linalg.norm(pos[free].max(axis=0) - pos[free].min(axis=0)))
     free_turn = _turn_span(quat[free])
     clamp = gasket[w, 1] * head.gasket_k
-    apart = [i for i in range(w.start, len(s)) if not _touches(contacts[i], head.pf_prefix, head.prefix + GASKET)]
+    apart = int((~on_gasket[w]).sum())
     metrics = {
         "clamp_force_n": float(clamp.min()),
         "gripper_force_n": float(np.abs(load[:, 1:4]).max()),
@@ -231,7 +233,7 @@ def judge(stream, contacts, gasket, load, head, sample_dt):
         "hold_turn_rad": turned,
         "unsupported_samples": len(unsupported),
         "foreign_contact_samples": len(touched),
-        "gasket_apart_samples": len(apart),
+        "gasket_apart_samples": apart,
         "tail_speed_mps": float(speed[-settle:].max()),
         "tail_turn_radps": float(turn[-settle:].max()),
     }
