@@ -156,12 +156,12 @@ std::optional<Args> parse_args(int argc, char** argv) {
 // SIGKILL to this process at the n-th permit, before its permit_issued record is written
 // (before_write), after the record and before the send (after_write), or after the send
 // (after_send).
-// An optional third field, <point>:<n>:<lease_ms>, replaces the contract's 48 ms lease.
+// An optional third field, <point>:<n>:<renew_ms>, lets renewals go on that long after a permit.
 // The test needs n renewals in a row, and under host load a stall of either process longer than
-// the lease expires the permit, after which it is never renewed and the kill never comes.
-// A trace with that lease declares it in scenario_begin, and the oracle refuses a lease that long.
-// That lease is only for a link to the process that started this one, which is the test and never
-// a controller: a controller would go on moving the arm under it after this process stops.
+// the 48 ms lease ends the renewals, and the kill never comes.
+// Every permit sent still lasts only the 48 ms lease, so a controller stops on time as always.
+// The trace declares the longer time in scenario_begin, and the oracle refuses such a trace.
+// It is also taken only on a link to the process that started this one, as the test is.
 // With a kill point set, the first arm also waits for a fresh status (Scenario::step).
 struct KillHook {
   enum class Point { kNone, kBeforeWrite, kAfterWrite, kAfterSend };
@@ -169,7 +169,7 @@ struct KillHook {
   std::uint64_t n{0};
   std::uint64_t records{0};
   std::uint64_t sends{0};
-  std::optional<rc::Duration> lease;
+  std::optional<rc::Duration> renew_for;
 
   static std::optional<KillHook> from_env() {
     KillHook h;
@@ -186,7 +186,7 @@ struct KillHook {
     if (colon2 != std::string::npos) {
       const auto ms = parse_u64(s.substr(colon2 + 1));
       if (!ms || *ms == 0 || *ms > 3'600'000) return std::nullopt;
-      h.lease = rc::milliseconds(static_cast<std::int64_t>(*ms));
+      h.renew_for = rc::milliseconds(static_cast<std::int64_t>(*ms));
     }
     if (where == "before_write") {
       h.point = Point::kBeforeWrite;
@@ -476,7 +476,7 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
   // A restarted fixture has a larger instance than any before it (v5 D7).
   config.manager = rc::ManagerInstance{a.manager.value_or(static_cast<std::uint64_t>(started.ns))};
   config.renew = !a.no_renew;
-  if (hook.lease) config.lease = *hook.lease;
+  config.renew_for = hook.renew_for;
   std::optional<mi::AuthorityId> copied;
   if (a.scenario == "bypass") {
     copied = copied_identity(a.copy_from);
@@ -494,8 +494,8 @@ int run_scenario(const Args& a, mf::JsonTrace& trace, KillHook& hook) {
     core.fail("connect_failed", now());
     return kExitFailed;
   }
-  // Checked before anything is sent, so no permit with the long lease can reach a controller.
-  if (hook.lease && !peer_is_parent(conn->fd())) {
+  // Checked before anything is sent: a controller started on its own is never renewed this way.
+  if (hook.renew_for && !peer_is_parent(conn->fd())) {
     core.fail("lease_peer_not_parent", now());
     return kExitFailed;
   }

@@ -34,6 +34,10 @@ inline constexpr std::uint64_t kHarnessVersion = 1;
 struct ManagerConfig {
   runtime_core::ManagerInstance manager{};
   runtime_core::Duration lease{runtime_core::milliseconds(48)};
+  // How long after a permit this manager still renews it; unset means for the lease.
+  // It never lengthens a permit: every permit sent lasts one lease.
+  // The trace declares it as the lease, so the oracle refuses a run that renewed for longer.
+  std::optional<runtime_core::Duration> renew_for{};
   runtime_core::Duration renew_feedback_age{runtime_core::milliseconds(40)};
   runtime_core::Duration hold{runtime_core::milliseconds(1000)};
   runtime_core::Duration accept_window{runtime_core::milliseconds(100)};

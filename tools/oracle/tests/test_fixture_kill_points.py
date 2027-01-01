@@ -42,8 +42,10 @@ FORWARDED = 1000
 RUNS = 20
 # Longer than the contract's 48 ms lease: a stall a loaded host can give either process.
 PAUSE = 0.2
-# The lease the fixture issues here, longer than a whole run, so no stall expires a permit.
+# How long the fixture goes on renewing here, longer than a whole run, so no stall ends the renewals.
 LEASE_MS = 60_000
+# What every permit it sends still lasts: the contract's lease.
+CONTRACT_LEASE_NS = 48_000_000
 
 
 def _binary() -> str:
@@ -106,6 +108,13 @@ def _sleeps(pid):
         return next(int(line.split()[1]) for line in f if line.startswith("voluntary_ctxt_switches"))
 
 
+def _unread(conn):
+    """True while the fixture has not read everything sent on `conn`."""
+    left = array.array("i", [0])
+    fcntl.ioctl(conn, termios.TIOCOUTQ, left)
+    return left[0] != 0
+
+
 def _wait_until_acted(conn, pid):
     """Return once the fixture has read every status sent on `conn` and then run a whole step.
 
@@ -113,10 +122,8 @@ def _wait_until_acted(conn, pid):
     after a step on what it read, however long the host holds it back.
     """
     deadline = time.monotonic() + 5
-    unread = array.array("i", [1])
-    while unread[0]:
+    while _unread(conn):
         assert time.monotonic() < deadline, "the fixture never read the status"
-        fcntl.ioctl(conn, termios.TIOCOUTQ, unread)
         time.sleep(0.001)
     base = _sleeps(pid)
     while _sleeps(pid) < base + 2:
@@ -124,11 +131,12 @@ def _wait_until_acted(conn, pid):
         time.sleep(0.001)
 
 
-def _run(tmp_path, point, n, pause_after=None, stop_first=False):
+def _run(tmp_path, point, n, pause_after=None, stop_first=False, fill_after=None):
     """One fixture run killed at `point` for the n-th permit; returns (permits, trace path).
 
     With `pause_after`, the test sends no status for PAUSE seconds once that many permits came.
     With `stop_first`, the fixture is stopped for PAUSE seconds with only the first status queued.
+    With `fill_after`, it is stopped once that many permits came, until its status queue is full.
     """
     work = tmp_path / f"{point}-{n}"
     work.mkdir()
@@ -157,6 +165,7 @@ def _run(tmp_path, point, n, pause_after=None, stop_first=False):
         sending = True
         paused = False
         quiet_until = 0.0
+        stopped = filled = False
         while not closed and time.monotonic() < deadline:
             datagrams, closed = _receive(conn)
             for data in datagrams:
@@ -177,6 +186,13 @@ def _run(tmp_path, point, n, pause_after=None, stop_first=False):
             if time.monotonic() < quiet_until:
                 time.sleep(0.001)
                 continue
+            if fill_after is not None and not stopped:
+                if len(permits) >= fill_after:
+                    os.kill(proc.pid, signal.SIGSTOP)
+                    stopped = True
+                elif hello and _unread(conn):
+                    time.sleep(0.001)
+                    continue
             if stop_first and hello and seq == 0:
                 # The fixture wakes to one status, PAUSE old, as after a host stall between
                 # its reading that status and acting on it.
@@ -194,6 +210,10 @@ def _run(tmp_path, point, n, pause_after=None, stop_first=False):
                 progress += 1
                 try:
                     conn.send(_status(hello, seq, arm, progress))
+                except BlockingIOError:
+                    # The fixture is behind and its queue is full, so this status is dropped.
+                    filled = filled or stopped
+                    os.kill(proc.pid, signal.SIGCONT)
                 except (BrokenPipeError, ConnectionResetError):
                     # The peer is gone, but what it sent before is still queued here.
                     sending = False
@@ -209,6 +229,7 @@ def _run(tmp_path, point, n, pause_after=None, stop_first=False):
         server.close()
     assert closed, f"{point}:{n}: the fixture never closed the link"
     assert code == -signal.SIGKILL, f"{point}:{n}: exit {code}"
+    assert fill_after is None or filled, f"{point}:{n}: the status queue never filled"
     return permits, trace
 
 
@@ -313,12 +334,12 @@ def _check(point, n, permits, trace):
     _check_lines(trace.read_text(encoding="utf-8"))
     result = load_stream(trace, "manager")
     assert result.status == "incomplete", (point, n, result.error)
-    # The requested lease is the one declared and the one every permit was issued with.
+    # The requested lease is declared, so the oracle refuses the trace, and no permit lasts that long.
     begin = next(r for r in result.records if r["kind"] == "scenario_begin")
     assert begin["lease_ns"] == LEASE_MS * 1_000_000, (point, n, begin["lease_ns"])
     issued = [r for r in result.records if r["kind"] == "permit_issued"]
     for r in issued:
-        assert r["expires_ns"] - r["t_ns"] == LEASE_MS * 1_000_000, (point, n, r)
+        assert r["expires_ns"] - r["t_ns"] == CONTRACT_LEASE_NS, (point, n, r)
     by_attempt = {(r["link_session"], r["msg_seq"]): r for r in issued}
     for link_session, msg_seq, manager, session, generation, expires in permits:
         record = by_attempt.get((link_session, msg_seq))
@@ -340,6 +361,12 @@ def test_sigkill_loses_no_sent_permit_record(tmp_path, point):
 
 def test_a_stall_longer_than_the_contract_lease_still_reaches_the_kill(tmp_path):
     permits, trace = _run(tmp_path, "before_write", 3, pause_after=1)
+    _check("before_write", 3, permits, trace)
+
+
+def test_a_full_status_queue_does_not_end_the_run(tmp_path):
+    # Until the stop one status is out at a time, so at most one permit can follow the first.
+    permits, trace = _run(tmp_path, "before_write", 3, fill_after=1)
     _check("before_write", 3, permits, trace)
 
 
