@@ -136,3 +136,13 @@ def test_a_cup_spinning_on_the_board_is_not_served():
     cup[700:, 4:8] = np.stack([np.cos(a / 2), 0 * a, 0 * a, np.sin(a / 2)], 1)
     v = sj.judge(cup, shots, button, contacts, GEO, DT)
     assert v.failed == ["served"], v
+
+
+def test_a_quaternion_that_is_not_a_rotation_is_inconclusive():
+    cup, shots, button, contacts = _good()
+    zero = cup.copy()
+    zero[300, 4:8] = 0.0
+    assert sj.judge(zero, shots, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"
+    bad = {k: v.copy() for k, v in shots.items()}
+    bad["shot_05"][40, 4:8] = (2.0, 0.0, 0.0, 0.0)
+    assert sj.judge(cup, bad, button, contacts, GEO, DT).verdict == "INCONCLUSIVE"

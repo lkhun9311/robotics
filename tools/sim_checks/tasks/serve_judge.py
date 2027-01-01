@@ -19,8 +19,8 @@ Stages, in order; PASS needs every one:
 - carried: at the end, at least CARRY_MIN of the shots that were in the cup then are still in it;
 - served: through the final HOLD_S the cup is on the board near its centre, upright, untouched by the gripper and at
   rest, neither sliding nor turning.
-INCONCLUSIVE means the streams cannot be judged: malformed, not finite, uneven, on different clocks, or shorter
-than the hold.
+INCONCLUSIVE means the streams cannot be judged: malformed, not finite, uneven, on different clocks, with a
+quaternion that is not a rotation, or shorter than the hold.
 FAIL names each stage that did not hold.
 """
 from dataclasses import dataclass, field
@@ -95,6 +95,11 @@ def _gripper_on_cup(pairs, geo):
     return False
 
 
+def _unit(stream):
+    """True when every quaternion of a pose stream has a norm near one, so a rotation can be read from it."""
+    return bool(np.all(np.abs(np.linalg.norm(stream[:, 4:8], axis=1) - 1.0) < 1e-3))
+
+
 def _bad(stream, n, width):
     return stream.ndim != 2 or stream.shape != (n, width) or not np.all(np.isfinite(stream))
 
@@ -109,7 +114,8 @@ def judge(cup, shots, button, contacts, geo, dt):
             or not shot_list or any(_bad(s, n, 8) for s in shot_list)
             or not np.allclose(np.diff(cup[:, 0]), dt, atol=dt * 1e-3)
             or not np.array_equal(button[:, 0], cup[:, 0])
-            or any(not np.array_equal(s[:, 0], cup[:, 0]) for s in shot_list)):
+            or any(not np.array_equal(s[:, 0], cup[:, 0]) for s in shot_list)
+            or not _unit(cup) or any(not _unit(s) for s in shot_list)):
         return Verdict("INCONCLUSIVE", detail={"reason": "malformed, uneven or too short"})
     shot_rows = np.stack(shot_list, axis=1)  # (n, shots, 8)
     touched = np.array([_gripper_on_cup(c, geo) for c in contacts])
