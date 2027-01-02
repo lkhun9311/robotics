@@ -247,7 +247,8 @@ def _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, bot
     if (both & (beside | beyond)).any() or (held & far).any():
         return "the hand is not where it touches the vessel"
     # The load of a sample is that of the step before it, so a contact at either end of the step explains it.
-    if (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
+    # The first sample has no step before it, so nothing explains a load there.
+    if load[0, 1:].any() or (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
         return "the hand has a load and touches nothing"
     if carried.any():
         force = np.linalg.norm(load[carried, 1:4], axis=1)
