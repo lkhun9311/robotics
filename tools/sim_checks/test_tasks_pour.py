@@ -330,6 +330,18 @@ def _twists_too_hard(r):
     r["load"][450, 6] = 3.1
 
 
+def test_a_miss_under_the_raised_side_of_a_tilted_rim_is_a_spill():
+    """The glass leans by 1.9 degrees, and three particles are for one sample beside it, 0.5 mm above its level rim."""
+    def spilled(x):
+        r = _good()
+        _tip(r["glass"], slice(None), -1.9)
+        r["liquid"][400, :3] = (x, PLACE[1], 0.1465) + _apart(3)
+        return _judge(r).detail["spilled"]
+
+    raised, lowered = PLACE[0] + 0.040, PLACE[0] - 0.050
+    assert (spilled(raised), spilled(lowered)) == (3, 0)
+
+
 @pytest.mark.parametrize("change, failed", [
     (_starts_tilted, {"started"}), (_carried_tilted, {"carried"}), (_lost_on_the_way, {"carried"}),
     (_tips_high_above_the_glass, {"carried"}), (_pushed_by_nothing, {"held"}), (_spins_by_itself, {"held"}),

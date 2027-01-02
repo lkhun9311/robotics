@@ -403,7 +403,11 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, glass_contacts, load, 
     left = in_vessel[:-1] & ~in_vessel[1:]  # Particles that leave the vessel in the step that ends at each sample.
     lost = int(left[~(over[:-1] & over[1:])].any(axis=0).sum())
     outside = ~in_vessel & ~in_glass
-    spilled = (outside & (planned[..., 2] < opening[:, None, 2])).any(axis=0) | outside[-1]
+    # A particle beside the glass has missed it once it is under the plane of the rim, which tilts with the glass.
+    under_rim = np.zeros_like(outside)
+    for part, local in _locals(glass, gm, planned):
+        under_rim[part] = local[..., 2] < geo.glass.rim
+    spilled = (outside & under_rim).any(axis=0) | outside[-1]
     gone = left.any(axis=0)
     back_out = (in_glass[:-1] & ~in_glass[1:]).any(axis=0)  # Particles that were in the glass and left it again.
     kept = in_glass[hold].all(axis=0)
