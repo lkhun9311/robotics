@@ -47,8 +47,8 @@ ASAN=(--build-base build/asan --install-base install/asan)
 GTEST_FLOOR=728
 PYTEST_FLOOR=354
 INTEGRATION_FLOOR=11
-# As `pytest --collect-only tools/sim_checks` counts them: 719 cases before the straw task and 160 of its own.
-SIM_FLOOR=879
+# As `pytest --collect-only tools/sim_checks` counts them: 725 cases without the straw task and 160 of its own.
+SIM_FLOOR=885
 VCAN_FLOOR=569
 TSAN_FLOOR=33
 TSAN_HAL_FLOOR=178

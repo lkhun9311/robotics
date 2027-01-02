@@ -15,6 +15,7 @@ GEO = bj.Geometry(cup=(0.0, 0.6, 0.145), cup_floor=0.006, cup_rim=0.058, cup_r_f
                   button=(0.13, 0.65, 0.40), button_axis=(0.0, 1.0, 0.0), button_travel=0.0018, valve_travel=0.019)
 N = 1000  # 10 s
 TIP, WRIST = "gripper/left_pad1", "wrist_3_link"
+STANDS = ("drip_tray", "cup_base", None, None)  # The cup on the tray.
 
 
 _T = np.arange(N) * DT
@@ -52,7 +53,7 @@ def _good():
     for k in range(20):
         shots[:, k, 0], shots[:, k, 1] = 0.0045 * (k % 3 - 1), 0.6 + 0.0045 * (k // 3 % 3 - 1)
         shots[:, k, 2] = _fall(t, 4.0, 0.31, 0.155) + 0.0045 * (k // 9)
-    contacts, touches = [[] for _ in range(N)], [[] for _ in range(N)]
+    contacts, touches = [[STANDS] for _ in range(N)], [[] for _ in range(N)]
     run = dict(cup=cup, shots=shots, button=button, valve=valve, pinch=pinch, load=load, contacts=contacts,
                touches=touches, clearance=0.12)
     _touch(range(190, 251), "button_cap")(run)
@@ -63,7 +64,7 @@ def _touch(rows, *geoms):
     """Both contact records show the gripper on exactly these geoms."""
     def change(run):
         for i in rows:
-            run["contacts"][i] = [(TIP, g, None, None) for g in geoms]
+            run["contacts"][i] = [STANDS, *((TIP, g, None, None) for g in geoms)]
             run["touches"][i] = [("gripper/left_pad", g) for g in geoms]
     return change
 
@@ -113,6 +114,11 @@ def _both(*changes):
         for c in changes:
             c(run)
     return change
+
+
+def _no_tray(run):
+    """The record of the gripper's contacts stays, and the cup stands on nothing."""
+    run["contacts"] = [[c for c in pairs if c is not STANDS] for pairs in run["contacts"]]
 
 
 def _in_turn(run):
@@ -229,13 +235,17 @@ BROKEN = {
                                       _put("cup", 400, slice(4, 8), _turned(-0.6))), {"cup_still"}),
     "cup_rises_off_the_tray": (_both(_shift("cup", slice(None), 3, 0.0015), _shift("cup", 300, 3, 0.0008)),
                                {"cup_still"}),
-    "cup_touches_the_machine": (_each("contacts", [300], [("machine_body", "cup_wall3", None, None)]), {"cup_still"}),
+    "cup_floats_off_the_tray_once": (_each("contacts", [300], []), {"cup_still"}),
+    "cup_hovers_at_the_start": (_each("contacts", range(3), []), {"cup_still"}),
+    "cup_never_touches_the_tray": (_both(_shift("cup", slice(None), 3, 0.0015), _no_tray), {"cup_still"}),
+    "cup_touches_the_machine": (_each("contacts", [300], [STANDS, ("machine_body", "cup_wall3", None, None)]),
+                                {"cup_still"}),
     "cup_spins_upright": (_put("cup", slice(400, None), slice(4, 8), _turned(1.2)), {"cup_still"}),
     "gripper_touches_the_panel": (_touch([220], "button_cap", "machine_body"), {"only_button"}),
     "arm_touches_the_machine": (_each("touches", [300], [("forearm_link", "machine_housing")]), {"only_button"}),
     "arm_touches_the_button": (lambda run: run["touches"][220].append((WRIST, "button_cap")), {"only_button"}),
     "gripper_touches_the_cup": (_touch([300], "cup_wall3"), {"only_button"}),
-    "gripper_on_the_cup_in_one_record_only": (_each("contacts", [300], [("cup_wall3", TIP, None, None)]),
+    "gripper_on_the_cup_in_one_record_only": (_each("contacts", [300], [STANDS, ("cup_wall3", TIP, None, None)]),
                                               {"only_button"}),
     "one_record_lacks_the_touches": (_each("touches", range(N), []), {"only_button"}),
     "gripper_carries_load_with_no_touch": (_put("load", 400, 2, 1.0), {"only_button"}),
@@ -495,3 +505,34 @@ def test_the_fastest_fall_follows_the_height_of_the_store():
     run["shots"][:417, 18:, 2] += 0.0035
     assert _judge(run).failed == ["filled"]
     assert _judge(run, geo=dataclasses.replace(GEO, store_z=0.40)).verdict == "PASS"
+
+
+def test_a_cup_may_settle_onto_the_tray_at_the_start():
+    run = _good()
+    for i in range(2):  # Up to LAND_S, the sample exactly then included.
+        run["contacts"][i] = []
+    assert _judge(run).verdict == "PASS"
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 40.0])
+def test_the_bore_is_square_and_turned_with_the_machine(yaw_deg):
+    a = np.radians(yaw_deg)
+    into, aside = np.array([-np.sin(a), np.cos(a)]), np.array([-np.cos(a), -np.sin(a)])
+    geo = dataclasses.replace(GEO, button_axis=(*into, 0.0))
+
+    def filled(offset):
+        # The two top spheres pass the spout at offset, one to each side, and go to their places once in the cup.
+        run = _good()
+        gone = np.clip((np.arange(N) - 430) / 20, 0.0, 1.0)[:, None]
+        for k, side in ((18, 1.0), (19, -1.0)):
+            path, home = np.array(GEO.spout) + side * offset, run["shots"][0, k, :2].copy()
+            run["shots"][:, k, :2] = path + (home - path) * gone
+        v = _judge(run, geo=geo)
+        assert v.verdict != "INCONCLUSIVE", v
+        return "filled" not in v.failed
+
+    # In the corner a sphere is beyond a circle of the bore's half width and fits; beyond a side it does not.
+    assert np.hypot(0.0055, 0.0055) > GEO.bore
+    assert filled(0.0055 * into + 0.0055 * aside)
+    assert not filled(0.0075 * into)
+    assert not filled(0.0075 * aside)

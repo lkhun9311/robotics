@@ -28,9 +28,9 @@ Stages; PASS needs every one:
   each of those stays in the cup from when it first enters it to the end, at least the whole final HOLD_S,
   through which it is wholly below the rim and moves no more than SHOT_MOVE;
   no sphere passes the spout before the valve opens or later than DRAIN_S after it has closed;
-- cup_still: at every sample the cup stands on the tray, no more than CUP_TILT off upright, and touches nothing but
-  the tray and the espresso, and between any two samples it moved no more than CUP_MOVE and turned no more than
-  CUP_TURN about any axis;
+- cup_still: at every sample the cup stands on the tray, touches it from LAND_S after the start, is no more than
+  CUP_TILT off upright and touches nothing but the tray and the espresso;
+  between any two samples it moved no more than CUP_MOVE and turned no more than CUP_TURN about any axis;
 - only_button: at no sample does any part of the robot touch anything but the button, nor any part but the gripper
   touch the button, the two contact records agree, and the gripper carries a force or a moment only in
   a step that starts with a touch;
@@ -50,6 +50,7 @@ BUTTON_JOINT, VALVE_JOINT = "brew_button", "valve"
 HOLD_S = 2.0
 PLACE_TOL = 0.010  # m, how far from its place the cup may start.
 REST_TOL = 0.002  # m, how far from the tray's top the cup's underside may be.
+LAND_S = 0.01  # s for the cup to settle the last 0.2 mm onto the tray; it is recorded to take 0.006 s.
 CUP_MOVE, CUP_TILT, CUP_TURN = 0.001, np.radians(1.0), np.radians(1.0)
 TOUCH_GAP = 0.01  # s a light cap may run ahead of the fingertips as they meet.
 BUTTON_OUT = 0.0002  # m of travel below which the button counts as out.
@@ -98,7 +99,7 @@ class Geometry:
     shots: int  # How many spheres the espresso has.
     shot_r: float
     spout: tuple  # (x, y) of the spout's axis.
-    bore: float  # Half the width of the spout's bore.
+    bore: float  # Half the width of the spout's square bore, whose sides lie along and across button_axis.
     button: tuple  # The centre of the cap's face with the button out.
     button_axis: tuple  # The unit vector along which the button goes in.
     button_travel: float  # The joints' ranges, from zero.
@@ -313,7 +314,9 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
 
     below = shots[:, :, 2] < geo.spout_z
     down = ~below[:-1] & below[1:]  # Per step and sphere, whether it passes the spout's tip.
-    off_axis = np.hypot(shots[:, :, 0] - geo.spout[0], shots[:, :, 1] - geo.spout[1]) > geo.bore
+    # The bore is square and turned with the machine, whose front the button goes into.
+    into, aside = np.array(geo.button_axis[:2]), np.array([-geo.button_axis[1], geo.button_axis[0]])
+    off_axis = np.abs((shots[:, :, :2] - np.array(geo.spout)) @ np.stack([into, aside], 1)).max(axis=2) > geo.bore
     beside = off_axis[:-1] | off_axis[1:]  # In either of the two samples around the passing.
     fastest = FALL_SPARE * np.sqrt(2 * 9.81 * (geo.store_z - place[2] - geo.cup_floor))
     jumped = (np.linalg.norm(np.diff(shots, axis=0), axis=2) > fastest * np.diff(t)[:, None]).any(axis=0)
@@ -341,9 +344,12 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     detail["cup_turn_deg"] = float(np.degrees(spun))
     on_cup = {q for pairs in contacts for a, b, *_ in pairs for p, q in ((a, b), (b, a))
               if p.startswith(geo.cup_prefix) and q != geo.tray_geom and not q.startswith(geo.shot_prefix)}
+    on_tray = np.array([any(geo.tray_geom in (a, b) and (a + " " + b).count(geo.cup_prefix) for a, b, *_ in pairs)
+                        for pairs in contacts])
     # The gripper on the cup is a stray touch of the robot, which only_button judges.
     ok["cup_still"] = bool(slid <= CUP_MOVE and spun <= CUP_TURN and tilt.max() <= CUP_TILT
                            and np.abs(cup[:, 3] - place[2]).max() <= REST_TOL
+                           and on_tray[t - t[0] > LAND_S + ROUND_S].all()
                            and all(q.startswith(GRIPPER) for q in on_cup))
 
     detail["touched"] = sorted(strays)
