@@ -493,7 +493,8 @@ def _load_in_the_wrong_unit(r):
                                     _hand_elsewhere_for_one_sample, _cube_twice_for_one_sample,
                                     _hand_beside_the_vessel_on_the_counter, _hand_far_along_the_axis,
                                     _hand_just_above_the_rim, _finger_touches_from_afar, _load_without_a_contact,
-                                    _load_in_the_first_sample, _load_in_the_wrong_unit], ids=lambda x: x.__name__.strip("_"))
+                                    _load_in_the_first_sample, _load_in_the_wrong_unit],
+                         ids=lambda x: x.__name__.strip("_"))
 def test_records_that_contradict_each_other_are_inconclusive(change):
     run = _good()
     change(run)
