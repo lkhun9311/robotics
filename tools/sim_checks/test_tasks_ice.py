@@ -93,6 +93,17 @@ def test_tongs_that_end_off_the_peg_fail_hung_up(episode):
     assert v.failed == ["hung_up"]
 
 
+@pytest.mark.parametrize("part", ["tong_left_plate", "tong_bend"])
+def test_a_gripper_still_touching_the_hung_tongs_fails_hung_up(episode, part):
+    contacts = list(episode.contacts)
+    contacts[-50] = [*contacts[-50], ("gripper/left_pad1", part, np.zeros(3), np.zeros(3))]
+    assert judged(episode, contacts=contacts).failed == ["hung_up"]
+
+
+def test_a_load_record_shorter_than_the_run_is_inconclusive(episode):
+    assert judged(episode, load=episode.load[:1]).outcome == "INCONCLUSIVE"
+
+
 def test_a_missing_or_broken_stream_is_inconclusive(episode):
     streams = copy.deepcopy(episode.stream)
     streams["ice_1"][10, 2] = np.nan

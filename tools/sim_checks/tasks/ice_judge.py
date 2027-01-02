@@ -67,7 +67,7 @@ def judge(streams, contacts, load, geo, dt):
         s = {k: np.asarray(streams[k], dtype=float) for k in names}
         load = np.asarray(load, dtype=float)
         n, still = len(s["glass"]), int(round(STILL_S / dt))
-        good = (n > 2 * still > 0 and len(contacts) == n and load.ndim == 2 and load.shape[1] == 7 and len(load) > 0
+        good = (n > 2 * still > 0 and len(contacts) == n and load.shape == (n, 7)
                 and np.all(np.isfinite(load))
                 and all(a.shape == (n, 8) and np.all(np.isfinite(a)) for a in s.values())
                 and all(np.all(np.abs(np.linalg.norm(a[:, 4:8], axis=1) - 1) < 1e-3) for a in s.values()))
@@ -77,6 +77,7 @@ def judge(streams, contacts, load, geo, dt):
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is missing, uneven, too short or not finite"})
 
     held = np.zeros(n, dtype=bool)  # Both arms of the tongs touch the gripper.
+    touched = np.zeros(n, dtype=bool)  # The gripper touches any part of the tongs.
     pegged = np.zeros(n, dtype=bool)
     stray = set()
     for i, pairs in enumerate(contacts):
@@ -84,6 +85,7 @@ def judge(streams, contacts, load, geo, dt):
         for a, b, *_ in pairs:
             for p, q in ((a, b), (b, a)):
                 if p.startswith(GRIPPER):
+                    touched[i] |= q.startswith(TONG)
                     if q.startswith(("tong_right", "tong_left")):
                         arms.add(q[:9])
                     elif not q.startswith((GRIPPER, TONG)):
@@ -109,7 +111,7 @@ def judge(streams, contacts, load, geo, dt):
         "kept": all(inside[k].any() and inside[k][np.argmax(inside[k]):].all() for k in geo.cubes),
         "taken": all(left[k].any() for k in geo.cubes),
         "tongs_held": bool(away.any() and lapse <= LAPSE_S),
-        "hung_up": bool(not away[-still:].any() and pegged[-1] and not held[-still:].any()
+        "hung_up": bool(not away[-still:].any() and pegged[-1] and not touched[-still:].any()
                         and np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) < PEG_NEAR
                         and _rest(s["tong"], still)),
         "glass_still": shift < GLASS_SHIFT and tilt < GLASS_TILT,
