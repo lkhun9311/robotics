@@ -133,7 +133,8 @@ def geometry(seed=Seed(), dose_s=DOSE_S):
         cup=tuple(lay.cup), cup_floor=CUP_BASE, cup_rim=CUP_H, cup_r_floor=CUP_R_BOTTOM + drop - CUP_WALL,
         cup_r_rim=CUP_R_TOP - CUP_WALL, cup_prefix=CUP_PREFIX, spout_z=SPOUT_Z, button_geom=BUTTON_GEOM,
         switch_at=SWITCH_AT, valve_open=VALVE_OPEN_AT, valve_closed=VALVE_CLOSED_TO, dose_s=dose_s,
-        shots=SHOTS)
+        shots=SHOTS, shot_r=SHOT_R, spout=tuple(lay.spout[:2]), bore=HOLE, button=tuple(lay.button),
+        button_axis=tuple(lay.back), button_travel=BUTTON_TRAVEL, valve_travel=VALVE_TRAVEL)
 
 
 def shot_names():
