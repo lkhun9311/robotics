@@ -309,6 +309,19 @@ def test_the_rest_starts_on_its_sample_however_the_times_jitter(served, late):
         assert v.verdict != "INCONCLUSIVE" and v.failed == failed, v
 
 
+def test_a_hand_that_circles_is_as_far_out_as_its_circle_is_wide(served):
+    """A circle of 1.8 mm is within the 2 mm the hand may drift, and its box's diagonal is not; one of 2.2 mm is out."""
+    def judged(width):
+        r = _record(served)
+        n = int(round(sj.HOLD_S / r["dt"])) - 10
+        a = np.linspace(0, 2 * np.pi, n)
+        r["pinch"][-n:, 1:3] += width / 2 * (np.column_stack([np.cos(a), np.sin(a)]) - [1.0, 0.0])
+        return _judge(r)
+
+    assert judged(0.0018).verdict == "PASS", judged(0.0018)
+    assert judged(0.0022).failed == ["clear"]
+
+
 def test_a_clock_that_runs_slightly_fast_is_inconclusive(served):
     r = _record(served)
     r["streams"] = {k: v * np.r_[0.9995, np.ones(7)] for k, v in r["streams"].items()}
