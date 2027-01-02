@@ -50,6 +50,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .brew_judge import _spread, _turned
+from .record import final, on_grid
+
 HOLD_S = 2.0
 LAPSE_S = 0.02  # s the fingers may leave the straw while only they can hold it.
 OFF_NAPKIN, OFF_PLACE = 0.005, 0.02  # m up, and m sideways unless it touches the napkin, at which it is off the napkin.
@@ -155,43 +158,15 @@ def _pairs(samples, n):
     return samples
 
 
-def _last(n, seconds, dt):
-    """The last of n samples, from the one exactly seconds before the end on, or from the one just before that.
-
-    It is counted on the grid of samples, because the recorded times may each be a little off it.
-    """
-    return slice(n - 1 - int(np.ceil(seconds / dt - 1e-6)), None)
-
-
 def _runs(flags):
     """(first, last + 1) of every run of True."""
     edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(int), [0]])))
     return list(zip(edges[::2], edges[1::2]))
 
 
-def _spread(points):
-    """A length no two of the points are farther apart than: the diagonal of the box that holds them all.
-
-    It is never less than the largest distance between two points, so it can only make a limit stricter.
-    """
-    return float(np.linalg.norm(np.ptp(points, axis=0)))
-
-
 def _moved(stream):
-    """(m, rad): how far apart any two poses of a stream are at most, in place and about any axis.
-
-    The turns are taken as rotation vectors from the first pose.
-    Two rotations are never farther apart than their rotation vectors are, so this bound is on the strict side too.
-    """
-    q = stream[:, 4:8] / np.linalg.norm(stream[:, 4:8], axis=1, keepdims=True)
-    w0, v0 = q[0, 0], q[0, 1:]
-    w = q[:, 0] * w0 + q[:, 1:] @ v0
-    v = w0 * q[:, 1:] - q[:, :1] * v0 - np.cross(v0, q[:, 1:])
-    v = np.where(w[:, None] < 0.0, -v, v)
-    sine = np.linalg.norm(v, axis=1)
-    turn = 2 * np.arctan2(sine, np.abs(w))
-    scale = np.divide(turn, sine, out=np.full_like(sine, 2.0), where=sine > 1e-12)
-    return _spread(stream[:, 1:4]), _spread(v * scale[:, None])
+    """(m, rad): how far apart any two poses of a stream are, in place and about any axis."""
+    return _spread(stream[:, 1:4]), _turned(stream[:, 4:8])
 
 
 def _axis_distance(points, stream, mats):
@@ -300,15 +275,13 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
         return Verdict("INCONCLUSIVE", detail={"reason": "a record is malformed or not finite"})
     t = straw[:, 0]
     poses = [straw, glass, pinch, *cubes]
-    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not abs((n - 1) * dt - seconds) < dt / 2
-            # Every sample is held to its own place on the clock, so small errors cannot add up to a short record.
-            or not np.allclose(t, np.arange(n) * dt, rtol=0.0, atol=dt * 1e-3)
+    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not on_grid(t, dt, seconds)
             or any(not np.array_equal(s[:, 0], t) for s in [load, *poses])
             or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
             or (n - 1) * dt < HOLD_S + 1.0):
         return Verdict("INCONCLUSIVE", detail={"reason": "uneven, on different clocks, or too short"})
 
-    hold, rest = _last(n, HOLD_S, dt), _last(n, REST_S, dt)
+    hold, rest = final(n, HOLD_S, dt), final(n, REST_S, dt)
     sm, gm = _mats(straw[:, 4:8]), _mats(glass[:, 4:8])
     s_tilt, g_tilt = _tilts(sm), _tilts(gm)
     gripper_on, held, both, lying, foreign = _touches(contacts, geo)

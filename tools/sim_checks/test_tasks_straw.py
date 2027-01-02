@@ -41,7 +41,7 @@ def test_the_bin_stands_where_the_ice_task_has_it():
             corners += [g.pos[:2] + turn @ (g.size[:2] * (a, b)) for a in (-1, 1) for b in (-1, 1)]
         return np.array(corners)
 
-    bin_ = footprint(ice.build(ice.SEEDS[0]), ("bin_l", "bin_r", "bin_b", "bin_f"))
+    bin_ = footprint(ice.build(), ("bin_l", "bin_r", "bin_b", "bin_f"))
     for model in (S.build(S.CAFE), pour.build("pitcher", pour.CAFE["pitcher"], loose=False)):
         box = footprint(model, ("cafe_bin",))
         for axis in (box[1] - box[0], box[2] - box[0]):
@@ -329,6 +329,19 @@ def test_the_rest_starts_on_its_sample_however_the_times_jitter(served, late):
         record["streams"]["ice_3"][5000:last + 1, 2] += 0.0015
         v = _judge(record)
         assert v.verdict != "INCONCLUSIVE" and v.failed == failed, v
+
+
+def test_a_hand_that_circles_is_as_far_out_as_its_circle_is_wide(served):
+    """A circle of 1.8 mm is within the 2 mm the hand may drift, and its box's diagonal is not; one of 2.2 mm is out."""
+    def judged(width):
+        r = _record(served)
+        n = int(round(sj.HOLD_S / r["dt"])) - 10
+        a = np.linspace(0, 2 * np.pi, n)
+        r["pinch"][-n:, 1:3] += width / 2 * (np.column_stack([np.cos(a), np.sin(a)]) - [1.0, 0.0])
+        return _judge(r)
+
+    assert judged(0.0018).verdict == "PASS", judged(0.0018)
+    assert judged(0.0022).failed == ["clear"]
 
 
 def test_a_clock_that_runs_slightly_fast_is_inconclusive(served):

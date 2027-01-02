@@ -41,14 +41,14 @@ class Seed:
     """One layout in the counter plane, and how the cubes sit in the bin."""
     bin: tuple = (0.42, 0.58)
     glass: tuple = (0.562, 0.238)
-    bin_turn_deg: float = 0.0  # How far the bin is turned from lying across the line to the robot.
+    bin_turn_deg: float = -90.0  # How far the bin is turned from lying across the line to the robot.
     jitter: int = 0  # Seeds the cubes' offsets; 0 leaves them on the grid.
 
 
 # The first layout is the rendered café's: the bin stands on the free counter between the machine and the grinder.
-SEEDS = (Seed(bin_turn_deg=-90.0),
-         Seed(bin=(0.37, 0.42), glass=(0.57, 0.24), jitter=1),
-         Seed(bin=(0.30, 0.62), glass=(0.54, 0.22), jitter=2))
+SEEDS = (Seed(),
+         Seed(bin=(0.37, 0.42), glass=(0.57, 0.24), jitter=1, bin_turn_deg=0.0),
+         Seed(bin=(0.30, 0.62), glass=(0.54, 0.22), jitter=2, bin_turn_deg=0.0))
 
 
 def bearing(xy):

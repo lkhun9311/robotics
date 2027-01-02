@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .brew_judge import _spread, _turned
+from .record import final, on_grid
 
 HOLD_S = 2.0
 POUR_MIN = 0.95
@@ -274,11 +275,6 @@ def _pairs(samples, n):
     return samples
 
 
-def _since(t, seconds):
-    """The index of the sample exactly seconds before the last one, or of the one just before that."""
-    return int(np.searchsorted(t, t[-1] - seconds + 1e-6, side="right")) - 1
-
-
 def _moved(stream):
     """(m, rad): how far apart any two poses of a stream are at most, in place and about any axis.
 
@@ -344,15 +340,14 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, glass_contacts, load, 
     glass, load, pinch = others["glass"], others["load"], others["pinch"]
     t = vessel[:, 0]
     poses = [vessel, glass, pinch, *cubes]
-    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not abs((n - 1) * dt - seconds) < dt / 2
-            # Every sample is held to its own place on the clock, so small errors cannot add up to a short record.
-            or not np.allclose(t, np.arange(n) * dt, rtol=0.0, atol=dt * 1e-3) or not np.array_equal(liquid_t, t)
+    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not on_grid(t, dt, seconds)
+            or not np.array_equal(liquid_t, t)
             or any(not np.array_equal(s[:, 0], t) for s in [glass, load, pinch, *cubes])
             or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
-            or t[-1] - t[0] < HOLD_S + 1.0):
+            or (n - 1) * dt < HOLD_S + 1.0):
         return Verdict("INCONCLUSIVE", detail={"reason": "uneven, on different clocks, or too short"})
 
-    hold, rest = slice(_since(t, HOLD_S), None), slice(_since(t, REST_S), None)
+    hold, rest = final(n, HOLD_S, dt), final(n, REST_S, dt)
     vm, gm = _mats(vessel[:, 4:8]), _mats(glass[:, 4:8])
     v_tilt, g_tilt = _tilts(vm), _tilts(gm)
     planned = liquid[:, :geo.planned]

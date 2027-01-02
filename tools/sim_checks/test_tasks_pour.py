@@ -15,6 +15,7 @@ from expected import HOME
 from tasks import harness
 from tasks import pour as P
 from tasks import pour_judge as pj
+from tasks.brew_judge import SAME
 
 DT = 0.01
 N = 1000  # 10 s
@@ -272,6 +273,14 @@ def _held_as_the_hold_starts(r):
     r["contacts"][HOLD_ROW].append(("gripper/base_geom3", "vessel_base"))
 
 
+def _still_held_at(r, row):
+    r["contacts"][row].append(("gripper/base_geom3", "vessel_base"))
+
+
+def _turned_until(r, row):
+    _turn_about(2, row, r["ice"]["ice_1"])
+
+
 def _turn_about(axis, row, stream):
     """Turns stream about axis from 7 s, when the vessel is back, up to and including row.
 
@@ -339,6 +348,21 @@ def test_a_clock_that_runs_slightly_fast_is_inconclusive():
         s[:, 0] *= 0.999
     r["liquid_t"] *= 0.999
     assert _judge(r).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("late", [-9e-6, 9e-6])
+@pytest.mark.parametrize("which", ["last", "boundary"])
+@pytest.mark.parametrize("row, change, check", [(HOLD_ROW, _still_held_at, "let_go"),
+                                                (REST_ROW, _turned_until, "at_rest")], ids=["hold", "rest"])
+def test_an_interval_starts_on_its_sample_however_the_times_jitter(row, change, check, which, late):
+    for last, failed in ((row - 1, []), (row, [check])):
+        r = _good()
+        for s in (r["vessel"], r["glass"], r["load"], r["pinch"], *r["ice"].values()):
+            s[-1 if which == "last" else row, 0] += late  # Within the clock's tolerance.
+        r["liquid_t"][-1 if which == "last" else row] += late
+        change(r, last)
+        v = _judge(r)
+        assert v.verdict != "INCONCLUSIVE" and v.failed == failed, v
 
 
 def test_a_miss_under_the_raised_side_of_a_tilted_rim_is_a_spill():
@@ -567,7 +591,7 @@ def test_no_two_poses_are_farther_apart_than_the_spread():
         for i in range(40):
             trace = np.einsum("jk,njk->n", mats[i], mats)
             assert np.arccos(np.clip((trace - 1) / 2, -1, 1)).max() <= turned + 1e-6
-            assert np.linalg.norm(stream[:, 1:4] - stream[i, 1:4], axis=1).max() <= moved + 1e-12
+            assert np.linalg.norm(stream[:, 1:4] - stream[i, 1:4], axis=1).max() <= moved + 3 * SAME
 
 
 @pytest.mark.parametrize("share, failed", [(0.99, []), (1.01, ["clear", "at_rest"])])
