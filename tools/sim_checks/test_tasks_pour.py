@@ -273,8 +273,11 @@ def _held_as_the_hold_starts(r):
 
 
 def _turn_about(axis, row, stream):
-    """Turns stream by 2 degrees about axis from 7 s, when the vessel is back, up to and including row."""
-    a = np.radians(2.0) / 2
+    """Turns stream about axis from 7 s, when the vessel is back, up to and including row.
+
+    The 1.9 degrees are over what a body at rest may turn and under what the glass may turn in all.
+    """
+    a = np.radians(1.9) / 2
     stream[700:row + 1, 4:8] = (np.cos(a), *(np.sin(a) * np.eye(3)[axis]))
 
 
@@ -565,6 +568,23 @@ def test_no_two_poses_are_farther_apart_than_the_spread():
             trace = np.einsum("jk,njk->n", mats[i], mats)
             assert np.arccos(np.clip((trace - 1) / 2, -1, 1)).max() <= turned + 1e-6
             assert np.linalg.norm(stream[:, 1:4] - stream[i, 1:4], axis=1).max() <= moved + 1e-12
+
+
+@pytest.mark.parametrize("share, failed", [(0.99, []), (1.01, ["clear", "at_rest"])])
+def test_a_circle_is_as_wide_as_its_diameter(share, failed):
+    """Through the hold the hand and the glass go round in circles that are share of what they may move and turn.
+
+    The box around such a circle has a diagonal 1.41 times as long, which is over every limit in both cases.
+    """
+    r = _good()
+    rows = slice(HOLD_ROW, None)
+    a = np.linspace(0.0, 2 * np.pi, N - HOLD_ROW)
+    around = np.stack([np.cos(a), np.sin(a), 0 * a], 1)
+    for stream, move, turn in ((r["pinch"], pj.PINCH_DRIFT, pj.PINCH_TURN), (r["glass"], pj.REST_MOVE, pj.REST_TURN)):
+        stream[rows, 1:4] += share * move / 2 * around
+        stream[rows, 4:8] = [P.el.quat_of(P._rotvec(share * turn / 2 * v)) for v in around]
+    v = _judge(r)
+    assert v.failed == failed, v
 
 
 def test_a_mouth_below_the_high_side_of_a_tilted_glass_is_not_over_it():

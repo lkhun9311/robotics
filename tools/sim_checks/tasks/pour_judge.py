@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .brew_judge import _spread, _turned
+
 HOLD_S = 2.0
 POUR_MIN = 0.95
 SPILL_MAX = 0.02  # Of the planned liquid.
@@ -277,29 +279,13 @@ def _since(t, seconds):
     return int(np.searchsorted(t, t[-1] - seconds + 1e-6, side="right")) - 1
 
 
-def _spread(points):
-    """A length no two of the points are farther apart than: the diagonal of the box that holds them all.
-
-    It is never less than the largest distance between two points, so it can only make a limit stricter.
-    """
-    return float(np.linalg.norm(np.ptp(points, axis=0)))
-
-
 def _moved(stream):
     """(m, rad): how far apart any two poses of a stream are at most, in place and about any axis.
 
-    The turns are taken as rotation vectors from the first pose.
-    Two rotations are never farther apart than their rotation vectors are, so this bound is on the strict side too.
+    The distance is the largest one between two samples, and the turn is that of their rotation vectors.
+    Two rotations are never farther apart than their rotation vectors are, so the turn can only be on the strict side.
     """
-    q = stream[:, 4:8] / np.linalg.norm(stream[:, 4:8], axis=1, keepdims=True)
-    w0, v0 = q[0, 0], q[0, 1:]
-    w = q[:, 0] * w0 + q[:, 1:] @ v0
-    v = w0 * q[:, 1:] - q[:, :1] * v0 - np.cross(v0, q[:, 1:])
-    v = np.where(w[:, None] < 0.0, -v, v)
-    sine = np.linalg.norm(v, axis=1)
-    turn = 2 * np.arctan2(sine, np.abs(w))
-    scale = np.divide(turn, sine, out=np.full_like(sine, 2.0), where=sine > 1e-12)
-    return _spread(stream[:, 1:4]), _spread(v * scale[:, None])
+    return _spread(stream[:, 1:4]), _turned(stream[:, 4:8])
 
 
 def _runs(flags):
