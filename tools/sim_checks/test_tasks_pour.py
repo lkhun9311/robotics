@@ -330,6 +330,14 @@ def _twists_too_hard(r):
     r["load"][450, 6] = 3.1
 
 
+def test_a_clock_that_runs_slightly_fast_is_inconclusive():
+    r = _good()
+    for s in (r["vessel"], r["glass"], r["load"], r["pinch"], *r["ice"].values()):
+        s[:, 0] *= 0.999
+    r["liquid_t"] *= 0.999
+    assert _judge(r).verdict == "INCONCLUSIVE"
+
+
 def test_a_miss_under_the_raised_side_of_a_tilted_rim_is_a_spill():
     """The glass leans by 1.9 degrees, and three particles are for one sample beside it, 0.5 mm above its level rim."""
     def spilled(x):
