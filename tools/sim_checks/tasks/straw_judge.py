@@ -259,9 +259,9 @@ def _contradiction(straw, sm, cubes, pinch, load, gripper_on, held, both, carrie
     away = np.linalg.norm(np.column_stack([local[:, :2], past]), axis=1)
     if (both & (away > PINCH_NEAR)).any() or (held & (away > HAND_REACH)).any():
         return "the hand is not where it touches the straw"
-    # The load of a sample is that of the step before it, so a contact at either end of the step explains it.
+    # The load of a sample is solved from the contacts the step before it began with, which are the last sample's.
     # The first sample has no step before it, so nothing explains a load there.
-    if load[0, 1:].any() or (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
+    if load[0, 1:].any() or (load[1:, 1:].any(axis=1) & ~gripper_on[:-1]).any():
         return "the hand has a load and touches nothing"
     if (carried & both).any():
         # Pads that open still touch the straw for a sample or two after their force is gone.

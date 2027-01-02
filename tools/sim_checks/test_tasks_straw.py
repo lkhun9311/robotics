@@ -186,6 +186,11 @@ def _one_cube_twice(r):
     r["streams"]["ice_1"][i] = r["streams"]["ice_0"][i]
 
 
+def _load_as_the_first_touch_appears(r):
+    touch = [any(any(x.startswith("gripper/") for x in p[:2]) for p in pairs) for pairs in r["contacts"]]
+    r["load"][touch.index(True), 3] = 2.0
+
+
 def _no_load(r):
     r["load"][:, 1:] = 0.0
 
@@ -210,7 +215,7 @@ def _finger_touches_from_afar(r):
 
 @pytest.mark.parametrize("change", [
     _shift("pinch", 4.6, ONE, (0, 0.05, 0)), _shift("pinch", 8.0, ONE, (0, 0.05, 0)), _hand_far_along_the_straw,
-    _one_cube_twice, _no_load, _push(17.0, 3, 2.0),
+    _one_cube_twice, _no_load, _push(17.0, 3, 2.0), _load_as_the_first_touch_appears,
     _push(0.0, 3, 1e-6), _push(0.0, 5, 1e-6), _no_load_for_one_sample, _five_percent_too_light,
     _no_load_for_long_before_it_opens,
     _finger_touches_from_afar])
