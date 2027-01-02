@@ -9,7 +9,7 @@ from tasks import brew_judge as bj
 
 DT = 0.01
 GEO = bj.Geometry(cup=(0.0, 0.6, 0.145), cup_floor=0.006, cup_rim=0.058, cup_r_floor=0.020, cup_r_rim=0.028,
-                  cup_prefix="cup_", tray_geom="drip_tray", shot_prefix="shot_",
+                  cup_prefix="cup_", tray_geom="drip_tray", shot_prefix="shot_", store_z=0.31,
                   spout_z=0.235, button_geom="button_cap", switch_at=0.0012, valve_open=0.0165,
                   valve_closed=0.0025, dose_s=4.0, shots=20, shot_r=0.002, spout=(0.0, 0.6), bore=0.007,
                   button=(0.13, 0.65, 0.40), button_axis=(0.0, 1.0, 0.0), button_travel=0.0018, valve_travel=0.019)
@@ -487,3 +487,11 @@ def test_the_spread_is_the_largest_distance_between_two_points():
     for cloud in clouds:
         true = np.linalg.norm(cloud[:, None] - cloud[None], axis=2).max()
         assert true <= bj._spread(cloud) <= true + 4 * bj.SAME
+
+
+def test_the_fastest_fall_follows_the_height_of_the_store():
+    # One step of 19.7 mm, 1.97 m/s: a fall from 0.31 m to the cup's floor ends at 1.77 m/s, one from 0.40 m at 2.21.
+    run = _good()
+    run["shots"][:417, 18:, 2] += 0.0035
+    assert _judge(run).failed == ["filled"]
+    assert _judge(run, geo=dataclasses.replace(GEO, store_z=0.40)).verdict == "PASS"

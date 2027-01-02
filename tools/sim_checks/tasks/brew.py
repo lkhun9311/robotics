@@ -45,10 +45,10 @@ FACE_BACK = 0.055  # m from the spout axis back to the front panel; our assumpti
 HOUSING_BOTTOM, HOUSING_TOP = 0.300, 0.345
 PF_R, PF_BACK = 0.0365, 0.1785  # The portafilter's radius, and how far its handle's end is from its axis.
 
-# The espresso cup: a tapered demitasse of about 95 ml to the brim.
-# Its size and its mass are our assumption.
-CUP_R_TOP, CUP_R_BOTTOM, CUP_H, CUP_WALL, CUP_BASE = 0.031, 0.022, 0.058, 0.003, 0.006
-CUP_MASS = 0.15
+# The espresso cup: a stoneware cup without a handle, about 93 ml to the brim.
+# It is the cup that the pouring task takes from here, and every size of it is our assumption.
+CUP_R_TOP, CUP_R_BOTTOM, CUP_H, CUP_WALL, CUP_BASE = 0.031, 0.024, 0.058, 0.004, 0.006
+CUP_MASS = 0.13
 CUP_SEGMENTS = 16
 
 # The espresso: 36 g as spheres whose packed bulk, at a packing of 0.6, fills the 36 ml that 36 g of drink fills.
@@ -88,6 +88,9 @@ class Seed:
     yaw_deg: float = 0.0  # The machine's turn about the spout, counterclockwise from above; at 0 it faces the robot.
     panel: float = FACE_BACK  # m from the spout axis back to the front panel.
     jaws_up: bool = False  # True turns the gripper so that its jaws close vertically, which makes it narrow sideways.
+    tray_z: float = TRAY_Z  # The height of the drip tray's top.
+    spout_z: float = SPOUT_Z  # The height of the spout's tip; the portafilter, the valve and the store hang above it.
+    housing: bool = True  # False leaves the box around the store away, for a seed whose fittings take its place.
     fittings: tuple = ()  # Parts of the machine's outside: (name, kind, (back, side, up), sizes, lean in degrees).
 
 
@@ -99,13 +102,19 @@ SEEDS = (
 
 # The rendered café, from its build script: the machine turned by 40 degrees with its front panel 70 mm behind the
 # spout, and the brew button in the place of the right-hand switch, 85 mm beside the spout and 390 mm up.
-# The café's group head is taller than the housing here and stands beside the button, so the press depends on it.
-# Its dome, lever and the parts on the panel are added as the café draws them; the spout, the tray and the
-# portafilter keep the sizes of this scene.
+# The clip shows the café's heights, so its tray's grate and its spout's tip are where the café draws them, and what
+# hangs on the spout here moves along.
+# That leaves 157.5 mm under the spout, more than the 74 to 144 mm of the sourced machines.
+# The café's group head stands beside the button, so the press depends on it; it, its lever and the parts on the
+# panel take the place of this scene's housing.
 # The body is as high as the café's cup rail.
 CAFE = Seed(
     spout=(0.0, 0.55), yaw_deg=40.0, button_side=-0.085, button_z=0.390, panel=0.070, jaws_up=True,
-    fittings=(("dome_low", "cylinder", (0.0, 0.0, 0.3475), (0.0562, 0.0025), 0.0),
+    tray_z=0.0445, spout_z=0.202, housing=False,
+    fittings=(("head_collar", "cylinder", (0.0, 0.0, 0.2523), (0.0605, 0.0198), 0.0),
+              ("head_flange", "cylinder", (0.0, 0.0, 0.2783), (0.0662, 0.0062), 0.0),
+              ("head_neck", "cylinder", (0.0, 0.0, 0.3153), (0.0585, 0.0308), 0.0),
+              ("dome_low", "cylinder", (0.0, 0.0, 0.3481), (0.0548, 0.0020), 0.0),
               ("dome_mid", "cylinder", (0.0, 0.0, 0.359), (0.042, 0.009), 0.0),
               ("dome_top", "cylinder", (0.0, 0.0, 0.3775), (0.036, 0.0095), 0.0),
               ("cam", "box", (0.0, 0.0, 0.390), (0.012, 0.016, 0.008), 0.0),
@@ -147,7 +156,7 @@ def layout(seed, variant=Variant()):
     side = np.array([-back[1], back[0], 0.0])
     up = np.array([0.0, 0.0, 1.0])
     button = s + back * (seed.panel - BUTTON_PROUD) + side * seed.button_side + up * seed.button_z
-    cup = s + back * seed.cup_offset[0] + side * (seed.cup_offset[1] + variant.cup_shift) + up * TRAY_Z
+    cup = s + back * seed.cup_offset[0] + side * (seed.cup_offset[1] + variant.cup_shift) + up * seed.tray_z
     return Layout(s, back, side, button, cup)
 
 
@@ -158,7 +167,7 @@ def geometry(seed=Seed(), dose_s=DOSE_S):
     return brew_judge.Geometry(
         cup=tuple(lay.cup), cup_floor=CUP_BASE, cup_rim=CUP_H, cup_r_floor=CUP_R_BOTTOM + drop - CUP_WALL,
         cup_r_rim=CUP_R_TOP - CUP_WALL, cup_prefix=CUP_PREFIX, tray_geom="drip_tray", shot_prefix=SHOT_PREFIX,
-        spout_z=SPOUT_Z, button_geom=BUTTON_GEOM,
+        spout_z=seed.spout_z, store_z=PLATE_TOP + SHOT_R + seed.spout_z - SPOUT_Z, button_geom=BUTTON_GEOM,
         switch_at=SWITCH_AT, valve_open=VALVE_OPEN_AT, valve_closed=VALVE_CLOSED_TO, dose_s=dose_s,
         shots=SHOTS, shot_r=SHOT_R, spout=tuple(lay.spout[:2]), bore=HOLE, button=tuple(lay.button),
         button_axis=tuple(lay.back), button_travel=BUTTON_TRAVEL, valve_travel=VALVE_TRAVEL)
@@ -185,24 +194,29 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
     turn = np.column_stack([lay.back, lay.side, [0.0, 0.0, 1.0]])  # Scene axes: x along back, y along side.
     steel, dark, hidden = [0.72, 0.73, 0.75, 1], [0.2, 0.2, 0.22, 1], [0.5, 0.5, 0.6, 0.25]
 
-    def fixed(name, kind, pos, size, bits, rgba, mat=np.eye(3), friction=STEEL):
+    hang = np.array([0.0, 0.0, seed.spout_z - SPOUT_Z])  # How far all that hangs on the spout is moved up.
+
+    def fixed(name, kind, pos, size, bits, rgba, mat=np.eye(3), friction=STEEL, by=hang):
         # Bit 1 meets the robot and bit 2 meets the espresso.
-        world.add_geom(name=name, type=kind, size=size, pos=(lay.spout + turn @ np.array(pos)).tolist(),
+        world.add_geom(name=name, type=kind, size=size, pos=(lay.spout + by + turn @ np.array(pos)).tolist(),
                        quat=el.quat_of(turn @ mat).tolist(), rgba=rgba, friction=friction, contype=bits,
                        conaffinity=bits, solref=HARD if bits == 2 else [0.02, 1.0])
 
+    still = np.zeros(3)  # For what stands on the counter and does not hang on the spout.
     lying = _rot_y(np.pi / 2)  # A cylinder's axis turned from up to along back.
-    fixed("drip_tray", box, [-0.03, 0, TRAY_Z / 2], [0.09, 0.10, TRAY_Z / 2], 3, dark)
-    fixed("machine_body", box, [seed.panel + 0.18, 0, 0.24], [0.18, 0.26, 0.24], 1, steel)
-    fixed("machine_housing", box, [0, 0, (HOUSING_BOTTOM + HOUSING_TOP) / 2],
-          [FACE_BACK, FACE_BACK, (HOUSING_TOP - HOUSING_BOTTOM) / 2], 1, steel)
+    fixed("drip_tray", box, [-0.03, 0, seed.tray_z / 2], [0.09, 0.10, seed.tray_z / 2], 3, dark, by=still)
+    fixed("machine_body", box, [seed.panel + 0.18, 0, 0.24], [0.18, 0.26, 0.24], 1, steel, by=still)
+    if seed.housing:
+        fixed("machine_housing", box, [0, 0, (HOUSING_BOTTOM + HOUSING_TOP) / 2],
+              [FACE_BACK, FACE_BACK, (HOUSING_TOP - HOUSING_BOTTOM) / 2], 1, steel)
     fixed("machine_portafilter", cyl, [0, 0, 0.281], [PF_R, 0.019, 0], 1, steel)
     fixed("machine_handle", capsule, [-(PF_R + PF_BACK) / 2, 0, 0.281], [0.0148, (PF_BACK - PF_R) / 2 - 0.0148, 0], 1,
           dark, lying)
 
     kinds = {"box": box, "cylinder": cyl, "capsule": capsule, "sphere": sphere}
     for name, kind, pos, size, lean_deg in seed.fittings:
-        fixed("machine_" + name, kinds[kind], pos, [*size, 0, 0][:3], 1, steel, _rot_y(np.radians(lean_deg)))
+        fixed("machine_" + name, kinds[kind], pos, [*size, 0, 0][:3], 1, steel, _rot_y(np.radians(lean_deg)),
+              by=still)
 
     # The spout, a square tube below the valve.
     mid, half, wall = (SPOUT_Z + 0.262) / 2, (0.262 - SPOUT_Z) / 2, 0.001
@@ -247,10 +261,11 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
                     quat=el.quat_of(lying).tolist(), rgba=[0.15, 0.55, 0.25, 1], mass=BUTTON_MASS, friction=STEEL,
                     priority=2, solref=[0.004, 2.0])
     # The valve's plate under the funnel, and the pump's metering plate under the cells.
-    valve = slider(VALVE_JOINT, lay.spout + [0, 0, VALVE_Z], range=[0, VALVE_TRAVEL], damping=40.0)
+    valve = slider(VALVE_JOINT, lay.spout + hang + [0, 0, VALVE_Z], range=[0, VALVE_TRAVEL], damping=40.0)
     valve.add_geom(name="valve_plate", type=box, size=list(VALVE_HALF), rgba=dark, mass=0.05, friction=SLIPPERY,
                    contype=2, conaffinity=2, solref=HARD)
-    pump = slider(PUMP_JOINT, lay.spout + [0, 0, PLATE_TOP - PLATE_T / 2], range=[0, PUMP_TRAVEL], damping=40.0)
+    pump = slider(PUMP_JOINT, lay.spout + hang + [0, 0, PLATE_TOP - PLATE_T / 2], range=[0, PUMP_TRAVEL],
+                  damping=40.0)
     tilt = el.rot_z(-np.arctan(SKEW))
     pump.add_geom(name="pump_plate", type=box, size=[0.05, 0.056, PLATE_T / 2],
                   pos=(np.array([PUMP_START, 0, 0]) + tilt[:, 0] * 0.05).tolist(), quat=el.quat_of(tilt).tolist(),
@@ -268,22 +283,25 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
     cup.add_freejoint(name=CUP)
     china = [0.95, 0.94, 0.92, 1]
     bits = dict(rgba=china, friction=CERAMIC, contype=3, conaffinity=3)
+    # The mass is shared as in a solid wall and floor of one material.
+    wall, floor = np.pi * (CUP_R_BOTTOM + CUP_R_TOP) * CUP_WALL * CUP_H, np.pi * CUP_R_BOTTOM ** 2 * CUP_BASE
+    wall_mass = CUP_MASS * wall / (wall + floor)
     cup.add_geom(name=CUP_PREFIX + "base", type=cyl, size=[CUP_R_BOTTOM, CUP_BASE / 2, 0], pos=[0, 0, CUP_BASE / 2],
-                 mass=0.3 * CUP_MASS, **bits)
+                 mass=CUP_MASS - wall_mass - 0.01, **bits)
     # Two boxes inside the base, because sphere against box is exact.
     for k in range(2):
         cup.add_geom(name=f"{CUP_PREFIX}floor{k}", type=box, size=[0.0155, 0.0155, CUP_BASE / 2],
                      pos=[0, 0, CUP_BASE / 2], quat=el.quat_of(el.rot_z(k * np.pi / 4)).tolist(),
-                     mass=0.05 * CUP_MASS, solref=HARD, **bits)
+                     mass=0.005, solref=HARD, **bits)
     lean = np.arctan2(CUP_R_TOP - CUP_R_BOTTOM, CUP_H)
-    low = 0.001  # The walls start this far above the underside, so the cup stands on its base.
+    low = CUP_BASE / 2  # The walls start this far above the underside, so the cup stands on its base.
     at = (low + CUP_H) / 2
     radius = CUP_R_BOTTOM + (CUP_R_TOP - CUP_R_BOTTOM) * at / CUP_H - CUP_WALL / 2
     for k in range(CUP_SEGMENTS):
         m = el.rot_z(2 * np.pi * k / CUP_SEGMENTS)
         cup.add_geom(name=f"{CUP_PREFIX}wall{k}", type=box, pos=(m @ [radius, 0, at]).tolist(),
                      size=[CUP_WALL / 2, CUP_R_TOP * np.tan(np.pi / CUP_SEGMENTS), (CUP_H - low) / 2 / np.cos(lean)],
-                     quat=el.quat_of(m @ _rot_y(lean)).tolist(), mass=0.6 * CUP_MASS / CUP_SEGMENTS, solref=HARD,
+                     quat=el.quat_of(m @ _rot_y(lean)).tolist(), mass=wall_mass / CUP_SEGMENTS, solref=HARD,
                      **bits)
 
     # The espresso, one sphere in each cell; it meets itself, the store, the spout, the cup and what is below.
@@ -291,7 +309,7 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
     for k, name in enumerate(shot_names() if shots else ()):
         i, j = divmod(k, SHOT_NY)
         p = [(i + 0.5) * PITCH - half_x, (j + 0.5) * PITCH - half_y, PLATE_TOP + SHOT_R]
-        shot = world.add_body(name=name, pos=(lay.spout + turn @ np.array(p)).tolist())
+        shot = world.add_body(name=name, pos=(lay.spout + hang + turn @ np.array(p)).tolist())
         shot.add_freejoint(name=name)
         shot.add_geom(name=name, type=sphere, size=[SHOT_R, 0, 0], mass=SHOT_MASS, rgba=[0.25, 0.12, 0.05, 1],
                       condim=1, priority=1, contype=2, conaffinity=2, solref=HARD)
@@ -589,6 +607,21 @@ def run(seed=Seed(), variant=Variant(), *, dose_s=DOSE_S, observe=None):
     record = watcher.record()
     record.seconds = expert.seconds
     return model, episode, record
+
+
+def frame(model, qpos):
+    """What a renderer needs from one observed qpos, in the world, in metres.
+
+    Returns (travel, cup, shots):
+    travel is how far the button is pressed in along its layout's back, from its rest face at layout(seed).button;
+    cup is the cup's pose (x, y, z, qw, qx, qy, qz), with its origin at the middle of its underside and z up;
+    shots is the (SHOTS, 3) array of the spheres' centres, in the order of shot_names().
+    """
+    def at(name):
+        return int(model.jnt_qposadr[model.joint(name).id])
+
+    return (float(qpos[at(BUTTON_JOINT)]), qpos[at(CUP):at(CUP) + 7].copy(),
+            np.array([qpos[at(n):at(n) + 3] for n in shot_names()]))
 
 
 def verdict(seed, episode, record, dose_s=DOSE_S):

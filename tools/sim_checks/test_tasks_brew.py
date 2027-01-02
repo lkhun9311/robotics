@@ -105,6 +105,48 @@ def test_the_cafe_seed_puts_the_button_in_the_place_of_the_right_hand_switch():
     assert np.allclose(lay.back, lock.back) and np.allclose(lay.spout[:2], lock.centre[:2])
 
 
+def test_the_cafe_seed_has_the_heights_of_the_cafe_and_the_others_the_sourced_ones():
+    for seed in brew.SEEDS:
+        assert (seed.tray_z, seed.spout_z) == (0.145, 0.235)
+    model = brew.build(brew.CAFE)
+    tray, tip, cup = model.geom("drip_tray"), model.geom("spout_f"), model.body(brew.CUP)
+    assert tray.pos[2] + tray.size[2] == pytest.approx(0.0445)
+    assert tip.pos[2] - tip.size[2] == pytest.approx(0.202)
+    # The next scene takes the cup from here.
+    assert np.allclose(cup.pos, (0.0, 0.55, 0.0445), atol=0.0003)
+    # The store, the valve and the portafilter hang as high above the spout as in the other seeds.
+    other = brew.build(brew.SEEDS[0])
+    for name in ("machine_portafilter", "machine_handle", "funnel_0", "cell_x0"):
+        assert model.geom(name).pos[2] - other.geom(name).pos[2] == pytest.approx(0.202 - 0.235), name
+    for name in (brew.VALVE_JOINT, brew.PUMP_JOINT, *brew.shot_names()):
+        assert model.body(name).pos[2] - other.body(name).pos[2] == pytest.approx(0.202 - 0.235), name
+
+
+def test_the_cup_is_the_one_of_the_pouring_task(model):
+    # Base and top diameter, height, wall, floor and mass of pour.VESSELS["cup"].
+    assert (2 * brew.CUP_R_BOTTOM, 2 * brew.CUP_R_TOP, brew.CUP_H, brew.CUP_WALL, brew.CUP_BASE) == pytest.approx(
+        (0.048, 0.062, 0.058, 0.004, 0.006))
+    assert model.body(brew.CUP).mass[0] == pytest.approx(0.130)
+
+
+def test_a_frame_gives_the_button_the_cup_and_the_espresso(model):
+    import mujoco
+
+    data = mujoco.MjData(model)
+    data.qpos[model.jnt_qposadr[model.joint(brew.BUTTON_JOINT).id]] = 0.001
+    start = model.jnt_qposadr[model.joint(brew.CUP).id]
+    data.qpos[start:start + 7] = (0.1, 0.2, 0.3, 0.6, 0.0, 0.0, 0.8)
+    mujoco.mj_kinematics(model, data)
+    travel, cup, shots = brew.frame(model, data.qpos)
+    back = brew.layout(brew.SEEDS[0])
+    assert np.allclose(data.xpos[model.body("brew_button").id], back.button + travel * back.back)
+    body = model.body(brew.CUP).id
+    assert np.allclose(cup, [*data.xpos[body], *data.xquat[body]])
+    assert np.allclose(shots, [data.xpos[model.body(n).id] for n in brew.shot_names()])
+    cup[:], shots[:] = 0.0, 0.0
+    assert data.qpos[start] == 0.1  # Copies, so a renderer cannot change the state.
+
+
 def test_the_way_to_the_cafe_button_keeps_clear_of_the_machine():
     arm, scene = gripper.task_spec().compile(), brew.build(brew.CAFE, shots=False)
     q = brew.start_q(arm, scene, brew.CAFE)

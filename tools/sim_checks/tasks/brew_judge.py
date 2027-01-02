@@ -63,7 +63,7 @@ RETURN_S, OPEN_S, DOSE_TOL = 0.5, 0.3, 0.3  # s
 DRAIN_S = 0.2  # s for what is below the closed valve to leave the spout.
 RANGE_TOL = 5e-4  # m past its range that a joint may be read, because its stop gives a little.
 PINCH_NEAR, PRESS_ANGLE = 0.025, np.radians(3.0)  # Of the pinch site from the cap, and of the gripper from its axis.
-FALL_MAX = 2.0  # m/s; a fall from the store to the cup's floor ends at 1.8.
+FALL_SPARE = 1.1  # How much faster than a free fall from the store to the cup's floor a sphere may be recorded.
 # s, the rounding of the clock: a run's clock, a sum of steps, is up to 2e-12 s off.
 # Every comparison with a deadline allows for it, and for no more.
 ROUND_S = 1e-11
@@ -89,6 +89,7 @@ class Geometry:
     tray_geom: str
     shot_prefix: str
     spout_z: float  # The height of the spout's tip.
+    store_z: float  # The height of the spheres' centres in the store.
     button_geom: str
     switch_at: float  # Button travel at the switch point.
     valve_open: float  # Valve travel at which it covers none of the bore.
@@ -314,7 +315,8 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     down = ~below[:-1] & below[1:]  # Per step and sphere, whether it passes the spout's tip.
     off_axis = np.hypot(shots[:, :, 0] - geo.spout[0], shots[:, :, 1] - geo.spout[1]) > geo.bore
     beside = off_axis[:-1] | off_axis[1:]  # In either of the two samples around the passing.
-    jumped = (np.linalg.norm(np.diff(shots, axis=0), axis=2) > FALL_MAX * np.diff(t)[:, None]).any(axis=0)
+    fastest = FALL_SPARE * np.sqrt(2 * 9.81 * (geo.store_z - place[2] - geo.cup_floor))
+    jumped = (np.linalg.norm(np.diff(shots, axis=0), axis=2) > fastest * np.diff(t)[:, None]).any(axis=0)
     poured = down.any(axis=0) & ~(down & beside).any(axis=0) & ~jumped
     # The same spheres must stay in the cup, from when each first enters it and through the hold.
     inside = np.array([_inside(cup[i], shots[i], geo) for i in range(n)])
