@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Press brew: the scene, the machine, the expert on its seeds and the negative controls.
+
+The runs use a short dose; the clip uses brew.DOSE_S.
+"""
+import numpy as np
+import pytest
+
+from tasks import brew, brew_judge, harness
+
+DOSE_S = brew.MIN_DOSE_S
+
+
+@pytest.fixture(scope="module")
+def model():
+    return brew.build()
+
+
+def test_the_seeds_move_the_spout_the_button_and_the_cup():
+    for name in ("spout", "button_side", "button_z", "cup_offset"):
+        assert len({getattr(s, name) for s in brew.SEEDS}) == len(brew.SEEDS), name
+
+
+def test_the_button_is_the_real_one(model):
+    joint = model.joint(brew.BUTTON_JOINT)
+    assert 0.019 <= 2 * model.geom(brew.BUTTON_GEOM).size[0] <= 0.022
+    assert joint.range[1] == pytest.approx(0.0018)
+    force = [joint.stiffness[0] * (x - model.qpos_spring[joint.qposadr[0]]) for x in (0.0, brew.SWITCH_AT, 0.0018)]
+    assert force[1] == pytest.approx(4.5)
+    assert force[0] == pytest.approx(3.0) and force[2] <= 6.0
+
+
+def test_the_button_drives_nothing_and_nothing_drives_it(model):
+    button, joint = model.body("brew_button").id, model.joint(brew.BUTTON_JOINT).id
+    assert [model.geom(g).name for g in range(model.ngeom) if model.geom_bodyid[g] == button] == [brew.BUTTON_GEOM]
+    assert all(model.actuator_trnid[a][0] != joint for a in range(model.nu))
+    body_side = {int(b) for i in range(model.neq) for b in (model.eq_obj1id[i], model.eq_obj2id[i])}
+    assert button not in body_side
+
+
+def test_only_contact_holds_the_cup_and_the_espresso(model):
+    for name in [brew.CUP, *brew.shot_names()]:
+        body = model.body(name).id
+        assert model.body_jntnum[body] == 1 and model.jnt_type[model.body_jntadr[body]] == 0, name
+        assert model.body_weldid[body] == body, name
+    mass = sum(model.body(n).mass[0] for n in brew.shot_names())
+    assert mass == pytest.approx(0.036)
+
+
+def test_the_espresso_stays_in_the_machine_until_a_press(model):
+    import mujoco
+
+    data = mujoco.MjData(model)
+    mujoco.mj_step(model, data, int(2.0 / model.opt.timestep))
+    assert min(data.xpos[model.body(n).id][2] for n in brew.shot_names()) > brew.PLATE_TOP
+
+
+def _machine(model, travels, dose_s=DOSE_S):
+    """Whether the valve is driven open after each (time, button travel)."""
+    machine, qpos, out = brew.Machine(model, dose_s), model.qpos0.copy(), []
+    for t, x in travels:
+        qpos[machine.button] = x
+        machine.sense(qpos)
+        out.append(machine.act(t, {})[brew.VALVE_JOINT] > 0)
+    return out
+
+
+def test_one_press_starts_one_timed_shot(model):
+    out, into = 0.0, brew.BUTTON_TRAVEL
+    assert _machine(model, [(0, out), (1, brew.SWITCH_AT - 1e-5), (2, out)]) == [False] * 3
+    assert _machine(model, [(0, out), (1, into), (2, out), (4.9, out), (5.0, out), (9, out)]) == [
+        False, True, True, True, False, False]
+    # Kept in, it does not start again, and a second press during the shot changes nothing.
+    assert _machine(model, [(0, out), (1, into), (5.1, into), (9, into)]) == [False, True, False, False]
+    assert _machine(model, [(0, out), (1, into), (2, out), (3, into), (4.9, into), (5.1, into)]) == [
+        False, True, True, True, True, False]
+    # A button that is in when the power comes on starts nothing.
+    assert _machine(model, [(0, into), (1, into)]) == [False, False]
+
+
+def test_a_dose_too_short_for_the_funnel_is_refused(model):
+    with pytest.raises(ValueError):
+        brew.Machine(model, brew.MIN_DOSE_S - 0.1)
+
+
+@pytest.mark.parametrize("seed", brew.SEEDS, ids=[f"seed{i}" for i in range(len(brew.SEEDS))])
+def test_the_expert_presses_and_the_cup_fills(seed):
+    _, episode, record = brew.run(seed, dose_s=DOSE_S)
+    assert episode.error is None and episode.audit.clean(), (episode.error, episode.audit)
+    v = brew.verdict(seed, episode, record, DOSE_S)
+    assert v.verdict == "PASS", v
+
+
+@pytest.mark.parametrize("name", brew.CONTROLS)
+def test_the_judge_rejects_each_negative_control(name):
+    episode, v = brew.control(name, dose_s=DOSE_S)
+    assert episode.error is None and episode.audit.clean(), (episode.error, episode.audit)
+    assert v.verdict == "FAIL" and brew.CONTROLS[name][1] <= set(v.failed), v
+
+
+def test_the_controls_fail_every_stage():
+    assert set().union(*(stages for _, stages in brew.CONTROLS.values())) == set(brew_judge.STAGES)
+
+
+@pytest.mark.parametrize("error, audit", [("controller raised", harness.Audit()),
+                                          (None, harness.Audit(state_writes=1))], ids=["error", "tampered"])
+def test_a_run_with_an_error_or_a_dirty_audit_never_passes(monkeypatch, error, audit):
+    monkeypatch.setattr(brew_judge, "judge", lambda *_: brew_judge.Verdict("PASS"))
+    episode = harness.Episode({brew.CUP: None}, np.zeros((0, 8)), [], audit, error, 0.002,
+                              joints={brew.BUTTON_JOINT: None, brew.VALVE_JOINT: None})
+    v = brew.verdict(brew.SEEDS[0], episode, brew.Record())
+    assert v.verdict == "FAIL" and v.failed == ["integrity"], v
