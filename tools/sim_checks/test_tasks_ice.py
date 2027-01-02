@@ -185,6 +185,17 @@ def test_a_clock_that_runs_slightly_fast_is_inconclusive(episode):
     assert v.outcome == "INCONCLUSIVE"
 
 
+def test_two_short_lapses_with_a_stop_at_the_peg_between_them_pass(episode):
+    # 12 ms without the gripper, 12 ms hanging at the peg, and 12 ms without the gripper again.
+    at, n = len(episode.contacts) // 2, int(round(0.012 / episode.dt))
+    streams, contacts = copy.deepcopy(episode.stream), list(episode.contacts)
+    streams["tong"][at + n:at + 2 * n, 1:4] = ice.geometry().peg
+    for i in (*range(at, at + n), *range(at + 2 * n, at + 3 * n)):
+        contacts[i] = [c for c in contacts[i] if not any(x.startswith("gripper/") for x in c[:2])]
+    v = judged(episode, streams=streams, contacts=contacts)
+    assert v.outcome == "PASS", (v.failed, v.detail)
+
+
 def test_a_hinge_record_under_another_name_is_inconclusive(episode):
     arms = {"tong_right": episode.joints["tong_right"], "other": episode.joints["tong_right"]}
     assert judged(episode, arms=arms).outcome == "INCONCLUSIVE"

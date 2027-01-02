@@ -134,14 +134,14 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
             gripped[k][i] = sum(name == k for name, _ in on_cube) == 2
 
     away = np.linalg.norm(s["tong"][:, 1:4] - np.array(geo.peg), axis=1) > 0.02
-    lapse = _longest_gap(held[away]) * dt
+    lapse = _longest_gap(held | ~away) * dt
     glass = s["glass"]
     inside = {k: _inside(s[k], s["glass"], geo) for k in geo.cubes}
     left = {k: np.linalg.norm(s[k][:, 1:4] - s[k][0, 1:4], axis=1) > 0.05 for k in geo.cubes}
     # A cube on its way is one that is off the bin's floor or pushed along it, and has not yet entered the glass.
     off = {k: (s[k][:, 3] > s[k][0, 3] + LIFTED) | (np.linalg.norm(s[k][:, 1:3] - s[k][0, 1:3], axis=1) > NUDGED)
            for k in geo.cubes}
-    drops = [_longest_gap(gripped[k][off[k] & ~inside[k]]) * dt for k in geo.cubes]
+    drops = [_longest_gap(gripped[k] | ~off[k] | inside[k]) * dt for k in geo.cubes]
     top = max(float(_top(s[k], glass, geo)[-still:].max()) for k in geo.cubes)
     shift = float(np.linalg.norm(glass[:, 1:4] - np.array([*geo.glass, geo.glass_base]), axis=1).max())
     tilt = float(np.arccos(np.clip(_matrices(glass[:, 4:8])[:, 2, 2], -1, 1)).max())
