@@ -64,18 +64,26 @@ def _rest(stream, n):
                 and serve_judge._angle(tail[:, 4:8], tail[-1:, 4:8]).max() < STILL_TURN)
 
 
-def judge(streams, contacts, load, geo, dt):
-    """streams maps the cubes, "tong" and "glass" to (N, 8) arrays of t and pose."""
+def judge(streams, arms, contacts, load, geo, dt, seconds):
+    """streams maps the cubes, "tong" and "glass" to (N, 8) arrays of t and pose.
+
+    arms maps the tongs' two hinges to (N, 2) arrays of t and angle.
+    seconds is how long the whole run lasts; a record that stops earlier or later is not judged.
+    """
     try:
         names = (*geo.cubes, "tong", "glass")
         s = {k: np.asarray(streams[k], dtype=float) for k in names}
+        arms = {k: np.asarray(a, dtype=float) for k, a in arms.items()}
         load = np.asarray(load, dtype=float)
         n, still = len(s["glass"]), int(round(STILL_S / dt)) + 1  # Both ends of the interval count.
         contacts = list(contacts)
-        good = (n > 2 * still > 0 and len(contacts) == n and serve_judge._contacts_ok(contacts) and load.shape == (n, 7)
+        good = (n > 2 * still > 0 and n == int(round(seconds / dt)) + 1 and len(arms) == 2
+                and len(contacts) == n and serve_judge._contacts_ok(contacts) and load.shape == (n, 7)
                 and np.all(np.isfinite(load))
                 # One clock for every record, without a gap, so that no stretch of the run can be left out.
                 and all(a.shape == (n, 8) and np.array_equal(a[:, 0], load[:, 0]) for a in s.values())
+                and all(a.shape == (n, 2) and np.array_equal(a[:, 0], load[:, 0]) and np.all(np.isfinite(a))
+                        for a in arms.values())
                 and np.all(np.abs(np.diff(load[:, 0]) - dt) < 1e-3 * dt) and abs(load[0, 0]) < dt / 2
                 and all(np.all(np.isfinite(a)) for a in s.values())
                 and all(np.all(np.abs(np.linalg.norm(a[:, 4:8], axis=1) - 1) < 1e-3) for a in s.values()))
@@ -89,13 +97,13 @@ def judge(streams, contacts, load, geo, dt):
     pegged = np.zeros(n, dtype=bool)
     stray = set()
     for i, pairs in enumerate(contacts):
-        arms = set()
+        sides = set()
         for a, b, *_ in pairs:
             for p, q in ((a, b), (b, a)):
                 if p.startswith(GRIPPER):
                     touched[i] |= q.startswith(TONG)
                     if q.startswith(("tong_right", "tong_left")):
-                        arms.add(q[:9])
+                        sides.add(q[:9])
                     elif not q.startswith((GRIPPER, TONG)):
                         stray.add((p, q))
                 if p.startswith(ICE) and not q.startswith((ICE, BIN, TONG, GLASS_GEOM)):
@@ -105,7 +113,7 @@ def judge(streams, contacts, load, geo, dt):
                 if p.startswith(TONG) and not q.startswith((TONG, GRIPPER, ICE, "peg")):
                     stray.add((p, q))
             pegged[i] |= "peg" in (a, b) and (a.startswith(TONG) or b.startswith(TONG))
-        held[i] = len(arms) == 2
+        held[i] = len(sides) == 2
 
     away = np.linalg.norm(s["tong"][:, 1:4] - np.array(geo.peg), axis=1) > 0.02
     lapse = _longest_gap(held[away]) * dt
@@ -123,7 +131,8 @@ def judge(streams, contacts, load, geo, dt):
         "tongs_held": bool(away.any() and lapse <= LAPSE_S),
         "hung_up": bool(not away[-still:].any() and pegged[-1] and not touched[-still:].any()
                         and np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) < PEG_NEAR
-                        and _rest(s["tong"], still)),
+                        and _rest(s["tong"], still)
+                        and all(np.ptp(a[-still:, 1]) < STILL_TURN for a in arms.values())),
         "glass_still": shift < GLASS_SHIFT and tilt < GLASS_TILT and _rest(glass, still),
         "no_stray_contact": not stray,
         "within_rating": bool(peak[:3].max() <= RATED_FORCE and np.all(peak[3:] <= RATED_MOMENTS)),

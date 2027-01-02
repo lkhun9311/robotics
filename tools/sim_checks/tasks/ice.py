@@ -284,7 +284,12 @@ class Expert(es.Expert):
         self._hold(es.HOLD_S, self.g)
 
 
-SECONDS = 75.0
+SECONDS = 75.0  # Longer than the expert's plan, which ends the run when it is done.
+
+
+def plan_seconds(variant=Variant()):
+    """How long the expert's whole plan lasts: taking the tongs, each cube, hanging up and holding still."""
+    return 4.5 + 7.05 * variant.cubes + (5.2 if variant.hang_up else 0.0) + es.HOLD_S
 
 
 def run(seed=Seed(), variant=Variant()):
@@ -297,11 +302,12 @@ def run(seed=Seed(), variant=Variant()):
                               joints=list(ARM_JOINTS), seconds=SECONDS, start_q=q0)
 
 
-def verdict(seed, episode):
-    """The judge's verdict, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
+def verdict(seed, episode, variant=Variant()):
+    """The judge's verdict on the whole of variant's plan, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
     if episode.error is not None or not episode.audit.clean():
         return ice_judge.Verdict("FAIL", ["integrity"], {"error": episode.error, "audit": str(episode.audit)})
-    return ice_judge.judge(episode.stream, episode.contacts, episode.load, geometry(seed), episode.dt)
+    return ice_judge.judge(episode.stream, episode.joints, episode.contacts, episode.load, geometry(seed),
+                           episode.dt, plan_seconds(variant))
 
 
 # name: (variant, the checks that must be among the failed ones)
@@ -317,4 +323,4 @@ CONTROLS = {
 def control(name, seed=Seed()):
     """Runs one negative control; returns (episode, verdict)."""
     _, episode = run(seed, CONTROLS[name][0])
-    return episode, verdict(seed, episode)
+    return episode, verdict(seed, episode, CONTROLS[name][0])

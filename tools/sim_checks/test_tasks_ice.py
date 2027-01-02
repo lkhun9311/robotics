@@ -13,9 +13,9 @@ def episode():
     return ice.run(ice.SEEDS[0])[1]
 
 
-def judged(episode, *, streams=None, contacts=None, load=None):
-    return ice_judge.judge(streams or episode.stream, contacts or episode.contacts,
-                           episode.load if load is None else load, ice.geometry(), episode.dt)
+def judged(episode, *, streams=None, arms=None, contacts=None, load=None):
+    return ice_judge.judge(streams or episode.stream, arms or episode.joints, contacts or episode.contacts,
+                           episode.load if load is None else load, ice.geometry(), episode.dt, ice.plan_seconds())
 
 
 def moved(episode, name, rows, offset):
@@ -119,13 +119,30 @@ def test_a_broken_contact_sample_is_inconclusive(episode, sample):
     assert judged(episode, contacts=contacts).outcome == "INCONCLUSIVE"
 
 
+@pytest.mark.parametrize("joint", ice.ARM_JOINTS)
+def test_an_arm_that_still_swings_on_its_hinge_fails_hung_up(episode, joint):
+    arms = copy.deepcopy(episode.joints)
+    arms[joint][-200, 1] += np.radians(3.0)
+    assert judged(episode, arms=arms).failed == ["hung_up"]
+
+
+def test_a_record_cut_before_its_end_is_inconclusive(episode):
+    n = len(episode.contacts) - 500
+    v = judged(episode, streams={k: a[:n] for k, a in episode.stream.items()}, contacts=episode.contacts[:n],
+               arms={k: a[:n] for k, a in episode.joints.items()}, load=episode.load[:n])
+    assert v.outcome == "INCONCLUSIVE"
+
+
 def test_a_load_record_shorter_than_the_run_is_inconclusive(episode):
     assert judged(episode, load=episode.load[:1]).outcome == "INCONCLUSIVE"
 
 
 def test_a_stretch_cut_out_of_every_record_is_inconclusive(episode):
-    keep = np.r_[0:5000, 5010:len(episode.contacts)]
+    # The quiet end is repeated, so the records keep their length and only their clock tells.
+    n = len(episode.contacts)
+    keep = np.r_[0:5000, 5010:n, n - 10:n]
     v = judged(episode, streams={k: a[keep] for k, a in episode.stream.items()},
+               arms={k: a[keep] for k, a in episode.joints.items()},
                contacts=[episode.contacts[i] for i in keep], load=episode.load[keep])
     assert v.outcome == "INCONCLUSIVE"
 
