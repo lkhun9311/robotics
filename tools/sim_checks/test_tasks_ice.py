@@ -126,6 +126,11 @@ def test_an_arm_that_still_swings_on_its_hinge_fails_hung_up(episode, joint):
     assert judged(episode, arms=arms).failed == ["hung_up"]
 
 
+def test_a_hinge_record_under_another_name_is_inconclusive(episode):
+    arms = {"tong_right": episode.joints["tong_right"], "other": episode.joints["tong_right"]}
+    assert judged(episode, arms=arms).outcome == "INCONCLUSIVE"
+
+
 def test_a_record_cut_before_its_end_is_inconclusive(episode):
     n = len(episode.contacts) - 500
     v = judged(episode, streams={k: a[:n] for k, a in episode.stream.items()}, contacts=episode.contacts[:n],

@@ -10,6 +10,7 @@ import numpy as np
 from . import serve_judge
 
 GRIPPER, TONG, GLASS_GEOM, BIN, ICE, BOARD = "gripper/", "tong_", "glass_", "bin_", "ice_", "serving_board"
+HINGES = {"tong_right", "tong_left"}
 STILL_S = 1.0  # s at the end over which everything must rest.
 STILL_M, STILL_TURN = 0.001, np.radians(1.0)  # How far a body at rest may move, and turn from its last pose.
 LAPSE_S = 0.02  # s a pad may leave an arm: contact flickers for single steps, and tongs let go fall 2 mm in this time.
@@ -77,7 +78,7 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
         load = np.asarray(load, dtype=float)
         n, still = len(s["glass"]), int(round(STILL_S / dt)) + 1  # Both ends of the interval count.
         contacts = list(contacts)
-        good = (n > 2 * still > 0 and n == int(round(seconds / dt)) + 1 and len(arms) == 2
+        good = (n > 2 * still > 0 and n == int(round(seconds / dt)) + 1 and set(arms) == HINGES
                 and len(contacts) == n and serve_judge._contacts_ok(contacts) and load.shape == (n, 7)
                 and np.all(np.isfinite(load))
                 # One clock for every record, without a gap, so that no stretch of the run can be left out.

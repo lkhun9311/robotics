@@ -303,7 +303,10 @@ def run(seed=Seed(), variant=Variant()):
 
 
 def verdict(seed, episode, variant=Variant()):
-    """The judge's verdict on the whole of variant's plan, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
+    """The judge's verdict on the whole of variant's plan.
+
+    It is FAIL with "integrity" when the run ended in an error or its audit is not clean.
+    """
     if episode.error is not None or not episode.audit.clean():
         return ice_judge.Verdict("FAIL", ["integrity"], {"error": episode.error, "audit": str(episode.audit)})
     return ice_judge.judge(episode.stream, episode.joints, episode.contacts, episode.load, geometry(seed),
