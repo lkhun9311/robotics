@@ -261,8 +261,9 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
         return Verdict("INCONCLUSIVE", detail={"reason": "a record is malformed or not finite"})
     t = straw[:, 0]
     poses = [straw, glass, pinch, *cubes]
-    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or n != round(seconds / dt) + 1
-            or not np.allclose(np.diff(t), dt, atol=dt * 1e-3) or abs(t[0]) > dt * 1e-3
+    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not abs((n - 1) * dt - seconds) < dt / 2
+            # Every sample is held to its own place on the clock, so small errors cannot add up to a short record.
+            or not np.allclose(t, np.arange(n) * dt, rtol=0.0, atol=dt * 1e-3)
             or any(not np.array_equal(s[:, 0], t) for s in [load, *poses])
             or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
             or t[-1] < HOLD_S + 1.0):

@@ -229,6 +229,18 @@ def test_a_stretch_missing_from_every_record_is_inconclusive(served, cut):
     assert _judge(record).verdict == "INCONCLUSIVE"
 
 
+@pytest.mark.parametrize("seconds", [1e308, 1e-308])
+def test_an_absurd_plan_is_inconclusive(served, seconds):
+    assert _judge({**_record(served), "seconds": seconds}).verdict == "INCONCLUSIVE"
+
+
+def test_a_clock_that_runs_slightly_fast_is_inconclusive(served):
+    r = _record(served)
+    r["streams"] = {k: v * np.r_[0.9995, np.ones(7)] for k, v in r["streams"].items()}
+    r["load"], r["pinch"] = r["load"] * np.r_[0.9995, np.ones(6)], r["pinch"] * np.r_[0.9995, np.ones(7)]
+    assert _judge(r).verdict == "INCONCLUSIVE"
+
+
 def test_a_clock_that_jumps_in_every_record_is_inconclusive(served):
     # The number of samples is right, and a tenth of a second is missing between two of them.
     record = _record(served)
