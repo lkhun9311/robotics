@@ -156,7 +156,8 @@ CAFE_BOXES = {
     "cafe_guard_r": ((0.600, 1.020), (-0.767, -0.743), (0.0, 0.408)),
     "cafe_guard_lamp": ((0.063, 0.097), (-0.772, -0.738), (0.408, 0.482)),
 }
-BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.122, 0.0705), 0.065  # The ice bin, across and along its bearing.
+# The ice bin as the ice task turns it in the café, across and along its bearing.
+BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.0705, 0.122), 0.065
 NAPKIN = ((0.608, 0.815), (0.263, 0.464), (BOARD_TOP, NAPKIN_TOP))  # Along the world's axes.
 
 

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tasks import espresso_lock as el
-from tasks import harness, ice, ik
+from tasks import harness, ice, ik, pour
 from tasks import straw as S
 from tasks import straw_judge as sj
 
@@ -29,6 +29,24 @@ def _record(served):
 
 def _judge(record):
     return sj.judge(**record)
+
+
+def test_the_bin_stands_where_the_ice_task_has_it():
+    """The pour's and the straw's café have the ice task's bin, turned the same way, as an obstacle."""
+    def footprint(model, names):
+        corners = []
+        for name in names:
+            g = model.geom(name)
+            turn = el.mat_of(g.quat)[:2, :2]
+            corners += [g.pos[:2] + turn @ (g.size[:2] * (a, b)) for a in (-1, 1) for b in (-1, 1)]
+        return np.array(corners)
+
+    bin_ = footprint(ice.build(ice.SEEDS[0]), ("bin_l", "bin_r", "bin_b", "bin_f"))
+    for model in (S.build(S.CAFE), pour.build("pitcher", pour.CAFE["pitcher"], loose=False)):
+        box = footprint(model, ("cafe_bin",))
+        for axis in (box[1] - box[0], box[2] - box[0]):
+            unit = axis / np.linalg.norm(axis)
+            assert abs(np.ptp(bin_ @ unit) - np.ptp(box @ unit)) < 0.006
 
 
 def test_the_cafe_layout_passes(served):
