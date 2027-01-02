@@ -26,7 +26,7 @@ import numpy as np
 from expected import JOINTS
 
 from . import espresso_lock as el
-from . import gripper, harness, ice, ik, straw_judge
+from . import gripper, harness, ice, ik, pour, straw_judge
 
 STRAW, GLASS = "straw", ice.GLASS
 # The straw's outside and its mass are the sourced ones; the wall of 0.45 mm is ours and only sets the inertia.
@@ -51,7 +51,9 @@ class Seed:
 SEEDS = (Seed(),
          Seed(straw=(0.66, 0.40), angle_deg=25.0, glass=(0.53, 0.26), ice=1),
          Seed(straw=(0.70, 0.33), angle_deg=3.0, glass=(0.56, 0.21), ice=2))
-CAFE = Seed(straw=(0.711, 0.363), angle_deg=12.0, glass=(0.562, 0.238), cafe=True)
+# In the café the hand stands the straw in from behind the glass as the guest sees it, which also takes the wrist past
+# the pitcher with room to spare.
+CAFE = Seed(straw=(0.711, 0.363), angle_deg=12.0, glass=(0.562, 0.238), turn_deg=-50.0, cafe=True)
 
 
 def unit(a):
@@ -154,7 +156,8 @@ CAFE_BOXES = {
     "cafe_guard_r": ((0.600, 1.020), (-0.767, -0.743), (0.0, 0.408)),
     "cafe_guard_lamp": ((0.063, 0.097), (-0.772, -0.738), (0.408, 0.482)),
 }
-BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.122, 0.0705), 0.065  # The ice bin, across and along its bearing.
+# The ice bin as the ice task turns it in the café, across and along its bearing.
+BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.0705, 0.122), 0.065
 NAPKIN = ((0.608, 0.815), (0.263, 0.464), (BOARD_TOP, NAPKIN_TOP))  # Along the world's axes.
 
 
@@ -170,6 +173,12 @@ def _add_cafe(world):
     world.add_geom(name="cafe_head", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.066, 0, 0],
                    fromto=[0.0, 0.55, 0.202, 0.0, 0.55, 0.387], rgba=grey)
     bearing = el.rot_z(float(np.arctan2(BIN_AT[1], BIN_AT[0])) - np.pi / 2)
+    # The pitcher and the empty espresso cup stand where the pour left them, each as a cylinder of its widest radius.
+    for vessel in pour.VESSELS:
+        c, at = pour.VESSELS[vessel].body, pour.spot_of(pour.CAFE[vessel])
+        world.add_geom(name="cafe_" + vessel, type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                       size=[max(c.r_base, c.r_top), c.height / 2, 0], pos=(at + [0, 0, c.height / 2]).tolist(),
+                       rgba=list(c.rgba))
     world.add_geom(name="cafe_bin", type=box, size=[*BIN_HALF, BIN_RIM / 2], pos=[*BIN_AT, BIN_RIM / 2],
                    quat=el.quat_of(bearing).tolist(), rgba=grey)
 
@@ -366,7 +375,8 @@ class Expert:
             self.g = OPEN
         self._line(*self._pinch_for(over, axis, point), 1.8)
         self._hold(SETTLE_S)
-        into = low - axis * STRAW_R + axis * (LET_GO - STRAW_R + half) - v.low * up
+        # low is the middle of the straw's round end, one radius above the end itself.
+        into = low + axis * (LET_GO - STRAW_R + half) - v.low * up
         self._line(*self._pinch_for(into, axis, point), 2.0)
         if v.drag:
             self._line(*self._pinch_for(into + v.drag * across, axis, point), 1.0)
