@@ -40,8 +40,8 @@ Checks; PASS needs every one:
 INCONCLUSIVE means the records cannot be judged: missing, malformed, not finite, uneven, of different lengths, on
 different clocks, without a cube or a particle that should be there, or not as long as the run was planned to be.
 They cannot be judged either when they contradict each other, as a record of one thing under the name of another does:
-two cubes or two particles in the same place, a hand that holds the vessel from elsewhere, or a load on the hand that is
-on average less than the weight of the empty vessel it carries.
+at any sample, two cubes or two particles in the same place, or a hand that holds the vessel from elsewhere or without
+any load; and over the carry, a load that is on average less than the weight of the empty vessel.
 """
 import numbers
 from dataclasses import dataclass, field
@@ -69,6 +69,7 @@ CLEAR = 0.08  # m from the pinch point to the vessel's and the glass's axes.
 PINCH_DRIFT = 0.002  # m the pinch point may move through the hold.
 # The 2F-85's limits on an external load: N along each axis and N m about its own x, y and z axes.
 RATED_FORCE, RATED_MOMENT = 50.0, (5.0, 5.0, 3.0)
+BATCH = 1000  # Samples.
 GRIPPER, VESSEL, GLASS, ICE, LIQUID, COUNTER = "gripper/", "vessel_", "glass_", "ice_", "liquid_", "floor"
 FINGERS = (GRIPPER + "left_", GRIPPER + "right_")
 
@@ -113,24 +114,40 @@ def _mats(q):
                      np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], 1)], 1)
 
 
+def _batches(n):
+    """Slices that cover n samples, so that no step needs all particles of a run in memory several times over."""
+    return [slice(k, k + BATCH) for k in range(0, n, BATCH)]
+
+
 def _tilts(mats):
     return np.arccos(np.clip(mats[:, 2, 2], -1.0, 1.0))
 
 
+def _locals(stream, mats, points):
+    """Batch by batch, the slice and the (batch, p, 3) points in the body's own frame."""
+    for part in _batches(len(stream)):
+        yield part, np.einsum("nji,npj->npi", mats[part], points[part] - stream[part, None, 1:4])
+
+
 def _inside(stream, mats, points, hollow):
     """(n, p) booleans: which of the (n, p, 3) points are in the container at each sample."""
-    local = np.einsum("nji,npj->npi", mats, points - stream[:, None, 1:4])
-    z = local[..., 2]
-    s = (z - hollow.floor) / (hollow.rim - hollow.floor)
-    return (np.hypot(local[..., 0], local[..., 1]) < hollow.r_floor + s * (hollow.r_rim - hollow.r_floor)) & (
-        z > hollow.floor) & (z < hollow.rim)
+    found = np.zeros(points.shape[:2], dtype=bool)
+    for part, local in _locals(stream, mats, points):
+        z = local[..., 2]
+        s = (z - hollow.floor) / (hollow.rim - hollow.floor)
+        r = hollow.r_floor + s * (hollow.r_rim - hollow.r_floor)
+        found[part] = (np.hypot(local[..., 0], local[..., 1]) < r) & (z > hollow.floor) & (z < hollow.rim)
+    return found
 
 
 def _over_floor(stream, mats, points, hollow):
     """m from the inside floor up to the lowest point within the walls, over all samples; below zero is in the floor."""
-    local = np.einsum("nji,npj->npi", mats, points - stream[:, None, 1:4])
-    low = (np.hypot(local[..., 0], local[..., 1]) < hollow.r_floor) & (np.abs(local[..., 2] - hollow.floor) < 0.02)
-    return float((local[..., 2][low] - hollow.floor).min(initial=np.inf))
+    lowest = np.inf
+    for _, local in _locals(stream, mats, points):
+        up = local[..., 2] - hollow.floor
+        low = (np.hypot(local[..., 0], local[..., 1]) < hollow.r_floor) & (np.abs(up) < 0.02)
+        lowest = min(lowest, float(up[low].min(initial=np.inf)))
+    return lowest
 
 
 def _numbers(a, shape):
@@ -166,15 +183,29 @@ def _overlap(at, mats, r, other_at, other_mats, other_r):
     """
     a = np.linspace(0.0, np.pi, 360, endpoint=False)
     ways = np.stack([np.cos(a), np.sin(a)])
-    gap = np.abs((at - other_at)[:, :2] @ ways)
-    for m, radius in ((mats, r), (other_mats, other_r)):
-        gap -= radius * np.hypot(m[:, :2, 0] @ ways, m[:, :2, 1] @ ways)
-    return gap.max(axis=1) < 0.0
+    found = np.zeros(len(at), dtype=bool)
+    for part in _batches(len(at)):
+        gap = np.abs((at - other_at)[part, :2] @ ways)
+        for m, radius in ((mats[part], r), (other_mats[part], other_r)):
+            gap -= radius * np.hypot(m[:, :2, 0] @ ways, m[:, :2, 1] @ ways)
+        found[part] = gap.max(axis=1) < 0.0
+    return found
 
 
 def _axis_distance(points, stream, mats):
     """Per sample, m from the point to the body's own z axis."""
     return np.linalg.norm(np.cross(points[:, 1:4] - stream[:, 1:4], mats[:, :, 2]), axis=1)
+
+
+def _coincide(points):
+    """Whether at any of the samples two of the (n, p, 3) points are at exactly the same place."""
+    for part in _batches(len(points)):
+        # Equal points have equal sums, so only the samples with two equal sums need the exact comparison.
+        sums = np.sort(points[part] @ np.array([1.0, np.sqrt(2.0), np.pi]), axis=1)
+        for row in points[part][(np.diff(sums, axis=1) == 0.0).any(axis=1)]:
+            if len(np.unique(row, axis=0)) < len(row):
+                return True
+    return False
 
 
 def _contradiction(vessel, vm, cubes, liquid, pinch, load, carried, geo):
@@ -185,12 +216,15 @@ def _contradiction(vessel, vm, cubes, liquid, pinch, load, carried, geo):
             # Two cubes cannot be closer than twice their smallest half size; a tenth is left for the soft contact.
             if np.linalg.norm(middles[:, i] - middles[:, j], axis=1).min() < 1.8 * min(geo.cube_half):
                 return "two cubes are in the same place"
-    if any(len(np.unique(liquid[k], axis=0)) < liquid.shape[1] for k in (0, -1)):
+    if _coincide(liquid):
         return "two particles are in the same place"
     if carried.any():
         if _axis_distance(pinch, vessel, vm)[carried].max() > PINCH_NEAR:
             return "the hand is not where it touches the vessel"
-        if np.linalg.norm(load[carried, 1:4], axis=1).mean() < geo.vessel_weight:
+        force = np.linalg.norm(load[carried, 1:4], axis=1)
+        if force.min() == 0.0:
+            return "the hand carries the vessel without any load"
+        if force.mean() < geo.vessel_weight:
             return "the load is less than the vessel weighs"
     return None
 

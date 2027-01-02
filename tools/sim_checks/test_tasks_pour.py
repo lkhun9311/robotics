@@ -293,6 +293,23 @@ def _particle_twice(r):
     r["liquid"][:, 5] = r["liquid"][:, 6]
 
 
+def _particle_twice_for_one_sample(r):
+    # Both are in the vessel then, so nothing else looks wrong.
+    r["liquid"][250, 5] = r["liquid"][250, 6]
+
+
+def _no_load_for_one_sample(r):
+    r["load"][450, 1:] = 0.0
+
+
+def _hand_elsewhere_for_one_sample(r):
+    r["pinch"][250, 1:4] = (0.2, 0.3, 0.05)
+
+
+def _cube_twice_for_one_sample(r):
+    r["ice"]["ice_1"][250] = r["ice"]["ice_0"][250]
+
+
 def _hand_recorded_elsewhere(r):
     r["pinch"][:, 1:4] = (0.2, 0.3, 0.05)
 
@@ -306,6 +323,8 @@ def _load_in_the_wrong_unit(r):
 
 
 @pytest.mark.parametrize("change", [_cube_twice, _particle_twice, _hand_recorded_elsewhere, _no_load,
+                                    _particle_twice_for_one_sample, _no_load_for_one_sample,
+                                    _hand_elsewhere_for_one_sample, _cube_twice_for_one_sample,
                                     _load_in_the_wrong_unit], ids=lambda x: x.__name__.strip("_"))
 def test_records_that_contradict_each_other_are_inconclusive(change):
     run = _good()
@@ -465,7 +484,7 @@ class _Nothing:
 # -- whole episodes, run side by side in worker processes, because each takes about a minute on one core
 EXPERT = [(vessel, seed, P.Variant()) for vessel in P.VESSELS for seed in P.SEEDS]
 CONTROLS = [(P.CONTROL_VESSEL.get(name, "pitcher"), P.SEEDS[0], variant) for name, (variant, _) in P.CONTROLS.items()]
-EPISODE_BYTES, OWN_BYTES = 1.3e9, 0.4e9  # What one worker takes at most, measured, and what this process may.
+EPISODE_BYTES, OWN_BYTES = 1.2e9, 0.4e9  # What one worker takes at most, measured, and what this process may.
 
 
 def _workers():
