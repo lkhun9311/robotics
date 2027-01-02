@@ -10,7 +10,7 @@ from tasks import brew_judge as bj
 DT = 0.01
 GEO = bj.Geometry(cup=(0.0, 0.6, 0.145), cup_floor=0.006, cup_rim=0.058, cup_r_floor=0.020, cup_r_rim=0.028,
                   cup_prefix="cup_", spout_z=0.235, button_geom="button_cap", switch_at=0.0012, valve_open=0.0165,
-                  valve_closed=0.0025, dose_s=4.0)
+                  valve_closed=0.0025, dose_s=4.0, shots=20)
 N = 1000  # 10 s
 TIP, WRIST = "gripper/left_pad1", "wrist_3_link"
 PAD = (TIP, "button_cap", None, None)
@@ -39,8 +39,11 @@ def _good():
                 touches=touches, clearance=0.12)
 
 
-def _judge(run, geo=GEO, dt=DT):
-    return bj.judge(**run, geo=geo, dt=dt)
+def _judge(run, geo=GEO, dt=DT, seconds=(N - 1) * DT):
+    run = dict(run)
+    if "joints" not in run:
+        run["joints"] = {bj.BUTTON_JOINT: run.pop("button"), bj.VALVE_JOINT: run.pop("valve")}
+    return bj.judge(**run, geo=geo, dt=dt, seconds=seconds)
 
 
 def test_a_good_run_passes():
@@ -51,6 +54,11 @@ def test_a_good_run_passes():
 def _tilted(deg):
     a = np.radians(deg) / 2
     return np.cos(a), np.sin(a), 0.0, 0.0
+
+
+def _turned(deg):
+    a = np.radians(deg) / 2
+    return np.cos(a), 0.0, 0.0, np.sin(a)
 
 
 def _shift(key, rows, column, by):
@@ -85,6 +93,8 @@ BROKEN = {
     "cup_starts_above_the_tray": (_put("cup", 0, 3, 0.1475), {"started", "cup_still"}),
     "espresso_starts_in_the_cup": (_put("shots", (slice(None), 0), 2, 0.16), {"started", "filled"}),
     "button_starts_pressed": (_put("button", 0, 1, 0.0005), {"started"}),
+    "button_starts_pressed_and_goes_on_past_the_switch": (_put("button", slice(0, 200), 1, 0.0005),
+                                                          {"started", "pressed"}),
     "valve_starts_open": (_put("valve", 0, 1, 0.005), {"started", "opened"}),
     "robot_starts_on_the_button": (_each("touches", [0], [(WRIST, "button_cap")]), {"started"}),
     "button_goes_in_alone": (_each("contacts", range(190, 200), []), {"pressed"}),
@@ -111,6 +121,7 @@ BROKEN = {
     "espresso_falls_before_the_valve_opens": (_put("shots", (slice(150, None), 0), 2, 0.16), {"filled"}),
     "cup_slides_and_comes_back": (_shift("cup", 400, 1, 0.0012), {"cup_still"}),
     "cup_tips_and_comes_back": (_put("cup", 400, slice(4, 8), _tilted(1.2)), {"cup_still"}),
+    "cup_spins_upright": (_put("cup", slice(400, None), slice(4, 8), _turned(1.2)), {"cup_still"}),
     "gripper_touches_the_panel": (_each("touches", [220], [("gripper/left_pad", "button_cap"),
                                                             ("gripper/left_pad", "machine_body")]), {"only_button"}),
     "arm_touches_the_machine": (_each("touches", [220], [("forearm_link", "machine_housing")]), {"only_button"}),
@@ -152,6 +163,10 @@ def _nan(key):
     return change
 
 
+def _none(key):
+    return lambda run: run.__setitem__(key, None)
+
+
 UNREADABLE = {
     **{f"nan_in_{k}": _nan(k) for k in ("cup", "shots", "button", "valve", "pinch", "load")},
     "no_clearance": lambda run: run.__setitem__("clearance", float("nan")),
@@ -161,6 +176,14 @@ UNREADABLE = {
     "a_contact_without_names": _each("contacts", [5], [(1, 2)]),
     "missing_touches": lambda run: run["touches"].pop(),
     "text": lambda run: run.__setitem__("button", run["button"].astype(str)),
+    "another_clock_by_a_hair": _shift("load", slice(None), 0, 1e-6),
+    "flags": lambda run: run.__setitem__("valve", run["valve"] > 0),
+    "complex": lambda run: run.__setitem__("pinch", run["pinch"] + 0j),
+    **{f"{k}_is_none": _none(k) for k in ("cup", "shots", "button", "valve", "pinch", "load", "contacts", "touches",
+                                          "clearance")},
+    "a_contact_sample_is_none": _each("contacts", [5], None),
+    "ragged": lambda run: run.__setitem__("cup", [[0.0, 1.0], [0.01]]),
+    "a_sphere_left_out": lambda run: run.__setitem__("shots", run["shots"][:, :-1]),
     "no_spheres": lambda run: run.__setitem__("shots", run["shots"][:, :0]),
 }
 
@@ -173,6 +196,71 @@ def test_a_recording_that_cannot_be_read_is_inconclusive(name):
 
 
 def test_a_recording_shorter_than_the_hold_is_inconclusive():
-    run = {k: v if k == "clearance" else v[:150] for k, v in _good().items()}
-    assert _judge(run).verdict == "INCONCLUSIVE"
-    assert _judge(_good(), dt=0.0).verdict == "INCONCLUSIVE"
+    v = _judge(_rows(_good(), range(150)), seconds=1.49)
+    assert v.verdict == "INCONCLUSIVE" and "hold" in v.detail["reason"], v
+
+
+def _rows(run, keep):
+    """The run with only the samples in keep."""
+    out = {k: v if k == "clearance" else [v[i] for i in keep] for k, v in run.items()}
+    return {k: np.array(v) if isinstance(run[k], np.ndarray) else v for k, v in out.items()}
+
+
+def test_a_record_without_its_end_its_start_or_a_stretch_is_inconclusive():
+    for keep in (range(950), range(50, N), [*range(700), *range(750, N)]):
+        run = _rows(_good(), keep)
+        assert _judge(run).verdict == "INCONCLUSIVE", keep
+        # A length that agrees with the number of samples left does not help a record with its start or middle gone.
+        if len(keep) != keep[-1] + 1:
+            assert _judge(run, seconds=(len(keep) - 1) * DT).verdict == "INCONCLUSIVE", keep
+
+
+@pytest.mark.parametrize("bad", [None, 0.0, -DT, float("nan"), float("inf"), True, DT + 0j, str(DT), [DT]], ids=str)
+def test_an_interval_or_a_length_that_is_not_one_real_number_is_inconclusive(bad):
+    assert _judge(_good(), dt=bad).verdict == "INCONCLUSIVE"
+    assert _judge(_good(), seconds=bad).verdict == "INCONCLUSIVE"
+
+
+def test_the_wrong_joints_are_inconclusive():
+    good = _good()
+    button, valve = good.pop("button"), good.pop("valve")
+    for joints in ({"button": button, bj.VALVE_JOINT: valve}, {bj.BUTTON_JOINT: button},
+                   {bj.BUTTON_JOINT: button, bj.VALVE_JOINT: valve, "pump": valve}, {}, None, 3):
+        assert _judge(dict(good, joints=joints)).verdict == "INCONCLUSIVE", joints
+    swapped = _judge(dict(good, joints={bj.BUTTON_JOINT: valve, bj.VALVE_JOINT: button}))
+    assert swapped.verdict == "FAIL", swapped
+
+
+def test_the_hold_includes_the_sample_exactly_its_length_before_the_end():
+    first = N - 1 - int(round(bj.HOLD_S / DT))
+    for i, verdict in ((first - 1, "PASS"), (first, "FAIL")):
+        run = _good()
+        run["touches"][i] = [(WRIST, "button_cap")]
+        assert _judge(run).verdict == verdict, i
+
+
+def _good_on_a_summed_clock():
+    """A good run whose clock adds up its steps, as the simulation's does, with the rounding that brings."""
+    run = _good()
+    for key in ("cup", "button", "valve", "pinch", "load"):
+        run[key][:, 0] = np.cumsum([0.0] + [DT] * (N - 1))
+    return run
+
+
+def test_the_sample_exactly_at_the_end_of_an_interval_counts():
+    t = _good_on_a_summed_clock()["cup"][:, 0]
+    # Where rounding puts the sum just above the sample that ends the interval.
+    wait = int(round(bj.RETURN_S / DT))
+    last = next(i for i in range(251, 740) if t[i] + bj.RETURN_S > t[i + wait])
+    run = _good_on_a_summed_clock()
+    run["contacts"][last] = [PAD]
+    assert _judge(run).verdict == "PASS"
+    run["button"][last + wait, 1] = 0.0005
+    assert _judge(run).failed == ["returned"]
+    wait = int(round(bj.OPEN_S / DT))
+    last = next(i for i in range(590, 630) if t[i] + bj.OPEN_S > t[i + wait])
+    run = _good_on_a_summed_clock()
+    run["valve"][:, 1] = np.where((t >= 2.035) & (np.arange(N) <= last), 0.019, 0.0)
+    assert _judge(run).verdict == "PASS"
+    run["valve"][last + wait, 1] = 0.004
+    assert _judge(run).failed == ["opened"]

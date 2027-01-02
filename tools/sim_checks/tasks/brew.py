@@ -24,8 +24,8 @@ from . import gripper, harness, ik
 from .espresso_serve import side_grasp
 
 CUP, CUP_PREFIX, SHOT_PREFIX = "cup", "cup_", "shot_"
-BUTTON_JOINT, BUTTON_GEOM = "brew_button", "button_cap"
-VALVE_JOINT, PUMP_JOINT = "valve", "pump"  # Each actuator has the name of its joint.
+BUTTON_JOINT, BUTTON_GEOM = brew_judge.BUTTON_JOINT, "button_cap"
+VALVE_JOINT, PUMP_JOINT = brew_judge.VALVE_JOINT, "pump"  # Each actuator has the name of its joint.
 FAULT_ACTUATOR = "button_motor"  # Only in the scene of a negative control.
 
 # The button: diameter, travel and force as quoted in the tool dimensions note (19 to 22 mm, 1.8 mm, 3 to 6 N).
@@ -132,7 +132,8 @@ def geometry(seed=Seed(), dose_s=DOSE_S):
     return brew_judge.Geometry(
         cup=tuple(lay.cup), cup_floor=CUP_BASE, cup_rim=CUP_H, cup_r_floor=CUP_R_BOTTOM + drop - CUP_WALL,
         cup_r_rim=CUP_R_TOP - CUP_WALL, cup_prefix=CUP_PREFIX, spout_z=SPOUT_Z, button_geom=BUTTON_GEOM,
-        switch_at=SWITCH_AT, valve_open=VALVE_OPEN_AT, valve_closed=VALVE_CLOSED_TO, dose_s=dose_s)
+        switch_at=SWITCH_AT, valve_open=VALVE_OPEN_AT, valve_closed=VALVE_CLOSED_TO, dose_s=dose_s,
+        shots=SHOTS)
 
 
 def shot_names():
@@ -314,6 +315,7 @@ class Record:
     """What the judge reads besides the episode: every sample of the espresso and of what the robot touches."""
     shots: np.ndarray = None  # (N, SHOTS, 3), the spheres' centres.
     touches: list = field(default_factory=list)  # Per sample: (robot body, scene geom) pairs, arm and gripper alike.
+    seconds: float = float("nan")  # How long the expert planned the whole run to last.
     clearance: float = float("nan")  # m, the smallest gap between the robot and the machine or the cup at the end.
 
 
@@ -359,7 +361,7 @@ class _Watcher:
                 if names[g].startswith((CUP_PREFIX, "machine_", "spout_")) or names[g] in ("drip_tray", BUTTON_GEOM)]
         gap = min(mujoco.mj_geomDistance(self.scene, self.data, int(r), int(g), 1.0, None)
                   for r in np.flatnonzero(solid & self.robot) for g in near)
-        return Record(np.array(self.rows), self.touches, float(gap))
+        return Record(np.array(self.rows), self.touches, clearance=float(gap))
 
 
 STAND_OFF = 0.20  # m the fingertips start, and end, in front of the button.
@@ -427,6 +429,7 @@ class Expert:
         if self.variant.release and self.variant.retreat:
             self._line(-STAND_OFF, 1.5)
         self._hold(self.dose_s + HOLD_S)
+        self.seconds = len(self.plan) * self.kin.dt
         self.plan = self.plan[::-1]
 
     def act(self, snap):
@@ -487,19 +490,22 @@ def run(seed=Seed(), variant=Variant(), *, dose_s=DOSE_S, observe=None):
 
     push = (*(layout(seed).side * variant.cup_push), 0.0, 0.0, 0.0)
     schedule = harness.Schedule(forces=((7.0, 7.3, CUP, push),) if variant.cup_push else ())
-    episode = harness.run(model, Expert(arm, q0, seed, variant, dose_s), objects=[CUP], seconds=dose_s + 20.0,
+    expert = Expert(arm, q0, seed, variant, dose_s)
+    episode = harness.run(model, expert, objects=[CUP], seconds=dose_s + 20.0,
                           schedule=schedule, observe=see, start_q=q0, joints=[BUTTON_JOINT, VALVE_JOINT],
                           machine=machine)
-    return model, episode, watcher.record()
+    record = watcher.record()
+    record.seconds = expert.seconds
+    return model, episode, record
 
 
 def verdict(seed, episode, record, dose_s=DOSE_S):
     """The judge's verdict, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
     if episode.error is not None or not episode.audit.clean():
         return brew_judge.Verdict("FAIL", ["integrity"], {"error": episode.error, "audit": str(episode.audit)})
-    return brew_judge.judge(episode.stream[CUP], record.shots, episode.joints[BUTTON_JOINT],
-                            episode.joints[VALVE_JOINT], episode.pinch, episode.load, episode.contacts,
-                            record.touches, record.clearance, geometry(seed, dose_s), episode.dt)
+    return brew_judge.judge(episode.stream.get(CUP), record.shots, episode.joints, episode.pinch, episode.load,
+                            episode.contacts, record.touches, record.clearance, geometry(seed, dose_s), episode.dt,
+                            record.seconds)
 
 
 # name: (variant, the stages that must be among the failed ones)

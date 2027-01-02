@@ -110,3 +110,8 @@ def test_a_run_with_an_error_or_a_dirty_audit_never_passes(monkeypatch, error, a
                               joints={brew.BUTTON_JOINT: None, brew.VALVE_JOINT: None})
     v = brew.verdict(brew.SEEDS[0], episode, brew.Record())
     assert v.verdict == "FAIL" and v.failed == ["integrity"], v
+
+
+def test_an_episode_without_the_cup_or_the_joints_is_inconclusive():
+    episode = harness.Episode({}, np.zeros((0, 8)), [], harness.Audit(), None, 0.002)
+    assert brew.verdict(brew.SEEDS[0], episode, brew.Record()).verdict == "INCONCLUSIVE"
