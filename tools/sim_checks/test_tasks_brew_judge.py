@@ -9,11 +9,15 @@ from tasks import brew_judge as bj
 
 DT = 0.01
 GEO = bj.Geometry(cup=(0.0, 0.6, 0.145), cup_floor=0.006, cup_rim=0.058, cup_r_floor=0.020, cup_r_rim=0.028,
-                  cup_prefix="cup_", spout_z=0.235, button_geom="button_cap", switch_at=0.0012, valve_open=0.0165,
+                  cup_prefix="cup_", tray_geom="drip_tray", shot_prefix="shot_",
+                  spout_z=0.235, button_geom="button_cap", switch_at=0.0012, valve_open=0.0165,
                   valve_closed=0.0025, dose_s=4.0, shots=20, shot_r=0.002, spout=(0.0, 0.6), bore=0.007,
                   button=(0.13, 0.65, 0.40), button_axis=(0.0, 1.0, 0.0), button_travel=0.0018, valve_travel=0.019)
 N = 1000  # 10 s
 TIP, WRIST = "gripper/left_pad1", "wrist_3_link"
+
+
+_T = np.arange(N) * DT
 
 
 def _about_x(deg):
@@ -123,16 +127,23 @@ def _out_and_back(run):
     run["shots"][500:700, 0:2, 1] -= 0.05 * np.sin(np.pi * np.arange(200) / 200)[:, None]
 
 
-def _pour_at(start):
+def _pour_to(bottom):
+    """Two spheres come to lie with their centres at the height bottom."""
+    def change(run):
+        run["shots"][:, 0:2, 2] = _fall(np.arange(N) * DT, 4.0, 0.31, bottom)[:, None]
+    return change
+
+
+def _pour_at(start, k):
     """One sphere falls at another time than the rest, which alone is within what may spill."""
     def change(run):
-        run["shots"][:, 0, 2] = _fall(np.arange(N) * DT, start, 0.31, 0.155)
+        run["shots"][:, k, 2] = _fall(np.arange(N) * DT, start, 0.31, 0.155) + 0.0045 * (k // 9)
     return change
 
 
 # name: (the change to a good run, exactly the stages that must fail)
 BROKEN = {
-    "cup_starts_out_of_place": (_shift("cup", slice(None), 1, 0.012), {"started", "cup_still"}),
+    "cup_starts_out_of_place": (_shift("cup", slice(None), 1, 0.012), {"started"}),
     "cup_starts_above_the_tray": (_put("cup", 0, 3, 0.1475), {"started", "cup_still"}),
     "espresso_starts_in_the_cup": (_shift("shots", (slice(None), 0), 2, -0.15), {"started", "filled"}),
     "button_starts_pressed": (_put("button", 0, 1, 0.0005), {"started", "pressed"}),
@@ -144,16 +155,19 @@ BROKEN = {
     "button_passes_the_switch_untouched": (_both(_touch([200]), _put("load", 201, 3, 0.0)),
                                            {"pressed", "returned"}),
     "button_moved_alone_before_the_press": (_put("button", slice(100, 110), 1, 0.001), {"pressed"}),
+    "button_stirs_before_any_touch": (_put("button", 100, 1, 0.0001), {"pressed"}),
+    "button_jumps_out_past_its_stop_as_it_is_touched": (_put("button", 191, 1, -0.0003), {"pressed"}),
     "two_presses": (_put("button", slice(220, 225), 1, 0.0), {"pressed"}),
     "no_push_until_past_the_switch": (_put("load", slice(191, 202), 3, 2.9), {"pressed"}),
     "pressed_askew": (_put("pinch", slice(150, 280), slice(4, 8), _about_x(-86.0)), {"pressed"}),
     "gripper_recorded_elsewhere": (_shift("pinch", slice(150, 280), 1, 0.03), {"pressed"}),
     "button_never_reaches_the_switch": (lambda run: run["button"].__setitem__((slice(None), 1),
                                                                             0.5 * run["button"][:, 1]),
-                                        {"pressed", "returned", "opened"}),
+                                        {"pressed", "force", "returned", "opened"}),
     "push_too_weak": (_put("load", slice(191, 252), 3, 2.9), {"pressed", "force"}),
     "push_too_strong": (_put("load", 210, 3, 10.1), {"force"}),
     "push_too_strong_sideways": (_put("load", 210, 1, -9.0), {"force"}),
+    "hand_holds_the_button_in_without_a_push": (_put("load", slice(215, 252), 3, 0.0), {"force"}),
     "twist_over_the_rating": (_put("load", 210, 6, 3.1), {"force"}),
     "button_sticks": (_put("button", slice(250, 320), 1, 0.0005), {"returned"}),
     "button_moves_again_at_the_end": (_put("button", -1, 1, 0.0005), {"returned"}),
@@ -165,6 +179,10 @@ BROKEN = {
                                                        _put("load", slice(252, 271), 3, 1.0)), {"returned"}),
     "gripper_brushes_the_button_before_the_press": (_touch([170], "button_cap"), {"returned"}),
     "gripper_brushes_the_button_after_the_press": (_touch([275], "button_cap"), {"returned"}),
+    "button_jumps_out_past_its_stop_after_settling": (_put("button", 260, 1, -0.0003), {"returned"}),
+    "button_overshoots_its_stop": (_put("button", 253, 1, -0.00006), {"returned"}),
+    "button_stirs_after_settling": (_put("button", 270, 1, -0.00003), {"returned"}),
+    "button_stirs_at_the_end": (_put("button", -1, 1, 0.00003), {"returned"}),
     "button_hangs_a_little_short_of_its_stop": (_put("button", slice(252, None), 1, 0.0001), {"returned"}),
     "valve_moves_before_the_switch": (_put("valve", 198, 1, 0.004), {"opened"}),
     "valve_opens_late": (_both(_put("valve", slice(200, 240), 1, 0.0), _put("valve", slice(600, 630), 1, 0.019)),
@@ -175,18 +193,27 @@ BROKEN = {
     "valve_turns_back_as_it_shuts": (_put("valve", slice(605, 608), 1, [0.005, 0.01, 0.005]), {"opened"}),
     "valve_opens_a_little_again_before_the_deadline": (_put("valve", slice(615, 620), 1, 0.01), {"opened"}),
     "valve_shuts_slowly": (_put("valve", slice(605, 640), 1, 0.01), {"opened"}),
+    "valve_creeps_at_the_end": (_put("valve", slice(-50, None), 1, 0.001), {"opened"}),
     "valve_leaks_at_the_end": (_put("valve", -1, 1, 0.004), {"opened"}),
     "two_of_twenty_spill": (_put("shots", (slice(450, None), slice(0, 2)), 0, [0.05, 0.06]), {"filled"}),
-    "two_of_twenty_hop_out_once": (_put("shots", (-5, slice(0, 2)), 0, 0.05), {"filled"}),
+    "two_of_twenty_hop_out_once": (_put("shots", (-5, slice(0, 2)), 0, [0.05, 0.06]), {"filled"}),
     "two_of_twenty_leave_the_cup_before_the_hold": (_out_and_back, {"filled"}),
     "two_of_twenty_are_out_in_turn": (_in_turn, {"filled"}),
     "two_of_twenty_appear_in_the_cup": (lambda run: run["shots"].__setitem__(
-        (slice(400, None), slice(0, 2), 2), np.where(np.arange(N - 400) < 20, 0.31, 0.155)[:, None]), {"filled"}),
+        (slice(400, None), slice(18, 20), 2), np.where(np.arange(N - 400) < 60, 0.319, 0.164)[:, None]), {"filled"}),
     "two_of_twenty_fall_beside_the_bore": (_shift("shots", (slice(None), [0, 2]), 0, [-0.005, 0.005]), {"filled"}),
-    "espresso_falls_before_the_valve_opens": (_pour_at(1.5), {"filled"}),
-    "espresso_falls_through_the_shut_valve": (_pour_at(6.3), {"filled"}),
+    "two_of_twenty_stand_out_of_the_cup": (_pour_to(0.202), {"filled"}),
+    "two_of_twenty_still_move_at_the_end": (_shift("shots", (slice(900, None), slice(0, 2)), 1, -0.0015), {"filled"}),
+    "espresso_falls_before_the_valve_opens": (_pour_at(1.5, 0), {"filled"}),
+    "espresso_falls_through_the_shut_valve": (_pour_at(6.3, 18), {"filled"}),
     "cup_slides_and_comes_back": (_shift("cup", 400, 1, 0.0012), {"cup_still"}),
     "cup_tips_and_comes_back": (_put("cup", 400, slice(4, 8), _about_x(1.2)), {"cup_still"}),
+    "cup_slides_to_both_sides": (_both(_shift("cup", 300, 1, 0.0006), _shift("cup", 400, 1, -0.0006)), {"cup_still"}),
+    "cup_turns_to_both_sides": (_both(_put("cup", 300, slice(4, 8), _turned(0.6)),
+                                      _put("cup", 400, slice(4, 8), _turned(-0.6))), {"cup_still"}),
+    "cup_rises_off_the_tray": (_both(_shift("cup", slice(None), 3, 0.0015), _shift("cup", 300, 3, 0.0008)),
+                               {"cup_still"}),
+    "cup_touches_the_machine": (_each("contacts", [300], [("machine_body", "cup_wall3", None, None)]), {"cup_still"}),
     "cup_spins_upright": (_put("cup", slice(400, None), slice(4, 8), _turned(1.2)), {"cup_still"}),
     "gripper_touches_the_panel": (_touch([220], "button_cap", "machine_body"), {"only_button"}),
     "arm_touches_the_machine": (_each("touches", [300], [("forearm_link", "machine_housing")]), {"only_button"}),
@@ -200,6 +227,11 @@ BROKEN = {
     "gripper_carries_a_moment_just_after_the_touch": (_put("load", 252, 4, 0.1), {"only_button"}),
     "gripper_carries_load_at_the_start": (_put("load", 0, 3, 0.1), {"only_button"}),
     "arm_moves_at_the_end": (_shift("pinch", -1, 1, 0.0015), {"ended"}),
+    "arm_moves_to_both_sides_at_the_end": (_both(_shift("pinch", 900, 1, 0.0007), _shift("pinch", 950, 1, -0.0007)),
+                                           {"ended"}),
+    "gripper_turns_to_both_sides_at_the_end": (_both(_put("pinch", 900, slice(4, 8), _about_x(-89.6)),
+                                                     _put("pinch", 950, slice(4, 8), _about_x(-90.4))), {"ended"}),
+    "gripper_ends_at_the_cup": (_put("pinch", slice(700, None), slice(1, 4), (0.0, 0.6, 0.19)), {"ended"}),
     "gripper_turns_at_the_end": (_put("pinch", -1, slice(4, 8), _about_x(-89.3)), {"ended"}),
     "robot_ends_near_the_machine": (lambda run: run.__setitem__("clearance", 0.049), {"ended"}),
     "gripper_ends_at_the_button": (_put("pinch", slice(700, None), 2, 0.633), {"ended"}),
@@ -260,6 +292,10 @@ UNREADABLE = {
     "ragged": lambda run: run.__setitem__("cup", [[0.0, 1.0], [0.01]]),
     "a_sphere_left_out": lambda run: run.__setitem__("shots", run["shots"][:, :-1]),
     "a_sphere_recorded_twice": lambda run: run["shots"].__setitem__((slice(None), 1), run["shots"][:, 0]),
+    "two_spheres_in_one_place_once": lambda run: run["shots"].__setitem__((300, 1), run["shots"][300, 0]),
+    "a_list_with_a_flag": lambda run: run.__setitem__("load", [[t, 0.0, 0.0, 0.0, 0.0, 0.0, False] for t in _T]),
+    "contacts_that_are_no_list": lambda run: run.__setitem__("contacts", {k: [] for k in range(N)}),
+    "touches_that_are_no_list": lambda run: run.__setitem__("touches", iter(run["touches"])),
     "button_in_millimetres": _put("button", slice(200, 250), 1, 1.3),
     "button_beyond_its_stop": _put("button", 220, 1, 0.0024),
     "button_far_out": _put("button", 300, 1, -0.0006),
@@ -332,6 +368,17 @@ def test_the_sample_exactly_at_the_end_of_an_interval_counts():
         _touch(range(251, last + 1), "button_cap")(run)
         run["pinch"][280:last + 1, 2] = 0.633
         run["button"][250:last + wait + extra, 1] = 0.0005
+        run["load"][191:last + 2, 3] = 4.7
+        assert _judge(run).failed == failed
+    # The settling: the button reaches its stop, and lies a little past it until the deadline.
+    wait, stop = int(round(bj.SETTLE_S / DT)), late(bj.SETTLE_S, range(252, 500))
+    for extra, failed in ((0, []), (1, ["returned"])):
+        run = _good()
+        _touch(range(251, stop), "button_cap")(run)
+        run["pinch"][280:stop, 2] = 0.633
+        run["load"][191:stop + 1, 3] = 4.7
+        run["button"][250:stop, 1] = 0.0014
+        run["button"][stop:stop + wait + extra, 1] = -0.00002
         assert _judge(run).failed == failed
     wait = int(round(bj.OPEN_S / DT))
     last = late(bj.OPEN_S, range(500, 700))
@@ -382,3 +429,18 @@ def test_a_record_exactly_as_long_as_the_hold_is_judged():
 def test_a_record_too_coarse_to_see_a_touch_end_is_inconclusive():
     v = _judge(_rows(_good(), range(0, N, 2)), dt=2 * DT, seconds=9.98)
     assert v.verdict == "INCONCLUSIVE" and "coarse" in v.detail["reason"], v
+
+
+def test_a_clock_that_ends_off_the_planned_end_is_inconclusive():
+    run = _good()
+    for key in ("cup", "button", "valve", "pinch", "load"):
+        run[key][:, 0] *= 1.0009  # Every interval is within its tolerance, and the end is 9 ms late.
+    v = _judge(run)
+    assert v.verdict == "INCONCLUSIVE" and "whole run" in v.detail["reason"], v
+
+
+def test_a_clock_that_starts_late_is_inconclusive():
+    run = _good()
+    for key in ("cup", "button", "valve", "pinch", "load"):
+        run[key][:, 0] += 0.3 * DT
+    assert _judge(run).verdict == "INCONCLUSIVE"

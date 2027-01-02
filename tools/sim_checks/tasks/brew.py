@@ -35,6 +35,7 @@ SWITCH_FORCE, PRELOAD = 4.5, 3.0  # N at the switch point, and N with the button
 BUTTON_K = (SWITCH_FORCE - PRELOAD) / SWITCH_AT  # N/m
 REARM_AT = 0.0006  # m of travel below which the switch is released; our assumption.
 BUTTON_PROUD = 0.005  # m the cap stands out of the panel; our assumption.
+STOP_GIVE = 6.35e-6  # m the preload presses the cap into its stop, so that the button rests at a travel of zero.
 BUTTON_MASS, BUTTON_DAMPING = 0.03, 25.0  # kg and N s/m; our assumption.
 
 # The machine: the spout stands 90 mm above the tray, whose top is about 145 mm above the counter.
@@ -131,7 +132,8 @@ def geometry(seed=Seed(), dose_s=DOSE_S):
     drop = CUP_BASE / CUP_H * (CUP_R_TOP - CUP_R_BOTTOM)
     return brew_judge.Geometry(
         cup=tuple(lay.cup), cup_floor=CUP_BASE, cup_rim=CUP_H, cup_r_floor=CUP_R_BOTTOM + drop - CUP_WALL,
-        cup_r_rim=CUP_R_TOP - CUP_WALL, cup_prefix=CUP_PREFIX, spout_z=SPOUT_Z, button_geom=BUTTON_GEOM,
+        cup_r_rim=CUP_R_TOP - CUP_WALL, cup_prefix=CUP_PREFIX, tray_geom="drip_tray", shot_prefix=SHOT_PREFIX,
+        spout_z=SPOUT_Z, button_geom=BUTTON_GEOM,
         switch_at=SWITCH_AT, valve_open=VALVE_OPEN_AT, valve_closed=VALVE_CLOSED_TO, dose_s=dose_s,
         shots=SHOTS, shot_r=SHOT_R, spout=tuple(lay.spout[:2]), bore=HOLE, button=tuple(lay.button),
         button_axis=tuple(lay.back), button_travel=BUTTON_TRAVEL, valve_travel=VALVE_TRAVEL)
@@ -206,14 +208,15 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
         return body
 
     # The button: a cap on its own spring, with nothing else on it.
-    # Its contact is stiff and has priority, because a soft one let the light cap chatter against the fingertips.
+    # Its contact is stiff, overdamped and has priority, because a softer one let the light cap chatter against the
+    # fingertips.
     # Its stops are overdamped, because critically damped ones let the preload buzz the light cap by 0.26 mm.
-    button = slider("brew_button", lay.button, range=[0, BUTTON_TRAVEL], stiffness=BUTTON_K,
+    button = slider("brew_button", lay.button, range=[STOP_GIVE, BUTTON_TRAVEL], stiffness=BUTTON_K,
                     springref=-PRELOAD / BUTTON_K, damping=BUTTON_DAMPING, solref_limit=[0.004, 2.0],
                     solimp_limit=[0.999, 0.9999, 0.0001, 0.5, 2])
     button.add_geom(name=BUTTON_GEOM, type=cyl, size=[BUTTON_R, 0.006, 0], pos=[0.006, 0, 0],
                     quat=el.quat_of(lying).tolist(), rgba=[0.15, 0.55, 0.25, 1], mass=BUTTON_MASS, friction=STEEL,
-                    priority=2, solref=HARD)
+                    priority=2, solref=[0.004, 2.0])
     # The valve's plate under the funnel, and the pump's metering plate under the cells.
     valve = slider(VALVE_JOINT, lay.spout + [0, 0, VALVE_Z], range=[0, VALVE_TRAVEL], damping=40.0)
     valve.add_geom(name="valve_plate", type=box, size=list(VALVE_HALF), rgba=dark, mass=0.05, friction=SLIPPERY,
@@ -367,6 +370,7 @@ class _Watcher:
 
 
 STAND_OFF = 0.20  # m the fingertips start, and end, in front of the button.
+EASE, EASE_S = 0.001, 1.6  # m in front of the button to which the fingertips first come back, and s they take.
 NEAR = 0.05  # m in front of the button where the straight press begins.
 HOLD_S = 3.0  # The expert's last phase, after the shot has ended.
 
@@ -425,9 +429,11 @@ class Expert:
             self._line(self.variant.press_in, 1.4)
             self._hold(0.4)
             if self.variant.release:
+                # Slowly at first, so that the cap meets its stop at the fingertips' pace and not at its spring's.
+                self._line(-EASE, EASE_S)
                 self._line(-NEAR if self.variant.retreat else -0.015, 0.8)
         else:
-            self._hold(3.5)
+            self._hold(3.5 + EASE_S)
         if self.variant.release and self.variant.retreat:
             self._line(-STAND_OFF, 1.5)
         self._hold(self.dose_s + HOLD_S)
