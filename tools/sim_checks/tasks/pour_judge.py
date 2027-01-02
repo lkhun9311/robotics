@@ -24,8 +24,8 @@ Checks; PASS needs every one:
 - poured: through the final hold at least POUR_MIN of the planned liquid is in the glass;
 - aimed: through the final hold at least POUR_MIN of the liquid that left the vessel is in the glass;
 - spill_within_limit: over the whole run at most SPILL_MAX of the planned liquid was spilled;
-- glass_still: in every sample the glass is on the counter, upright, within GLASS_SLIDE of where it started and not
-  turned more than GLASS_TILT about any axis since;
+- glass_still: in every sample the glass is on the counter, upright, and between any two samples it neither slid
+  more than GLASS_SLIDE nor turned more than GLASS_TILT about any axis;
 - contents_stayed: in every sample every ice cube, and any drink poured earlier, is in the glass, and no corner of a
   cube is above the rim;
 - returned: through the final hold the vessel is upright at rest on its spot;
@@ -180,15 +180,20 @@ def _overlap(at, mats, r, other_at, other_mats, other_r):
 
     Seen from above each disc is an ellipse, which is flat when the disc stands on edge.
     Two such shapes are apart when along some horizontal direction the gap between their middles exceeds both reaches.
+    Between two of the directions tried that excess changes by at most slack, so shapes that overlap by less than it
+    are taken as apart, and shapes that are apart never as overlapping.
     """
-    a = np.linspace(0.0, np.pi, 360, endpoint=False)
+    step = np.pi / 360
+    a = step * np.arange(360)
     ways = np.stack([np.cos(a), np.sin(a)])
     found = np.zeros(len(at), dtype=bool)
     for part in _batches(len(at)):
         gap = np.abs((at - other_at)[part, :2] @ ways)
         for m, radius in ((mats[part], r), (other_mats[part], other_r)):
             gap -= radius * np.hypot(m[:, :2, 0] @ ways, m[:, :2, 1] @ ways)
-        found[part] = gap.max(axis=1) < 0.0
+        # Turned by an angle, a direction changes the distance along it and each reach by at most their size times it.
+        slack = (np.linalg.norm((at - other_at)[part, :2], axis=1) + r + other_r) * step / 2
+        found[part] = gap.max(axis=1) < -slack
     return found
 
 
@@ -247,11 +252,29 @@ def _since(t, seconds):
     return int(np.searchsorted(t, t[-1] - seconds + 1e-6, side="right")) - 1
 
 
+def _spread(points):
+    """A length no two of the points are farther apart than: the diagonal of the box that holds them all.
+
+    It is never less than the largest distance between two points, so it can only make a limit stricter.
+    """
+    return float(np.linalg.norm(np.ptp(points, axis=0)))
+
+
 def _moved(stream):
-    """(m, rad): how far a pose gets from its first sample, in place and about any axis."""
+    """(m, rad): how far apart any two poses of a stream are at most, in place and about any axis.
+
+    The turns are taken as rotation vectors from the first pose.
+    Two rotations are never farther apart than their rotation vectors are, so this bound is on the strict side too.
+    """
     q = stream[:, 4:8] / np.linalg.norm(stream[:, 4:8], axis=1, keepdims=True)
-    turn = 2 * np.arccos(np.clip(np.abs(q @ q[0]), 0.0, 1.0))
-    return float(np.linalg.norm(stream[:, 1:4] - stream[0, 1:4], axis=1).max()), float(turn.max())
+    w0, v0 = q[0, 0], q[0, 1:]
+    w = q[:, 0] * w0 + q[:, 1:] @ v0
+    v = w0 * q[:, 1:] - q[:, :1] * v0 - np.cross(v0, q[:, 1:])
+    v = np.where(w[:, None] < 0.0, -v, v)
+    sine = np.linalg.norm(v, axis=1)
+    turn = 2 * np.arctan2(sine, np.abs(w))
+    scale = np.divide(turn, sine, out=np.full_like(sine, 2.0), where=sine > 1e-12)
+    return _spread(stream[:, 1:4]), _spread(v * scale[:, None])
 
 
 def _touches(contacts):
@@ -336,7 +359,8 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     mouth = vessel[:, 1:4] + vm[:, :, 2] * geo.vessel.rim
     opening = glass[:, 1:4] + gm[:, :, 2] * geo.glass.rim
     lowest = mouth[:, 2] - geo.vessel.r_rim * np.sin(v_tilt)
-    over = (lowest > opening[:, 2]) & _overlap(mouth, vm, geo.vessel.r_rim, opening, gm, geo.glass.r_rim)
+    highest = opening[:, 2] + geo.glass.r_rim * np.sin(g_tilt)
+    over = (lowest > highest) & _overlap(mouth, vm, geo.vessel.r_rim, opening, gm, geo.glass.r_rim)
     left = in_vessel[:-1] & ~in_vessel[1:]  # Particles that leave the vessel in the step that ends at each sample.
     lost = int(left[~(over[:-1] & over[1:])].any(axis=0).sum())
     outside = ~in_vessel & ~in_glass
@@ -361,7 +385,7 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
         "carry_tilt_deg": float(np.degrees(v_tilt[~over].max(initial=0.0))),
         "lapse_s": lapse,
         "max_tilt_deg": float(np.degrees(v_tilt.max())),
-        "glass_slide_mm": float(1e3 * np.linalg.norm(glass[:, 1:3] - glass[0, 1:3], axis=1).max()),
+        "glass_slide_mm": 1e3 * _spread(glass[:, 1:3]),
         "glass_tilt_deg": float(np.degrees(g_tilt.max())),
         "glass_turn_deg": float(np.degrees(_moved(glass)[1])),
         "over_floor_mm": [1e3 * _over_floor(vessel, vm, planned, geo.vessel),
@@ -401,7 +425,7 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
         "arm_free": not any(arm),
         "let_go": not held[hold].any(),
         "clear": (min(spread.values()) >= CLEAR
-                  and np.linalg.norm(p_hold[:, 1:4] - p_hold[0, 1:4], axis=1).max() <= PINCH_DRIFT),
+                  and _spread(p_hold[:, 1:4]) <= PINCH_DRIFT),
         "at_rest": all(m <= REST_MOVE and a <= REST_TURN for m, a in still.values()),
         "within_rating": (d["gripper_force_n"] <= RATED_FORCE
                           and all(m <= r for m, r in zip(d["gripper_moment_nm"], RATED_MOMENT))),

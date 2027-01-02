@@ -18,6 +18,7 @@ SPOT, PLACE = (0.3, 0.4), (0.55, 0.26)
 GEO = pj.Geometry(P.VESSELS["pitcher"].body.hollow(), P.TUMBLER.hollow(), SPOT, PLACE, 100, 110,
                   ("ice_0", "ice_1", "ice_2"), P.ICE_HALF, 1.4)
 HOLD_ROW, REST_ROW = N - 1 - round(pj.HOLD_S / DT), N - 1 - round(pj.REST_S / DT)  # The samples exactly then.
+LATE, EARLY = (910, 940, 970), (810, 840, 870)  # Rows within the last second, and within the hold before it.
 IDS = [f"seed{i}" for i in range(len(P.SEEDS))]
 
 
@@ -208,6 +209,26 @@ def _ice_slides_at_the_end(r):
     r["ice"]["ice_1"][:REST_ROW + 1, 1] += 0.002
 
 
+def _swings(name, axis, size, rows):
+    """Moves a body by size to one side and then to the other, from a middle at which the interval starts."""
+    def change(r):
+        stream = r["ice"][name] if name in r["ice"] else r[name]
+        stream[rows[0]:rows[1], 1 + axis] += size
+        stream[rows[1]:rows[2], 1 + axis] -= size
+    change.__name__ = f"{name}_swings_from_side_to_side"
+    return change
+
+
+def _twists(name, deg, rows):
+    """Turns a body by deg about the vertical one way and then the other."""
+    def change(r):
+        stream = r["ice"][name] if name in r["ice"] else r[name]
+        for first, last, a in ((rows[0], rows[1], np.radians(deg) / 2), (rows[1], rows[2], -np.radians(deg) / 2)):
+            stream[first:last, 4:8] = (np.cos(a), 0.0, 0.0, np.sin(a))
+    change.__name__ = f"{name}_twists_both_ways"
+    return change
+
+
 def _corner_above_the_rim(r):
     # The middle is 10 mm below the rim and the upper face 6 mm above it.
     r["ice"]["ice_2"][450:460, 3] = P.TUMBLER.height - 0.010
@@ -244,6 +265,12 @@ def _twists_too_hard(r):
     (_arm_on_glass, {"only_the_vessel"}), (_wrist_on_the_counter, {"arm_free"}),
     (_still_held, {"let_go"}), (_held_as_the_hold_starts, {"let_go"}), (_yaws("vessel"), {"returned", "at_rest"}),
     (_yaws("glass"), {"at_rest"}), (_yaws("ice_0"), {"at_rest"}), (_ice_slides_at_the_end, {"at_rest"}),
+    (_swings("vessel", 1, 0.0009, LATE), {"returned", "at_rest"}), (_swings("glass", 1, 0.0009, LATE), {"at_rest"}),
+    (_swings("ice_1", 1, 0.0009, LATE), {"at_rest"}), (_twists("vessel", 0.8, LATE), {"returned", "at_rest"}),
+    (_twists("glass", 0.8, LATE), {"at_rest"}), (_twists("ice_1", 0.8, LATE), {"at_rest"}),
+    (_swings("vessel", 1, 0.0009, EARLY), {"returned"}), (_swings("pinch", 2, 0.0015, EARLY), {"clear"}),
+    (_swings("glass", 1, 0.0020, (200, 500, 700)), {"glass_still"}), (_twists("glass", 1.5, (200, 500, 700)),
+                                                                     {"glass_still"}),
     (_corner_above_the_rim, {"contents_stayed"}), (_hand_too_near, {"clear"}),
     (_hand_still_moving, {"clear"}), (_pushes_too_hard, {"within_rating"}), (_twists_too_hard, {"within_rating"}),
 ], ids=lambda x: x.__name__.strip("_") if callable(x) else "")
@@ -354,6 +381,57 @@ def test_no_particle_falls_through_a_floor(body, liquid):
     points = P._points(model, data.qpos, "liquid_", count)
     assert lowest > hollow.floor, lowest
     assert np.hypot(points[:, 0], points[:, 1]).max() < max(hollow.r_floor, hollow.r_rim)
+
+
+def _discs(tilt, toward, at):
+    """The arguments of _overlap for the pitcher's mouth tipped by tilt toward an angle, at (x, y) from the glass."""
+    mats = np.array([P._tilt(toward, tilt)])
+    return (np.array([[*at, 0.0]]), mats, GEO.vessel.r_rim, np.zeros((1, 3)), np.eye(3)[None], GEO.glass.r_rim)
+
+
+@pytest.mark.parametrize("toward", np.radians([0.0, 0.25, 30.25, 89.9]))
+def test_openings_a_hair_apart_do_not_overlap(toward):
+    # On its side the mouth is a line across its tilt, here 0.05 mm outside the glass's opening.
+    away = GEO.glass.r_rim + 0.00005
+    assert not pj._overlap(*_discs(np.pi / 2, toward, away * P._unit(toward)[:2]))[0]
+    assert pj._overlap(*_discs(np.pi / 2, toward, (away - 0.001) * P._unit(toward)[:2]))[0]
+
+
+def test_the_overlap_is_only_ever_wrong_on_the_strict_side():
+    rng = np.random.default_rng(0)
+    a = np.linspace(0.0, np.pi, 20000)
+    ways = np.stack([np.cos(a), np.sin(a)])
+    seen = set()
+    for _ in range(400):
+        args = _discs(rng.uniform(0, np.pi), rng.uniform(0, 2 * np.pi), rng.uniform(-0.05, 0.05, 2))
+        reach = args[2] * np.hypot(args[1][0, :2, 0] @ ways, args[1][0, :2, 1] @ ways) + args[5]
+        apart = (np.abs(args[0][0, :2] @ ways) - reach).max()
+        found = bool(pj._overlap(*args)[0])
+        assert not (found and apart >= 0.0) and (found or apart > -0.0012), apart
+        seen.add(found)
+    assert seen == {True, False}
+
+
+def test_no_two_poses_are_farther_apart_than_the_spread():
+    rng = np.random.default_rng(1)
+    for size in (0.01, 0.5, 2.0):
+        stream = np.array([[0.0, *rng.normal(size=3), *P.el.quat_of(P._rotvec(size * rng.normal(size=3)))]
+                           for _ in range(40)])
+        moved, turned = pj._moved(stream)
+        mats = pj._mats(stream[:, 4:8])
+        for i in range(40):
+            trace = np.einsum("jk,njk->n", mats[i], mats)
+            assert np.arccos(np.clip((trace - 1) / 2, -1, 1)).max() <= turned + 1e-6
+            assert np.linalg.norm(stream[:, 1:4] - stream[i, 1:4], axis=1).max() <= moved + 1e-12
+
+
+def test_a_mouth_below_the_high_side_of_a_tilted_glass_is_not_over_it():
+    run = _good()
+    _tip(run["glass"], slice(None), 1.9)
+    # The lip is 0.6 mm above the middle of the rim, whose high side is 1.2 mm above it.
+    lip = 0.09 * np.cos(np.radians(110.0)) - GEO.vessel.r_rim * np.sin(np.radians(110.0))
+    run["vessel"][400:500, 3] = P.TUMBLER.height * np.cos(np.radians(1.9)) + 0.0006 - lip
+    assert "carried" in _judge(run).failed
 
 
 def test_a_cube_under_another_name_is_inconclusive():
