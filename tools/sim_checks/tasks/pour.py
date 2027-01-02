@@ -703,8 +703,7 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         liquid.append(np.concatenate([_points(model, qpos, p, n) for p, n in counts]).astype(np.float32))
         # The harness records the contacts of the gripper and the vessel, but not of the arm's links.
         look.qpos[:] = qpos
-        mujoco.mj_kinematics(model, look)
-        mujoco.mj_collision(model, look)
+        mujoco.mj_fwdPosition(model, look)  # As the harness reads its own contacts.
         pairs = look.contact.geom
         pairs = pairs[on_arm[pairs[:, 0]] != on_arm[pairs[:, 1]]]
         arm.append([(model.geom(a).name, model.geom(b).name) for a, b in pairs])
