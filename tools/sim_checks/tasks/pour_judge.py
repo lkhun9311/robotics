@@ -9,8 +9,8 @@ Nothing about the arm's commands or the script is read, so a verdict cannot come
 
 The frames of the vessel and the glass have their origin at the centre of the outside of the base and z up.
 A point is in one of them when, in its frame, it is above the inside floor, below the rim and inside the inner radius.
-The vessel is over the glass while all of its mouth is above the glass's rim and the two openings overlap seen from
-above.
+The vessel is over the glass while all of its mouth is above the glass's rim, by no more than a level vessel needs to
+clear it, and the two openings overlap seen from above.
 Each opening is taken as it lies, so the mouth of a vessel on its side is a line from above and not a circle.
 A particle is spilled once it is outside both and below the glass's rim, or outside both when the run ends.
 The stream falls from above the rim, so a particle on its way into the glass is never counted.
@@ -20,7 +20,8 @@ Checks; PASS needs every one:
   upright on its place with all its contents in it, and the gripper touches nothing;
 - carried: while the vessel is not over the glass it stays within CARRY_TILT of upright and nothing leaves it, and what
   leaves it does so between two samples at which it is over the glass;
-- held: whenever the vessel is off the counter both fingers touch it, but for LAPSE_S in all;
+- held: whenever the vessel is off the counter both fingers touch it, but for LAPSE_S in all, and as long as the gripper
+  does not touch it, at any time of the run, it neither moves more than LOOSE_MOVE nor turns more than LOOSE_TURN;
 - poured: through the final hold at least POUR_MIN of the planned liquid is in the glass;
 - aimed: through the final hold at least POUR_MIN of the liquid that left the vessel is in the glass;
 - spill_within_limit: over the whole run at most SPILL_MAX of the planned liquid was spilled;
@@ -40,8 +41,9 @@ Checks; PASS needs every one:
 INCONCLUSIVE means the records cannot be judged: missing, malformed, not finite, uneven, of different lengths, on
 different clocks, without a cube or a particle that should be there, or not as long as the run was planned to be.
 They cannot be judged either when they contradict each other, as a record of one thing under the name of another does:
-at any sample, two cubes or two particles in the same place, or a hand that holds the vessel from elsewhere or without
-any load; and over the carry, a load that is on average less than the weight of the empty vessel.
+at any sample, two cubes or two particles in the same place, a hand that touches the vessel from elsewhere, that carries
+it without any load or that has a load while it touches nothing; and over the carry, a load that is on average less than
+the weight of the empty vessel.
 """
 import numbers
 from dataclasses import dataclass, field
@@ -52,7 +54,12 @@ HOLD_S = 2.0
 POUR_MIN = 0.95
 SPILL_MAX = 0.02  # Of the planned liquid.
 OFF_COUNTER, LAPSE_S = 0.005, 0.02  # m from which the vessel is off the counter, and s a finger may leave it then.
-PINCH_NEAR = 0.05  # m from the vessel's axis to the pinch point while both fingers touch the vessel.
+# While both fingers touch the vessel the pinch point, the middle of the 22 mm wide and 37 mm long pads, is at most
+# PINCH_NEAR from the vessel's axis and at most PINCH_PAST below its base or above its rim.
+PINCH_NEAR, PINCH_PAST = 0.05, 0.011  # m
+HAND_REACH = 0.20  # m from the pinch point to the middle of the vessel while any part of the gripper touches it.
+OVER_ROOM = 0.04  # m: the mouth may be as far above the glass's rim as the vessel is high, and this much more.
+LOOSE_MOVE, LOOSE_TURN = 0.003, np.radians(3.0)  # How far the vessel may move and turn while the gripper is off it.
 CARRY_TILT = np.radians(12.0)
 UPRIGHT = np.radians(3.0)
 START_TOL = 0.005  # m, how far from its spot the vessel and from its place the glass may start.
@@ -198,7 +205,10 @@ def _overlap(at, mats, r, other_at, other_mats, other_r):
 
 
 def _axis_distance(points, stream, mats):
-    """Per sample, m from the point to the body's own z axis."""
+    """Per sample, m from the point to the body's own z axis, taken as endless.
+
+    It is never more than the distance to the body's real axis, so a hand has to keep at least that far away.
+    """
     return np.linalg.norm(np.cross(points[:, 1:4] - stream[:, 1:4], mats[:, :, 2]), axis=1)
 
 
@@ -213,8 +223,9 @@ def _coincide(points):
     return False
 
 
-def _contradiction(vessel, vm, cubes, liquid, pinch, load, carried, geo):
-    """What in the records cannot be true at once, or None; carried flags the samples with the vessel in the fingers."""
+def _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, geo):
+    """What in the records cannot be true at once, or None."""
+    carried = both & (vessel[:, 3] > OFF_COUNTER)
     middles = np.stack([c[:, 1:4] for c in cubes], 1)
     for i in range(len(cubes)):
         for j in range(i):
@@ -223,9 +234,16 @@ def _contradiction(vessel, vm, cubes, liquid, pinch, load, carried, geo):
                 return "two cubes are in the same place"
     if _coincide(liquid):
         return "two particles are in the same place"
+    local = np.einsum("nji,nj->ni", vm, pinch[:, 1:4] - vessel[:, 1:4])
+    beside = np.hypot(local[:, 0], local[:, 1]) > PINCH_NEAR
+    beyond = np.abs(local[:, 2] - geo.vessel.rim / 2) > geo.vessel.rim / 2 + PINCH_PAST
+    far = np.linalg.norm(local - np.array([0.0, 0.0, geo.vessel.rim / 2]), axis=1) > HAND_REACH
+    if (both & (beside | beyond)).any() or (held & far).any():
+        return "the hand is not where it touches the vessel"
+    # The load of a sample is that of the step before it, so a contact at either end of the step explains it.
+    if (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
+        return "the hand has a load and touches nothing"
     if carried.any():
-        if _axis_distance(pinch, vessel, vm)[carried].max() > PINCH_NEAR:
-            return "the hand is not where it touches the vessel"
         force = np.linalg.norm(load[carried, 1:4], axis=1)
         if force.min() == 0.0:
             return "the hand carries the vessel without any load"
@@ -275,6 +293,12 @@ def _moved(stream):
     turn = 2 * np.arctan2(sine, np.abs(w))
     scale = np.divide(turn, sine, out=np.full_like(sine, 2.0), where=sine > 1e-12)
     return _spread(stream[:, 1:4]), _spread(v * scale[:, None])
+
+
+def _runs(flags):
+    """(first, last + 1) of every run of True."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(int), [0]])))
+    return list(zip(edges[::2], edges[1::2]))
 
 
 def _touches(contacts):
@@ -348,11 +372,12 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     ice_top = (middles + tops).max(axis=1)
     gripper_on, held, both, foreign = _touches(contacts)
     off_counter = vessel[:, 3] > OFF_COUNTER
-    wrong = _contradiction(vessel, vm, cubes, liquid, pinch, load, off_counter & both, geo)
+    wrong = _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, geo)
     if wrong:
         return Verdict("INCONCLUSIVE", detail={"reason": wrong})
     # All lapses are added up, because a vessel juggled from touch to touch is not held.
     lapse = float((off_counter & ~both).sum() * dt)
+    loose = [_moved(vessel[a:b]) for a, b in _runs(~held)]
     still = {name: _moved(s[rest]) for name, s in (("vessel", vessel), ("glass", glass),
                                                    *((f"cube {k}", c) for k, c in enumerate(cubes)))}
 
@@ -360,7 +385,8 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     opening = glass[:, 1:4] + gm[:, :, 2] * geo.glass.rim
     lowest = mouth[:, 2] - geo.vessel.r_rim * np.sin(v_tilt)
     highest = opening[:, 2] + geo.glass.r_rim * np.sin(g_tilt)
-    over = (lowest > highest) & _overlap(mouth, vm, geo.vessel.r_rim, opening, gm, geo.glass.r_rim)
+    near = lowest - highest < geo.vessel.rim + OVER_ROOM
+    over = (lowest > highest) & near & _overlap(mouth, vm, geo.vessel.r_rim, opening, gm, geo.glass.r_rim)
     left = in_vessel[:-1] & ~in_vessel[1:]  # Particles that leave the vessel in the step that ends at each sample.
     lost = int(left[~(over[:-1] & over[1:])].any(axis=0).sum())
     outside = ~in_vessel & ~in_glass
@@ -384,6 +410,8 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
         "lost_while_carrying": lost,
         "carry_tilt_deg": float(np.degrees(v_tilt[~over].max(initial=0.0))),
         "lapse_s": lapse,
+        "loose_move_mm": 1e3 * max((m for m, _ in loose), default=0.0),
+        "loose_turn_deg": float(np.degrees(max((a for _, a in loose), default=0.0))),
         "max_tilt_deg": float(np.degrees(v_tilt.max())),
         "glass_slide_mm": 1e3 * _spread(glass[:, 1:3]),
         "glass_tilt_deg": float(np.degrees(g_tilt.max())),
@@ -410,7 +438,7 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
                     and ice_top[0] <= geo.glass.rim
                     and not gripper_on[0]),
         "carried": over.any() and lost == 0 and v_tilt[~over].max(initial=0.0) <= CARRY_TILT,
-        "held": lapse <= LAPSE_S,
+        "held": lapse <= LAPSE_S and all(m <= LOOSE_MOVE and a <= LOOSE_TURN for m, a in loose),
         "poured": kept.sum() >= POUR_MIN * geo.planned,
         "aimed": gone.any() and (kept & gone).sum() >= POUR_MIN * gone.sum(),
         "spill_within_limit": spilled.sum() <= SPILL_MAX * geo.planned,

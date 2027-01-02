@@ -43,7 +43,8 @@ def _good():
     t = np.arange(N) * DT
     vessel, glass = _pose(t, (*SPOT, 0.0)), _pose(t, (*PLACE, 0.0))
     vessel[150:300, 1:4] = (0.35, 0.37, 0.10)
-    vessel[300:600, 1:4] = (0.49, 0.26, 0.22)
+    vessel[300:600, 1:4] = (0.49, 0.26, 0.18)
+    vessel[400:500, 3] = 0.22  # On its side it is higher, so that its lip clears the rim.
     vessel[600:700, 1:4] = (0.35, 0.37, 0.10)
     _tip(vessel, slice(400, 500), 110.0)
     ice = {f"ice_{k}": _pose(t, (*PLACE, 0.03 + 0.03 * k)) for k in range(3)}
@@ -75,7 +76,7 @@ def test_a_good_run_passes():
 
 
 def _starts_tilted(r):
-    _tip(r["vessel"], slice(0, 50), 5.0)
+    _tip(r["vessel"], slice(0, 100), 5.0)
 
 
 def _carried_tilted(r):
@@ -86,14 +87,35 @@ def _lost_on_the_way(r):
     r["liquid"][200:, 0] = (0.35, 0.37, 0.002)
 
 
+def _shift(r, rows, by):
+    """Moves the vessel and the hand on it together."""
+    for name in ("vessel", "pinch"):
+        r[name][rows, 1:4] += by
+
+
 def _tipped_beside_the_glass(r):
     # On its side the mouth is narrow from above and ends short of the opening; a full circle there would reach it.
-    r["vessel"][400:500, 1] += 0.032
+    _shift(r, slice(400, 500), (0.032, 0.0, 0.0))
+
+
+def _tips_high_above_the_glass(r):
+    # A metre up, seen from above, it is over the glass all the same.
+    _shift(r, slice(300, 600), (0.0, 0.0, 1.0))
+    r["liquid"][300:420, :100] += (0.0, 0.0, 1.0)
+
+
+def _pushed_by_nothing(r):
+    # It slides 10 mm on the counter and back before the hand comes.
+    r["vessel"][40:60, 1] += 0.010
+
+
+def _spins_by_itself(r):
+    r["vessel"][40:60, 4:8] = (np.cos(0.05), 0.0, 0.0, np.sin(0.05))
 
 
 def _mouth_below_the_rim(r):
     # The middle of the mouth is above the rim and its lip is not.
-    r["vessel"][400:500, 3] = P.TUMBLER.height + 0.045
+    _shift(r, slice(400, 500), (0.0, 0.0, P.TUMBLER.height + 0.045 - 0.22))
 
 
 def _let_slip(finger):
@@ -252,6 +274,7 @@ def _twists_too_hard(r):
 
 @pytest.mark.parametrize("change, failed", [
     (_starts_tilted, {"started"}), (_carried_tilted, {"carried"}), (_lost_on_the_way, {"carried"}),
+    (_tips_high_above_the_glass, {"carried"}), (_pushed_by_nothing, {"held"}), (_spins_by_itself, {"held"}),
     (_tipped_beside_the_glass, {"carried"}), (_mouth_below_the_rim, {"carried"}), (_let_slip("gripper/left"), {"held"}),
     (_let_slip("gripper/right"), {"held"}), (_juggled, {"held"}), (_leaves_as_the_vessel_arrives, {"carried"}),
     (_glass_spins_and_stays, {"glass_still"}), (_some_sink_into_the_floor, {"spill_within_limit"}),
@@ -285,6 +308,7 @@ def test_a_vessel_that_was_never_moved_fails():
     run = _good()
     run["vessel"] = _pose(run["vessel"][:, 0], (*SPOT, 0.0))
     run["liquid"][:, :100] = (*SPOT, 0.02) + _apart(100)
+    run["pinch"][100:750, 1:4] = (*SPOT, 0.0)
     assert {"carried", "poured", "aimed"} <= set(_judge(run).failed)
 
 
@@ -333,6 +357,28 @@ def _hand_elsewhere_for_one_sample(r):
     r["pinch"][250, 1:4] = (0.2, 0.3, 0.05)
 
 
+def _hand_beside_the_vessel_on_the_counter(r):
+    # Both fingers have closed on the vessel, which still stands on the counter.
+    r["pinch"][125, 1] += 0.100
+
+
+def _hand_far_along_the_axis(r):
+    r["pinch"][250, 3] += 1.0
+
+
+def _hand_just_above_the_rim(r):
+    r["pinch"][250, 3] = r["vessel"][250, 3] + GEO.vessel.rim + 0.012
+
+
+def _finger_touches_from_afar(r):
+    r["contacts"][50].append(("gripper/left_pad1", "vessel_wall1"))
+    r["pinch"][50, 1:4] = (-0.2, 0.3, 0.05)
+
+
+def _load_without_a_contact(r):
+    r["load"][850, 3] = 20.0
+
+
 def _cube_twice_for_one_sample(r):
     r["ice"]["ice_1"][250] = r["ice"]["ice_0"][250]
 
@@ -352,6 +398,8 @@ def _load_in_the_wrong_unit(r):
 @pytest.mark.parametrize("change", [_cube_twice, _particle_twice, _hand_recorded_elsewhere, _no_load,
                                     _particle_twice_for_one_sample, _no_load_for_one_sample,
                                     _hand_elsewhere_for_one_sample, _cube_twice_for_one_sample,
+                                    _hand_beside_the_vessel_on_the_counter, _hand_far_along_the_axis,
+                                    _hand_just_above_the_rim, _finger_touches_from_afar, _load_without_a_contact,
                                     _load_in_the_wrong_unit], ids=lambda x: x.__name__.strip("_"))
 def test_records_that_contradict_each_other_are_inconclusive(change):
     run = _good()
@@ -430,7 +478,8 @@ def test_a_mouth_below_the_high_side_of_a_tilted_glass_is_not_over_it():
     _tip(run["glass"], slice(None), 1.9)
     # The lip is 0.6 mm above the middle of the rim, whose high side is 1.2 mm above it.
     lip = 0.09 * np.cos(np.radians(110.0)) - GEO.vessel.r_rim * np.sin(np.radians(110.0))
-    run["vessel"][400:500, 3] = P.TUMBLER.height * np.cos(np.radians(1.9)) + 0.0006 - lip
+    height = P.TUMBLER.height * np.cos(np.radians(1.9)) + 0.0006 - lip
+    _shift(run, slice(400, 500), (0.0, 0.0, height - 0.22))
     assert "carried" in _judge(run).failed
 
 
@@ -449,8 +498,7 @@ def test_every_record_cut_before_the_planned_end_is_inconclusive(end):
 def test_a_tipped_mouth_still_reaches_as_far_across_its_tilt():
     # Tipped about y the mouth keeps its full width along y, so 60 mm off that way the openings still overlap.
     run = _good()
-    run["vessel"][400:500, 1:3] += (PLACE[0] - 0.49 - 0.09 * np.sin(np.radians(110.0)), 0.060)
-    run["pinch"][400:500, 1:3] = run["vessel"][400:500, 1:3]
+    _shift(run, slice(400, 500), (PLACE[0] - 0.49 - 0.09 * np.sin(np.radians(110.0)), 0.060, 0.0))
     assert _judge(run).verdict == "PASS"
 
 
