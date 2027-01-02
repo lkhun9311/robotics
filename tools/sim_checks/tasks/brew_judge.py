@@ -18,8 +18,8 @@ Stages; PASS needs every one:
   after the last sample at or past the switch point the button moves only outward until it reaches its stop,
   touched or not, and from then to the end it stays within AT_REST of it,
   so no overshoot and no later excursion to either side is allowed;
-  it comes to rest, within SETTLED of its stop for good, only after the gripper has let go, within RETURN_S of that
-  and within SETTLE_S of reaching the stop;
+  it first comes to rest, within SETTLED of its stop and slower than REST_SPEED, only after the gripper has let go,
+  within RETURN_S of that and within SETTLE_S of reaching the stop, and never leaves SETTLED again;
 - opened: the valve was closed until the button passed the switch point, moved only toward open and was open within
   OPEN_S of it, stayed open for the dose within DOSE_TOL, then moved only toward closed, was closed within OPEN_S and
   stays closed from that sample to the end, still through the final HOLD_S;
@@ -44,6 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .record import final, on_grid
 from .serve_judge import GRIPPER, Verdict, _bad, _contacts_ok, _mat, _real, _unit
 
 BUTTON_JOINT, VALVE_JOINT = "brew_button", "valve"
@@ -57,6 +58,7 @@ BUTTON_OUT = 0.0002  # m of travel below which the button counts as out.
 # m from its stop: within AT_REST the button has reached it, and within SETTLED for good it is at rest.
 # Recorded releases pass the stop by up to 4.6e-5 m and rest 1e-8 m from it.
 AT_REST, SETTLED = 5e-5, 1e-5
+REST_SPEED = 0.001  # m/s below which the button within SETTLED is at rest; it passes through that band at 0.004.
 SETTLE_S = 0.15  # s from reaching the stop to rest; recorded releases take 0.09.
 FORCE_MIN, FORCE_MAX = 3.0, 10.0  # N; the upper limit, above the 6 N of a stiff button, is our assumption.
 RATED_MOMENT = (5.0, 5.0, 3.0)  # N m about each axis of the gripper; its rated 50 N per axis is above FORCE_MAX.
@@ -65,7 +67,7 @@ DRAIN_S = 0.2  # s for what is below the closed valve to leave the spout.
 RANGE_TOL = 5e-4  # m past its range that a joint may be read, because its stop gives a little.
 PINCH_NEAR, PRESS_ANGLE = 0.025, np.radians(3.0)  # Of the pinch site from the cap, and of the gripper from its axis.
 FALL_SPARE = 1.1  # How much faster than a free fall from the store to the cup's floor a sphere may be recorded.
-# s, the rounding of the clock: a run's clock, a sum of steps, is up to 2e-12 s off.
+# s, more than the rounding of a time on the grid and less than any step.
 # Every comparison with a deadline allows for it, and for no more.
 ROUND_S = 1e-11
 FILL_MIN = 0.95
@@ -128,12 +130,13 @@ def _closest(shots):
 
 
 def _spread(points):
-    """The largest distance between two of the points, to within SAME and never below it.
+    """The largest distance between two of the points, never above it and at most 3 * SAME below it.
 
-    Points closer than SAME count as one, so a body at rest costs one point and not one for each sample.
+    A move of exactly a limit is within it, so SAME is taken off for the rounding of the recorded places.
+    Points within SAME of each other count as one, so a body at rest costs one point and not one for each sample.
     Of the rest, only a point whose farthest corner of their box is beyond the best distance so far can improve it.
     """
-    p = np.unique(np.round((points - points[0]) / SAME), axis=0) * SAME
+    p = points[np.unique(np.round((points - points[0]) / SAME), axis=0, return_index=True)[1]]
     best, far = 0.0, p[0]
     for _ in range(3):
         gaps = np.linalg.norm(p - far, axis=1)
@@ -141,11 +144,11 @@ def _spread(points):
     p = p[np.linalg.norm(np.maximum(p - p.min(axis=0), p.max(axis=0) - p), axis=1) > best]
     for i in range(0, len(p), BATCH):
         best = max(best, float(np.linalg.norm(p[i:i + BATCH, None] - p[None, i:], axis=2).max()))
-    return best + np.sqrt(3.0) * SAME if best else 0.0
+    return max(0.0, best - SAME)
 
 
 def _turned(quats):
-    """An angle no two of the orientations are farther apart than, from their rotation vectors off the first one."""
+    """How far apart two of the orientations are at most, from their rotation vectors off the first one, as _spread."""
     q = quats / np.linalg.norm(quats, axis=1, keepdims=True)
     w = q @ q[0]
     v = q[0, 0] * q[:, 1:] - q[:, :1] * q[0, 1:] - np.cross(q[0, 1:], q[:, 1:])
@@ -210,16 +213,14 @@ def _read(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     if _closest(shots) < geo.shot_r:
         return "spheres inside each other"
     t = cup[:, 0]
-    if not np.allclose(np.diff(t), dt, rtol=0, atol=dt * 1e-3):
-        return "uneven samples"
     if any(not np.array_equal(s[:, 0], t) for s in (button, valve, pinch, load)):
         return "the streams run on different clocks"
     # A record that lacks its start or its end could hide what happened there.
-    if abs(t[0]) > dt * 1e-3 or n - 1 != round(seconds / dt) or abs(t[-1] - seconds) >= dt / 2:
-        return "not the whole run"
-    if t[-1] - t[0] < HOLD_S - ROUND_S:
+    if not on_grid(t, dt, seconds):
+        return "uneven samples, or not the whole run"
+    if (n - 1) * dt < HOLD_S - ROUND_S:
         return "shorter than the hold"
-    return cup, shots, button[:, 1], valve[:, 1], pinch, load, contacts, touches, clearance
+    return cup, shots, button[:, 1], valve[:, 1], pinch, load, contacts, touches, clearance, dt
 
 
 def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt, seconds):
@@ -232,9 +233,10 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     read = _read(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt, seconds)
     if isinstance(read, str):
         return Verdict("INCONCLUSIVE", detail={"reason": read})
-    cup, shots, button, valve, pinch, load, contacts, touches, clearance = read
-    t, n = cup[:, 0], len(cup)
-    hold = int(np.searchsorted(t, t[-1] - HOLD_S + ROUND_S, side="right")) - 1
+    cup, shots, button, valve, pinch, load, contacts, touches, clearance, dt = read
+    # Every time below is a place on the grid, because the recorded ones may each be a little off it.
+    n = len(cup)
+    t, hold = np.arange(n) * dt, final(n, HOLD_S, dt).start
     by_contacts = [_touched_by_gripper(pairs) for pairs in contacts]
     on_button = np.array([geo.button_geom in names for names in by_contacts])
     # Only the gripper may touch, and only the button, in either record.
@@ -280,11 +282,13 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
                        and np.all(np.abs(load[:, 4:7]).max(axis=0) <= RATED_MOMENT))
 
     # The gripper lets go at its last touch in the whole record.
-    touched, unsettled = np.flatnonzero(on_button), np.flatnonzero(np.abs(button) > SETTLED)
-    settled = int(unsettled[-1]) + 1 if len(unsettled) else 0
+    touched = np.flatnonzero(on_button)
     stop = made[-1] + np.flatnonzero(button[made[-1]:] <= AT_REST) if len(made) else ()
-    if len(stop) and len(touched) and made[-1] <= touched[-1] < settled < n:
-        let_go, stop = int(touched[-1]), int(stop[0])
+    # The return is dated by the button's first rest, and not by the last time it stirs.
+    still = (np.abs(button[:-1]) <= SETTLED) & (np.abs(np.diff(button)) <= REST_SPEED * dt)
+    rests = stop[0] + np.flatnonzero(still[stop[0]:]) if len(stop) else ()
+    if len(rests) and len(touched) and made[-1] <= touched[-1] < rests[0]:
+        let_go, stop, settled = int(touched[-1]), int(stop[0]), int(rests[0])
         detail["return_s"], detail["settle_s"] = float(t[settled] - t[let_go]), float(t[settled] - t[stop])
         detail["overshoot_mm"] = -1e3 * float(button[stop:].min())
         # The return begins at the last sample at or past the switch point, or at the last touch if that is earlier.
@@ -293,6 +297,7 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
         ok["returned"] = bool(np.diff(t[touched]).max(initial=0.0) <= TOUCH_GAP + ROUND_S
                               and np.diff(button[begins:stop + 1]).max(initial=0.0) <= 0
                               and np.all(np.abs(button[stop:]) <= AT_REST)
+                              and np.all(np.abs(button[settled:]) <= SETTLED)
                               and t[settled] - t[let_go] <= RETURN_S + ROUND_S
                               and t[settled] - t[stop] <= SETTLE_S + ROUND_S)
 

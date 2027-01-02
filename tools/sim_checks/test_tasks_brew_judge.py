@@ -194,6 +194,10 @@ BROKEN = {
     "button_stays_in_alone": (_both(_touch(range(210, 240)), _put("load", slice(211, 241), 3, 0.0)), {"returned"}),
     "gripper_lets_go_after_the_button_is_back": (_both(_touch(range(251, 270), "button_cap"),
                                                        _put("load", slice(252, 271), 3, 1.0)), {"returned"}),
+    "gripper_still_pushes_as_the_button_rests": (_both(_touch(range(251, 262), "button_cap"),
+                                                       _put("load", slice(252, 263), 3, 1.0),
+                                                       _put("button", 262, 1, -0.00003)), {"returned"}),
+    "button_stirs_soon_after_it_rests": (_put("button", 260, 1, -0.00003), {"returned"}),
     "gripper_brushes_the_button_before_the_press": (_touch([170], "button_cap"), {"returned"}),
     "gripper_brushes_the_button_after_the_press": (_touch([275], "button_cap"), {"returned"}),
     "button_jumps_out_past_its_stop_after_settling": (_put("button", 260, 1, -0.0003), {"returned"}),
@@ -465,6 +469,40 @@ def test_a_clock_that_ends_off_the_planned_end_is_inconclusive():
     assert v.verdict == "INCONCLUSIVE" and "whole run" in v.detail["reason"], v
 
 
+def test_a_clock_that_runs_slightly_fast_is_inconclusive():
+    run = _good()
+    for key in ("cup", "button", "valve", "pinch", "load"):
+        run[key][:, 0] *= 0.9996  # The end is 4 ms early, less than half a step.
+    assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("late", [-9e-6, 9e-6])
+@pytest.mark.parametrize("which", ["last", "boundary"])
+def test_the_hold_starts_on_its_sample_however_the_times_jitter(late, which):
+    first = N - 1 - round(bj.HOLD_S / DT)
+    for i, fails in ((first - 1, False), (first, True)):
+        run = _good()
+        for key in ("cup", "button", "valve", "pinch", "load"):
+            run[key][-1 if which == "last" else first, 0] += late  # Within the clock's tolerance.
+        run["touches"][i] = [(WRIST, "button_cap")]
+        v = _judge(run)
+        assert v.verdict == "FAIL" and ("ended" in v.failed) == fails, v
+
+
+@pytest.mark.parametrize("more, failed", [(0.0, []), (1e-8, ["cup_still"])])
+def test_a_move_or_a_turn_of_exactly_the_limit_is_within_it(more, failed):
+    for start in (0.0, 0.3, 0.1):
+        run = _good()
+        run["cup"][300:, 1] = start + bj.CUP_MOVE + more
+        run["cup"][:300, 1] = start
+        run["shots"][:, :, 0] += run["cup"][:, None, 1]
+        geo = dataclasses.replace(GEO, cup=(start, 0.6, 0.145), spout=(start + 0.0005, 0.6))
+        assert _judge(run, geo=geo).failed == failed
+    run = _good()
+    run["cup"][300:, 4:8] = _turned(np.degrees(bj.CUP_TURN + more))
+    assert _judge(run).failed == failed
+
+
 def test_a_clock_that_starts_late_is_inconclusive():
     run = _good()
     for key in ("cup", "button", "valve", "pinch", "load"):
@@ -496,7 +534,7 @@ def test_the_spread_is_the_largest_distance_between_two_points():
     clouds.append(1e-3 * np.stack([np.cos(a), np.sin(a), 0 * a], 1))
     for cloud in clouds:
         true = np.linalg.norm(cloud[:, None] - cloud[None], axis=2).max()
-        assert true <= bj._spread(cloud) <= true + 4 * bj.SAME
+        assert true - 3 * bj.SAME <= bj._spread(cloud) <= true
 
 
 def test_the_fastest_fall_follows_the_height_of_the_store():

@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .record import final, on_grid
+
 HOLD_S = 2.0
 LAPSE_S = 0.02  # s the fingers may leave the straw while only they can hold it.
 OFF_NAPKIN, OFF_PLACE = 0.005, 0.02  # m up, and m sideways unless it touches the napkin, at which it is off the napkin.
@@ -151,14 +153,6 @@ def _pairs(samples, n):
             if not isinstance(pair, (list, tuple)) or len(pair) < 2 or not all(isinstance(x, str) for x in pair[:2]):
                 return None
     return samples
-
-
-def _last(n, seconds, dt):
-    """The last of n samples, from the one exactly seconds before the end on, or from the one just before that.
-
-    It is counted on the grid of samples, because the recorded times may each be a little off it.
-    """
-    return slice(n - 1 - int(np.ceil(seconds / dt - 1e-6)), None)
 
 
 def _runs(flags):
@@ -298,15 +292,13 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
         return Verdict("INCONCLUSIVE", detail={"reason": "a record is malformed or not finite"})
     t = straw[:, 0]
     poses = [straw, glass, pinch, *cubes]
-    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not abs((n - 1) * dt - seconds) < dt / 2
-            # Every sample is held to its own place on the clock, so small errors cannot add up to a short record.
-            or not np.allclose(t, np.arange(n) * dt, rtol=0.0, atol=dt * 1e-3)
+    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not on_grid(t, dt, seconds)
             or any(not np.array_equal(s[:, 0], t) for s in [load, *poses])
             or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
             or (n - 1) * dt < HOLD_S + 1.0):
         return Verdict("INCONCLUSIVE", detail={"reason": "uneven, on different clocks, or too short"})
 
-    hold, rest = _last(n, HOLD_S, dt), _last(n, REST_S, dt)
+    hold, rest = final(n, HOLD_S, dt), final(n, REST_S, dt)
     sm, gm = _mats(straw[:, 4:8]), _mats(glass[:, 4:8])
     s_tilt, g_tilt = _tilts(sm), _tilts(gm)
     gripper_on, held, both, lying, foreign = _touches(contacts, geo)
