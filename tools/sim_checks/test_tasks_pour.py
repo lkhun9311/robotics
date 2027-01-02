@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pouring a drink: the judge on synthetic streams, the scene, the expert on its seeds and the negative controls."""
+import multiprocessing
+import os
+import pathlib
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -10,7 +15,8 @@ from tasks import pour_judge as pj
 DT = 0.01
 N = 1000  # 10 s
 SPOT, PLACE = (0.3, 0.4), (0.55, 0.26)
-GEO = pj.Geometry(P.VESSELS["pitcher"].body.hollow(), P.TUMBLER.hollow(), SPOT, PLACE, 100, 3, P.ICE_HALF)
+GEO = pj.Geometry(P.VESSELS["pitcher"].body.hollow(), P.TUMBLER.hollow(), SPOT, PLACE, 100, 110,
+                  ("ice_0", "ice_1", "ice_2"), P.ICE_HALF, 1.4)
 HOLD_ROW, REST_ROW = N - 1 - round(pj.HOLD_S / DT), N - 1 - round(pj.REST_S / DT)  # The samples exactly then.
 IDS = [f"seed{i}" for i in range(len(P.SEEDS))]
 
@@ -26,30 +32,39 @@ def _tip(stream, rows, deg):
     stream[rows, 4:8] = (np.cos(a), 0.0, np.sin(a), 0.0)
 
 
+def _apart(count):
+    """Small offsets, so that no two particles are in the same place."""
+    return 1e-5 * np.arange(count)[:, None] * np.array([0.0, 1.0, 0.0])
+
+
 def _good():
     """A run that passes: grasped at 1 s, over the glass from 3 s to 6 s, back on its spot at 7 s, let go at 7.5 s."""
     t = np.arange(N) * DT
     vessel, glass = _pose(t, (*SPOT, 0.0)), _pose(t, (*PLACE, 0.0))
     vessel[150:300, 1:4] = (0.35, 0.37, 0.10)
-    vessel[300:600, 1:4] = (0.48, 0.26, 0.20)
+    vessel[300:600, 1:4] = (0.49, 0.26, 0.22)
     vessel[600:700, 1:4] = (0.35, 0.37, 0.10)
     _tip(vessel, slice(400, 500), 110.0)
-    ice = {f"ice_{k}": _pose(t, (*PLACE, 0.03 + 0.02 * k)) for k in range(3)}
+    ice = {f"ice_{k}": _pose(t, (*PLACE, 0.03 + 0.03 * k)) for k in range(3)}
     liquid = np.repeat(vessel[:, None, 1:4] + np.array([0, 0, 0.02]), 110, axis=1)
     liquid[420:] = (*PLACE, 0.05)
     liquid[:, 100:] = (*PLACE, 0.04)  # An earlier drink.
+    liquid += _apart(110)
     contacts = [[("floor", "glass_base"), ("glass_wall3", "ice_0"), ("liquid_001", "glass_wall2")] for _ in t]
     for i in range(100, 750):
-        contacts[i].append(("vessel_wall1", "gripper/left_pad1"))
+        contacts[i] += [("vessel_wall1", "gripper/left_pad1"), ("gripper/right_pad2", "vessel_wall9")]
     load = np.zeros((N, 7))
     load[:, 0] = t
+    load[100:750, 1] = 2.0
     pinch = _pose(t, (0.2, 0.3, 0.05))
+    pinch[100:750, 1:4] = vessel[100:750, 1:4]
+    pinch[400:500, 1:4] += 0.05 * np.array([np.sin(np.radians(110.0)), 0.0, np.cos(np.radians(110.0))])
     return dict(vessel=vessel, glass=glass, ice=ice, liquid=liquid, liquid_t=t.copy(), contacts=contacts, load=load,
                 pinch=pinch, arm=[[] for _ in t])
 
 
 def _judge(run):
-    return pj.judge(**run, geo=GEO, dt=DT)
+    return pj.judge(**{"geo": GEO, "dt": DT, "seconds": (N - 1) * DT, **run})
 
 
 def test_a_good_run_passes():
@@ -70,16 +85,57 @@ def _lost_on_the_way(r):
     r["liquid"][200:, 0] = (0.35, 0.37, 0.002)
 
 
+def _tipped_beside_the_glass(r):
+    # On its side the mouth is narrow from above and ends short of the opening; a full circle there would reach it.
+    r["vessel"][400:500, 1] += 0.032
+
+
+def _mouth_below_the_rim(r):
+    # The middle of the mouth is above the rim and its lip is not.
+    r["vessel"][400:500, 3] = P.TUMBLER.height + 0.045
+
+
+def _let_slip(finger):
+    def change(r):
+        for i in range(300, 303):
+            r["contacts"][i] = [p for p in r["contacts"][i] if not any(x.startswith(finger) for x in p)]
+    return change
+
+
+def _juggled(r):
+    # No single lapse is longer than 20 ms, and together they are 50 ms.
+    for i in range(300, 350, 10):
+        r["contacts"][i] = r["contacts"][i][:3]
+
+
+def _leaves_as_the_vessel_arrives(r):
+    # The vessel is over the glass from the sample at 3 s, and the particle left it in the step that ends there.
+    r["liquid"][300:, 0] = (0.55, 0.26, 0.05)
+
+
+def _glass_spins_and_stays(r):
+    a = np.radians(5.0) / 2
+    r["glass"][300:, 4:8] = (np.cos(a), 0.0, 0.0, np.sin(a))
+
+
+def _some_sink_into_the_floor(r):
+    r["liquid"][600:, :3, 2] = P.TUMBLER.floor - 0.0005
+
+
+def _three_stay_in_the_air(r):
+    r["liquid"][420:, :3] = (0.55, 0.26, 0.30) + _apart(3)
+
+
 def _some_left_behind(r):
-    r["liquid"][:, :6] = r["vessel"][:, None, 1:4] + np.array([0, 0, 0.005])
+    r["liquid"][:, :6] = r["vessel"][:, None, 1:4] + np.array([0, 0, 0.005]) + _apart(6)
 
 
 def _stream_misses(r):
-    r["liquid"][420:, :6] = (0.65, 0.26, 0.005)
+    r["liquid"][420:, :6] = (0.65, 0.26, 0.005) + _apart(6)
 
 
 def _three_splash_out(r):
-    r["liquid"][420:, :3] = (0.65, 0.26, 0.005)
+    r["liquid"][420:, :3] = (0.65, 0.26, 0.005) + _apart(3)
 
 
 def _glass_slides(r):
@@ -158,7 +214,7 @@ def _corner_above_the_rim(r):
 
 
 def _hand_too_near(r):
-    r["pinch"][:, 1:4] = (SPOT[0] - 0.05, SPOT[1], 0.05)
+    r["pinch"][750:, 1:4] = (SPOT[0] - 0.05, SPOT[1], 0.05)
 
 
 def _hand_still_moving(r):
@@ -175,6 +231,10 @@ def _twists_too_hard(r):
 
 @pytest.mark.parametrize("change, failed", [
     (_starts_tilted, {"started"}), (_carried_tilted, {"carried"}), (_lost_on_the_way, {"carried"}),
+    (_tipped_beside_the_glass, {"carried"}), (_mouth_below_the_rim, {"carried"}), (_let_slip("gripper/left"), {"held"}),
+    (_let_slip("gripper/right"), {"held"}), (_juggled, {"held"}), (_leaves_as_the_vessel_arrives, {"carried"}),
+    (_glass_spins_and_stays, {"glass_still"}), (_some_sink_into_the_floor, {"spill_within_limit"}),
+    (_three_stay_in_the_air, {"spill_within_limit"}),
     (_some_left_behind, {"poured"}), (_stream_misses, {"poured", "aimed", "spill_within_limit"}),
     (_three_splash_out, {"spill_within_limit"}), (_glass_slides, {"glass_still"}), (_glass_tips, {"glass_still"}),
     (_ice_leaves, {"contents_stayed"}), (_earlier_drink_leaves, {"contents_stayed"}),
@@ -197,17 +257,104 @@ def test_each_fault_fails_its_own_check(change, failed):
 def test_a_vessel_that_was_never_moved_fails():
     run = _good()
     run["vessel"] = _pose(run["vessel"][:, 0], (*SPOT, 0.0))
-    run["liquid"][:, :100] = (*SPOT, 0.02)
+    run["liquid"][:, :100] = (*SPOT, 0.02) + _apart(100)
     assert {"carried", "poured", "aimed"} <= set(_judge(run).failed)
 
 
 @pytest.mark.parametrize("key, value", [
     ("vessel", None), ("glass", np.zeros((N, 8))), ("ice", {}), ("liquid", np.full((N, 110, 3), np.nan)),
-    ("contacts", [[("floor",)]] * N), ("load", np.zeros((N - 1, 7))), ("pinch", "text"), ("arm", None)])
+    ("contacts", [[("floor",)]] * N), ("load", np.zeros((N - 1, 7))), ("pinch", "text"), ("arm", None), ("ice", None),
+    ("liquid", np.zeros((N, 109, 3))), ("liquid", np.zeros((N, 111, 3))),
+    ("dt", None), ("dt", 0.0), ("dt", float("nan")), ("dt", "0.01"), ("dt", True), ("dt", 0.01 + 0j), ("dt", 10 ** 400),
+    ("dt", 1e-320),
+    ("seconds", None), ("seconds", float("inf")), ("seconds", "9.99"), ("seconds", True), ("seconds", 9.99 + 0j)])
 def test_a_malformed_stream_is_inconclusive(key, value):
     run = _good()
     run[key] = value
     assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("key", ["vessel", "glass", "ice", "liquid", "liquid_t", "load", "pinch"])
+@pytest.mark.parametrize("dtype", [complex, bool, str, object])
+def test_a_record_of_anything_but_real_numbers_is_inconclusive(key, dtype):
+    run = _good()
+    if key == "ice":
+        run["ice"]["ice_1"] = run["ice"]["ice_1"].astype(dtype)
+    else:
+        run[key] = run[key].astype(dtype)
+    assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+def _cube_twice(r):
+    r["ice"]["ice_1"] = r["ice"]["ice_0"].copy()
+
+
+def _particle_twice(r):
+    r["liquid"][:, 5] = r["liquid"][:, 6]
+
+
+def _hand_recorded_elsewhere(r):
+    r["pinch"][:, 1:4] = (0.2, 0.3, 0.05)
+
+
+def _no_load(r):
+    r["load"][:, 1:] = 0.0
+
+
+def _load_in_the_wrong_unit(r):
+    r["load"][:, 1:] *= 1e-3
+
+
+@pytest.mark.parametrize("change", [_cube_twice, _particle_twice, _hand_recorded_elsewhere, _no_load,
+                                    _load_in_the_wrong_unit], ids=lambda x: x.__name__.strip("_"))
+def test_records_that_contradict_each_other_are_inconclusive(change):
+    run = _good()
+    change(run)
+    assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("body", [P.TUMBLER, *(v.body for v in P.VESSELS.values())], ids=["glass", *P.VESSELS])
+@pytest.mark.parametrize("liquid", P.VESSELS)
+def test_no_particle_falls_through_a_floor(body, liquid):
+    # Forty particles fall into the empty container from 25 mm above its rim, as high as the stream starts.
+    # None may sink its middle into the floor at any step, nor be outside the walls at the end.
+    import mujoco
+
+    v = P.VESSELS[liquid]
+    spec = P._settle_scene()
+    P._add_container(spec.worldbody.add_body(name="container"), body, "glass_", P.STEEL)
+    hollow, r = body.hollow(), P.particle_radius(v)
+    count = 40
+    P._add_liquid(spec.worldbody, "liquid_", v, P._stack((0, 0), body.height + 0.025, 0.015, r, count))
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    lowest = np.inf
+    for _ in range(1000):
+        mujoco.mj_step(model, data)
+        lowest = min(lowest, P._points(model, data.qpos, "liquid_", count)[:, 2].min())
+    points = P._points(model, data.qpos, "liquid_", count)
+    assert lowest > hollow.floor, lowest
+    assert np.hypot(points[:, 0], points[:, 1]).max() < max(hollow.r_floor, hollow.r_rim)
+
+
+def test_a_cube_under_another_name_is_inconclusive():
+    run = _good()
+    run["ice"]["cube_1"] = run["ice"].pop("ice_1")
+    assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("end", [N - 1, N - 100])
+def test_every_record_cut_before_the_planned_end_is_inconclusive(end):
+    run = {k: {n: s[:end] for n, s in v.items()} if k == "ice" else v[:end] for k, v in _good().items()}
+    assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+def test_a_tipped_mouth_still_reaches_as_far_across_its_tilt():
+    # Tipped about y the mouth keeps its full width along y, so 60 mm off that way the openings still overlap.
+    run = _good()
+    run["vessel"][400:500, 1:3] += (PLACE[0] - 0.49 - 0.09 * np.sin(np.radians(110.0)), 0.060)
+    run["pinch"][400:500, 1:3] = run["vessel"][400:500, 1:3]
+    assert _judge(run).verdict == "PASS"
 
 
 def _with(samples, value):
@@ -265,9 +412,9 @@ def test_a_missing_cube_is_inconclusive():
 
 @pytest.mark.parametrize("seed", P.SEEDS, ids=IDS)
 @pytest.mark.parametrize("with_water", [False, True])
-def test_the_five_cubes_settle_below_the_rim(seed, with_water):
+def test_the_four_cubes_settle_below_the_rim(seed, with_water):
     ice, _ = P.settled_glass(seed.ice, with_water)
-    assert len(ice) == P.ICE_COUNT == 5
+    assert len(ice) == P.ICE_COUNT == 4
     assert P.ice_top(ice) < P.TUMBLER.height
 
 
@@ -292,19 +439,68 @@ def test_only_contact_holds_the_bodies_and_the_masses_are_right(vessel):
     assert model.nu == len(harness.ARM_ACTUATORS) + 1
 
 
-@pytest.mark.parametrize("vessel", P.VESSELS)
-@pytest.mark.parametrize("seed", P.SEEDS, ids=IDS)
-def test_the_expert_pours_the_drink(vessel, seed):
-    _, result = P.run(vessel, seed)
-    assert result.episode.error is None and result.episode.audit.clean(), result.episode.audit
-    v = P.verdict(vessel, seed, result)
+def test_the_cups_drink_poured_earlier_is_part_of_the_record():
+    assert P.geometry("cup").particles == P.geometry("cup").planned + P.VESSELS["pitcher"].particles
+    assert P.geometry("pitcher").particles == P.geometry("pitcher").planned
+
+
+def test_the_first_sample_sees_the_arm_where_it_starts(monkeypatch):
+    # The upper arm leans forward and down into the counter.
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([0.0, 0.5, 0.0, 0.0, 0.0, 0.0]))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    _, result = P.run("pitcher", seconds=0.01)
+    assert len(result.arm) == 1 and any("floor" in pair for pair in result.arm[0])
+
+
+class _Nothing:
+    """A controller that ends the run at once."""
+
+    def reset(self, snap):
+        pass
+
+    def act(self, snap):
+        return None
+
+
+# -- whole episodes, run side by side in worker processes, because each takes about a minute on one core
+EXPERT = [(vessel, seed, P.Variant()) for vessel in P.VESSELS for seed in P.SEEDS]
+CONTROLS = [(P.CONTROL_VESSEL.get(name, "pitcher"), P.SEEDS[0], variant) for name, (variant, _) in P.CONTROLS.items()]
+EPISODE_BYTES, OWN_BYTES = 1.3e9, 0.4e9  # What one worker takes at most, measured, and what this process may.
+
+
+def _workers():
+    """As many as the cores and the memory of the machine or the container allow, at least one."""
+    meminfo = dict(line.split(":") for line in pathlib.Path("/proc/meminfo").read_text().splitlines())
+    free = 1024 * int(meminfo["MemAvailable"].split()[0])
+    limit = pathlib.Path("/sys/fs/cgroup/memory.max")
+    if limit.exists() and limit.read_text().strip() != "max":
+        free = min(free, int(limit.read_text()))
+    return max(1, min(4, len(os.sched_getaffinity(0)), int((free - OWN_BYTES) / EPISODE_BYTES)))
+
+
+@pytest.fixture(scope="module")
+def episodes(request):
+    """Starts every episode the selected tests ask for; episodes(job) waits for its outcome."""
+    jobs = [i.callspec.params["job"] for i in request.session.items
+            if i.module is request.module and "job" in getattr(getattr(i, "callspec", None), "params", {})]
+    spawn = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(_workers(), mp_context=spawn, max_tasks_per_child=1) as pool:
+        futures = {job: pool.submit(P.outcome, *job) for job in jobs}
+        yield lambda job: futures[job].result()
+        pool.shutdown(cancel_futures=True)
+
+
+@pytest.mark.parametrize("job", EXPERT, ids=[f"{v}-{i}" for v in P.VESSELS for i in IDS])
+def test_the_expert_pours_the_drink(episodes, job):
+    error, clean, v = episodes(job)
+    assert error is None and clean
     assert v.verdict == "PASS", v
 
 
-@pytest.mark.parametrize("name", P.CONTROLS)
-def test_the_judge_rejects_each_negative_control(name):
-    result, v = P.control(name)
-    assert result.episode.error is None and result.episode.audit.clean(), result.episode.audit
+@pytest.mark.parametrize("name, job", zip(P.CONTROLS, CONTROLS), ids=P.CONTROLS)
+def test_the_judge_rejects_each_negative_control(episodes, name, job):
+    error, clean, v = episodes(job)
+    assert error is None and clean
     assert v.verdict == "FAIL" and P.CONTROLS[name][1] <= set(v.failed), v
 
 

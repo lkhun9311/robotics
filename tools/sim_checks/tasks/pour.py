@@ -2,7 +2,7 @@
 """Pour a drink: the UR5e with the 2F-85 pours cold water, and then the espresso, into a 12 oz glass of ice.
 
 One task with a parameter for the vessel:
-- "pitcher": a 350 ml steel pitcher with 140 g of water; the glass holds five ice cubes;
+- "pitcher": a 350 ml steel pitcher with 140 g of water; the glass holds four ice cubes;
 - "cup": a small espresso cup with 36 g of espresso; the glass holds the ice and the water poured before it.
 
 The liquid is a particle stand-in and not fluid dynamics.
@@ -23,6 +23,7 @@ Tilting about the jaws' closing axis then pours away from the hand, which stays 
 Neither vessel has a handle: one opposite the lip would sit where the palm is, and one at the side under a pad.
 """
 import functools
+import sys
 from dataclasses import dataclass
 
 import numpy as np
@@ -75,7 +76,7 @@ VESSELS = {
 }
 SEGMENTS = 16
 FACET = 2 * np.pi / SEGMENTS
-ICE_HALF, ICE_MASS, ICE_COUNT = (0.014, 0.014, 0.016), 0.023, 5
+ICE_HALF, ICE_MASS, ICE_COUNT = (0.014, 0.014, 0.016), 0.023, 4
 # The share of its space that the liquid's spheres fill; ours.
 # Spheres packed at random in the open fill 0.60 to 0.64, and less in the narrow gaps between the ice and the glass.
 PACKING = 0.50
@@ -114,7 +115,8 @@ def geometry(vessel, seed=Seed()):
     """The fixed geometry the judge needs."""
     v = VESSELS[vessel]
     return pour_judge.Geometry(v.body.hollow(), TUMBLER.hollow(), tuple(seed.spot), tuple(seed.glass), v.particles,
-                               ICE_COUNT, ICE_HALF)
+                               sum(x.particles for _, x in liquids(vessel)), tuple(ice_names()), ICE_HALF,
+                               v.body.mass * 9.81)
 
 
 def ice_names():
@@ -137,12 +139,7 @@ def _add_container(body, c, prefix, friction):
     floor_share = np.pi * c.r_base ** 2 * c.floor
     wall_mass = c.mass * wall_share / (wall_share + floor_share)
     body.add_geom(name=prefix + "base", type=cyl, size=[c.r_base, c.floor / 2, 0], pos=[0, 0, c.floor / 2],
-                  mass=(c.mass - wall_mass) / 2, **common)
-    # Two boxes inside the base: sphere-box contact is exact.
-    for k in range(2):
-        s = 0.70 * c.r_base
-        body.add_geom(name=f"{prefix}floor{k}", type=box, size=[s, s, c.floor / 2], pos=[0, 0, c.floor / 2],
-                      quat=el.quat_of(el.rot_z(k * np.pi / 4)).tolist(), mass=(c.mass - wall_mass) / 4, **common)
+                  mass=c.mass - wall_mass, **common)
     z0 = c.floor / 2
     mid = (z0 + c.height) / 2
     r = c.r_base + (c.r_top - c.r_base) * mid / c.height - c.wall / 2
@@ -195,10 +192,6 @@ def _stack(xy, z0, r_max, r, count):
 
 
 SHAKE_S = 4.0
-# Five of these cubes lie below the rim only if they fall well, in 5 of our first 60 random fills.
-# Two side by side need 62.6 mm, which the glass is wide enough for only from 94 mm up, so most fills stack too high.
-# A fill is therefore thrown away and done again until every corner is RIM_ROOM below the rim.
-RIM_ROOM, FILL_TRIES = 0.005, 200
 
 
 def _settle_scene():
@@ -266,11 +259,10 @@ def settled_glass(ice_seed, with_water):
     The cubes fall in one after another at random angles through a chute and are shaken down.
     The water is then added and shaken down in the same way, because some of it would stay on top of the ice.
     """
-    rng = np.random.default_rng(ice_seed)
-    fills = (_fill(rng) for _ in range(FILL_TRIES))
-    ice = next((fill for fill in fills if ice_top(fill) < TUMBLER.height - RIM_ROOM), None)
-    if ice is None:
-        raise RuntimeError(f"no fill of {FILL_TRIES} left the ice below the rim")
+    # Four cubes lay at least 6.5 mm below the rim in each of our first 200 random fills.
+    ice = _fill(np.random.default_rng(ice_seed))
+    if ice_top(ice) >= TUMBLER.height:
+        raise RuntimeError(f"ice seed {ice_seed} leaves a cube above the rim")
     if not with_water:
         return ice, np.zeros((0, 3))
     v = VESSELS["pitcher"]
@@ -412,7 +404,7 @@ def landing(seed, ice):
     grid = np.linspace(-1.0, 1.0, 7)
     cube = np.array([(x, y, z) for x in grid for y in grid for z in grid]) * ICE_HALF
     points = np.concatenate([p[:3] + cube @ el.mat_of(p[3:]).T for p in ice])
-    high = points[points[:, 2] > TUMBLER.height - 0.010]
+    high = points[points[:, 2] > TUMBLER.height - 0.015]
     inner = TUMBLER.hollow().r_rim
     best = (-np.inf, 0.0, 0.0)
     for u in np.arange(0.004, 0.0245, 0.002):
@@ -671,6 +663,16 @@ def start_q(vessel, seed=Seed()):
 SECONDS = 45.0  # Longer than the expert's plan, which ends the run when it is done.
 
 
+def plan_seconds(variant=Variant()):
+    """How long the whole run of a variant lasts, so the judge can tell a record that was cut short."""
+    grasp = 0.3 + 0.8 + 1.0 + 0.2 + CLOSE_S + 0.4 + 0.8 + 0.2
+    carry = 1.8 + 1.2 + (1.5 if variant.carry_tilt_deg else 0.0)
+    pour = 0.3 + sum(s for _, s in TILTS) + DRAIN_S
+    upright = 0.4 + 3.0 + 1.0 + 0.2
+    put_back = 1.8 + 1.0 + 0.3 + (0.7 + 1.2 if variant.let_go else 0.0) + (1.5 + 1.0 + 1.0 if variant.nudge else 0.0)
+    return grasp + carry + pour + upright + put_back + HOLD_S
+
+
 @dataclass
 class Run:
     """What the judge reads, plus the names a renderer needs."""
@@ -701,7 +703,8 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         liquid.append(np.concatenate([_points(model, qpos, p, n) for p, n in counts]).astype(np.float32))
         # The harness records the contacts of the gripper and the vessel, but not of the arm's links.
         look.qpos[:] = qpos
-        mujoco.mj_fwdPosition(model, look)
+        mujoco.mj_kinematics(model, look)
+        mujoco.mj_collision(model, look)
         pairs = look.contact.geom
         pairs = pairs[on_arm[pairs[:, 0]] != on_arm[pairs[:, 1]]]
         arm.append([(model.geom(a).name, model.geom(b).name) for a, b in pairs])
@@ -711,24 +714,28 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         if observe is not None:
             observe(t, qpos, ctrl)
 
-    # The harness reports every sample but the first, which is the model's own start state.
-    keep(0.0, model.qpos0)
+    # The harness reports every sample but the first, which is the model's own start state with the arm at q0.
+    q0 = start_q(vessel, seed)
+    first = model.qpos0.copy()
+    first[[model.jnt_qposadr[model.joint(j).id] for j in JOINTS]] = q0
+    keep(0.0, first)
     # The glass is not named as an object, because the harness would then keep every contact of the drink in it.
     # Its contacts with the gripper and the vessel are recorded anyway, and the watch above looks at the arm's links.
     episode = harness.run(model, Expert(vessel, seed, variant), objects=[VESSEL], seconds=seconds,
-                          start_q=start_q(vessel, seed), observe=watch)
+                          start_q=q0, observe=watch)
     ice = np.array(ice)
     cubes = {n: ice[:, k] for k, n in enumerate(ice_names())}
     return model, Run(episode, np.array(glass), cubes, np.array(liquid), np.array(liquid_t), arm)
 
 
-def verdict(vessel, seed, result):
+def verdict(vessel, seed, result, variant=Variant()):
     """The judge's verdict, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
     e = result.episode
     if e.error is not None or not e.audit.clean():
         return pour_judge.Verdict("FAIL", ["integrity"], {"error": e.error, "audit": str(e.audit)})
     return pour_judge.judge(e.stream[VESSEL], result.glass, result.ice, result.liquid, result.liquid_t, e.contacts,
-                            e.load, e.pinch, result.arm, geometry(vessel, seed), e.dt)
+                            e.load, e.pinch, result.arm, geometry(vessel, seed), e.dt,
+                            plan_seconds(variant))
 
 
 # name: (variant, the checks that must be among the failed ones)
@@ -749,8 +756,11 @@ CONTROLS = {
 CONTROL_VESSEL = {"hand_too_level": "cup"}
 
 
-def control(name, seed=Seed()):
-    """Runs one negative control, with the pitcher unless CONTROL_VESSEL says otherwise; returns (Run, verdict)."""
-    vessel = CONTROL_VESSEL.get(name, "pitcher")
-    _, result = run(vessel, seed, CONTROLS[name][0])
-    return result, verdict(vessel, seed, result)
+def outcome(vessel, seed=Seed(), variant=Variant()):
+    """Runs one episode and returns only (error, whether the audit is clean, verdict), which a worker can send back."""
+    _, result = run(vessel, seed, variant)
+    e = result.episode
+    # The judge reads the names only, and without the points the contacts take a fraction of the memory.
+    for i, pairs in enumerate(e.contacts):
+        e.contacts[i] = [(sys.intern(p[0]), sys.intern(p[1])) for p in pairs]
+    return e.error, e.audit.clean(), verdict(vessel, seed, result, variant)
