@@ -807,6 +807,10 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
     look = mujoco.MjData(model)
     on_arm = np.array([model.body(b).name in el.ROBOT_BODIES for b in model.geom_bodyid])
 
+    def part(g):
+        # The arm's own geoms have no names, so their link's name stands for them.
+        return model.geom(g).name or model.body(model.geom_bodyid[g]).name
+
     def keep(t, qpos):
         glass.append((t, *qpos[glass_adr:glass_adr + 7]))
         ice.append([(t, *qpos[a:a + 7]) for a in ice_adr])
@@ -815,9 +819,12 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         # The harness records the contacts of the gripper and the vessel, but not of the arm's links.
         look.qpos[:] = qpos
         mujoco.mj_fwdPosition(model, look)  # As the harness reads its own contacts.
+        # Two links against each other count too.
+        # No pair of them had to be left out: MuJoCo skips each link and its neighbour itself, and none of the others
+        # touch in the start postures or in the two recorded café runs.
         pairs = look.contact.geom
-        pairs = pairs[on_arm[pairs[:, 0]] != on_arm[pairs[:, 1]]]
-        arm.append([(model.geom(a).name, model.geom(b).name) for a, b in pairs])
+        pairs = pairs[on_arm[pairs[:, 0]] | on_arm[pairs[:, 1]]]
+        arm.append([(part(a), part(b)) for a, b in pairs])
 
     def watch(t, qpos, ctrl):
         keep(t, qpos)

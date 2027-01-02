@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pouring a drink: the judge on synthetic streams, the scene, the expert on its seeds and the negative controls."""
+import ctypes
+import gc
 import multiprocessing
 import os
 import pathlib
@@ -9,6 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from expected import HOME
 from tasks import harness
 from tasks import pour as P
 from tasks import pour_judge as pj
@@ -630,7 +633,26 @@ def test_the_judge_sees_the_arm_touch_the_guard(monkeypatch):
     monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([np.radians(90.0), 0.0, 0.0, 0.0, 0.0, 0.0]))
     monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
     _, result = P.run("pitcher", P.CAFE["pitcher"], seconds=0.01)
-    assert any("cafe_guard_l" in pair for pair in result.arm[0]), result.arm
+    assert ("forearm_link", "cafe_guard_l") in result.arm[0], result.arm
+
+
+def test_the_judge_sees_the_arm_touch_itself(monkeypatch):
+    # The elbow is folded so far that the wrist is in the upper arm, which is not its neighbour.
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([np.pi / 2, -1.57, 2.8, 0.0, 0.0, 0.0]))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    _, result = P.run("pitcher", seconds=0.01)
+    assert ("upper_arm_link", "wrist_2_link") in result.arm[0], result.arm
+    run = _good()
+    run["arm"][100] = result.arm[0]
+    assert _judge(run).failed == ["arm_free"]
+
+
+@pytest.mark.parametrize("q", [HOME, [0.0, -1.5, 0.0, 0.0, 0.0, 0.0]], ids=["home", "upright"])
+def test_an_arm_that_touches_nothing_has_no_contacts(monkeypatch, q):
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array(q))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    _, result = P.run("pitcher", seconds=0.01)
+    assert result.arm == [[]]
 
 
 @pytest.mark.parametrize("vessel", P.VESSELS)
@@ -662,17 +684,40 @@ class _Nothing:
 # -- whole episodes, run side by side in worker processes, because each takes about a minute on one core
 EXPERT = [(vessel, seed, P.Variant()) for vessel in P.VESSELS for seed in (*P.SEEDS, P.CAFE[vessel])]
 CONTROLS = [(P.CONTROL_VESSEL.get(name, "pitcher"), P.SEEDS[0], variant) for name, (variant, _) in P.CONTROLS.items()]
-EPISODE_BYTES, OWN_BYTES = 1.2e9, 0.4e9  # What one worker takes at most, measured, and what this process may.
+EPISODE_BYTES = 1.3e9  # What one worker takes at most, measured.
 
 
-def _workers():
-    """As many as the cores and the memory of the machine or the container allow, at least one."""
-    meminfo = dict(line.split(":") for line in pathlib.Path("/proc/meminfo").read_text().splitlines())
+def _workers(cores, meminfo=pathlib.Path("/proc/meminfo"), cgroup=pathlib.Path("/sys/fs/cgroup")):
+    """As many as the cores and the free memory of the machine and of the container allow, at least one."""
+    meminfo = dict(line.split(":") for line in meminfo.read_text().splitlines())
     free = 1024 * int(meminfo["MemAvailable"].split()[0])
-    limit = pathlib.Path("/sys/fs/cgroup/memory.max")
+    limit, used = cgroup / "memory.max", cgroup / "memory.current"
     if limit.exists() and limit.read_text().strip() != "max":
-        free = min(free, int(limit.read_text()))
-    return max(1, min(4, len(os.sched_getaffinity(0)), int((free - OWN_BYTES) / EPISODE_BYTES)))
+        free = min(free, int(limit.read_text()) - int(used.read_text()))
+    return max(1, min(4, cores, int(free / EPISODE_BYTES)))
+
+
+@pytest.mark.parametrize("limit, used, workers", [
+    ("max", 9e9, 4), (8e9, 0.0, 4), (3.2e9, 0.5e9, 2), (3.2e9, 1.0e9, 1), (3.2e9, 3.1e9, 1), (3.2e9, 3.3e9, 1)])
+def test_the_workers_fit_in_the_memory_that_is_left(tmp_path, limit, used, workers):
+    (tmp_path / "meminfo").write_text("MemTotal: 64000000 kB\nMemAvailable: 32000000 kB\n")
+    (tmp_path / "memory.max").write_text(f"{limit if limit == 'max' else int(limit)}\n")
+    (tmp_path / "memory.current").write_text(f"{int(used)}\n")
+    assert _workers(8, tmp_path / "meminfo", tmp_path) == workers
+
+
+def test_the_workers_fit_in_the_machine_without_a_container(tmp_path):
+    (tmp_path / "meminfo").write_text("MemAvailable: 3000000 kB\n")
+    assert _workers(8, tmp_path / "meminfo", tmp_path) == 2 and _workers(1, tmp_path / "meminfo", tmp_path) == 1
+
+
+def _give_memory_back():
+    """Returns what the tests before the episodes used to the system, which would else be missing for the workers."""
+    P.settled_glass.cache_clear()
+    gc.collect()
+    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    if trim is not None:
+        trim(0)
 
 
 @pytest.fixture(scope="module")
@@ -681,7 +726,8 @@ def episodes(request):
     jobs = [i.callspec.params["job"] for i in request.session.items
             if i.module is request.module and "job" in getattr(getattr(i, "callspec", None), "params", {})]
     spawn = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(_workers(), mp_context=spawn, max_tasks_per_child=1) as pool:
+    _give_memory_back()
+    with ProcessPoolExecutor(_workers(len(os.sched_getaffinity(0))), mp_context=spawn, max_tasks_per_child=1) as pool:
         futures = {job: pool.submit(P.outcome, *job) for job in jobs}
         yield lambda job: futures[job].result()
         pool.shutdown(cancel_futures=True)
