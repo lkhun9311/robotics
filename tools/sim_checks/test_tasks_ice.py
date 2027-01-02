@@ -101,7 +101,7 @@ def test_a_gripper_still_touching_the_hung_tongs_fails_hung_up(episode, part):
     assert judged(episode, contacts=contacts).failed == ["hung_up"]
 
 
-@pytest.mark.parametrize("name, check", [("tong", "hung_up"), ("ice_2", "delivered")])
+@pytest.mark.parametrize("name, check", [("tong", "hung_up"), ("ice_2", "delivered"), ("glass", "glass_still")])
 def test_a_body_that_still_turns_at_the_end_is_not_at_rest(episode, name, check):
     streams = copy.deepcopy(episode.stream)
     half = np.radians(3.0) / 2

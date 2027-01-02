@@ -32,12 +32,12 @@ RIB_R, RIB_HALF, RIB_OUT, RIB_ANGLE = 0.002, 0.011, 0.0022, np.radians(3.8)
 LIP_OUT, LIP_ABOVE = 0.004, 0.0125  # m it stands out, and above the pinch.
 CLAW_R, CLAW_IN = 0.0008, 0.0029  # Three claws per arm and how far they stand in from the arm's middle.
 ICE_HALF, ICE_MASS, ICE_FRICTION = (0.014, 0.014, 0.016), 0.023, 0.04
-CUBES = 6
+CUBES = 5  # A sixth of this size stands above the rim of this glass.
 # The bin: inner half sizes along the jaws' closing axis and along the approach, and heights.
 BIN_HALF, BIN_RIM, BIN_FLOOR, BIN_WALL = (0.120, 0.0685), 0.065, 0.020, 0.002
 ICE_PITCH = (0.065, 0.060)
 # The 12oz glass: outer radii at the rim and base, height, wall and base thickness.
-GLASS_TOP_R, GLASS_BASE_R, GLASS_H, GLASS_WALL, GLASS_BASE = 0.0395, 0.0285, 0.146, 0.0025, 0.010
+GLASS_TOP_R, GLASS_BASE_R, GLASS_H, GLASS_WALL, GLASS_BASE = 0.0395, 0.0285, 0.146, 0.004, 0.010
 GLASS_MASS, GLASS_SEGMENTS = 0.360, 20
 BOARD_TOP = 0.020
 STAND_OFF = 0.070  # m the pinch stands back from the peg; further back the wrist folds too close to the base.
@@ -47,7 +47,7 @@ HARD = [0.004, 1.0]
 PAD_HALF, PAD_CMD = (0.0426, 0.0335, 0.0234, 0.0127, 0.0053, 0.0004), (0.0, 60.0, 120.0, 180.0, 220.0, 255.0)
 # Where each cube is let go, m from the glass's axis along the approach.
 # The glass is too narrow for two cubes side by side near its base, so the first go in the middle and the rest in pairs.
-DROPS = (0.0, 0.0, -0.014, 0.014, -0.014, 0.014)
+DROPS = (0.0, 0.0, -0.014, 0.014, -0.014)
 # mm between the claws: open around a cube, and commanded to hold one.
 OPEN_GAP, SQUEEZE_GAP = 35.0, 14.0
 
@@ -135,10 +135,11 @@ def _tongs(spec, seed):
                          pos=[-sign * (CLAW_IN - CLAW_R - 0.0004), y, -TONG_L + 0.001], quat=_quat_y(np.pi / 2),
                          mass=0.0003, rgba=steel)
     spec.add_exclude(bodyname1=ARM_JOINTS[0], bodyname2=ARM_JOINTS[1])
-    # The peg passes under the bend from behind, and its post stands clear of the fingers.
+    # The peg is a flat bar that passes under the bend from behind; on a round one the tongs went on swinging.
+    # Its post stands clear of the fingers.
     q_peg = el.quat_of(np.column_stack([np.cross([0.0, 0.0, 1.0], back), [0.0, 0.0, 1.0], back])).tolist()
     mid = np.array([*seed.peg, PEG_Z - TONG_T / 2 - 0.0043]) + back * 0.021
-    spec.worldbody.add_geom(name="peg", type=cap, size=[0.004, 0.025, 0], pos=mid.tolist(), quat=q_peg, rgba=steel)
+    spec.worldbody.add_geom(name="peg", type=box, size=[0.0045, 0.004, 0.027], pos=mid.tolist(), quat=q_peg, rgba=steel)
     post = np.array([*seed.peg, 0.0]) + back * 0.050
     spec.worldbody.add_geom(name="peg_post", type=box, size=[0.006, 0.006, PEG_Z / 2],
                             pos=[post[0], post[1], PEG_Z / 2], quat=el.quat_of(el.rot_z(yaw)).tolist(), rgba=steel)
@@ -308,7 +309,7 @@ CONTROLS = {
     "jaws_opened_wide": (Variant(release_gap=70.0, cubes=1, hang_up=False), {"tongs_held", "no_stray_contact"}),
     "cube_not_squeezed": (Variant(squeeze_gap=OPEN_GAP), {"taken", "delivered"}),
     "let_go_beside_the_glass": (Variant(drop_offset=0.09), {"delivered", "no_stray_contact"}),
-    "two_cubes_short": (Variant(cubes=4), {"taken", "delivered"}),
+    "two_cubes_short": (Variant(cubes=3), {"taken", "delivered"}),
     "tongs_not_hung_up": (Variant(hang_up=False), {"hung_up"}),
 }
 

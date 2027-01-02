@@ -124,7 +124,7 @@ def judge(streams, contacts, load, geo, dt):
         "hung_up": bool(not away[-still:].any() and pegged[-1] and not touched[-still:].any()
                         and np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) < PEG_NEAR
                         and _rest(s["tong"], still)),
-        "glass_still": shift < GLASS_SHIFT and tilt < GLASS_TILT,
+        "glass_still": shift < GLASS_SHIFT and tilt < GLASS_TILT and _rest(glass, still),
         "no_stray_contact": not stray,
         "within_rating": bool(peak[:3].max() <= RATED_FORCE and np.all(peak[3:] <= RATED_MOMENTS)),
     }
