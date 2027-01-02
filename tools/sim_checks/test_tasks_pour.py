@@ -398,7 +398,8 @@ def test_a_vessel_that_was_never_moved_fails():
     ("liquid", np.zeros((N, 109, 3))), ("liquid", np.zeros((N, 111, 3))),
     ("dt", None), ("dt", 0.0), ("dt", float("nan")), ("dt", "0.01"), ("dt", True), ("dt", 0.01 + 0j), ("dt", 10 ** 400),
     ("dt", 1e-320),
-    ("seconds", None), ("seconds", float("inf")), ("seconds", "9.99"), ("seconds", True), ("seconds", 9.99 + 0j)])
+    ("seconds", None), ("seconds", float("inf")), ("seconds", "9.99"), ("seconds", True), ("seconds", 9.99 + 0j),
+    ("seconds", 1e308), ("seconds", 1e-308)])
 def test_a_malformed_stream_is_inconclusive(key, value):
     run = _good()
     run[key] = value

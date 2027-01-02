@@ -358,7 +358,7 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, glass_contacts, load, 
     glass, load, pinch = others["glass"], others["load"], others["pinch"]
     t = vessel[:, 0]
     poses = [vessel, glass, pinch, *cubes]
-    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or n != round(seconds / dt) + 1
+    if (not (1e-5 <= dt <= 0.02 and np.isfinite(seconds)) or not abs((n - 1) * dt - seconds) < dt / 2
             or not np.allclose(np.diff(t), dt, atol=dt * 1e-3)
             or abs(t[0]) > dt * 1e-3 or not np.array_equal(liquid_t, t)
             or any(not np.array_equal(s[:, 0], t) for s in [glass, load, pinch, *cubes])
