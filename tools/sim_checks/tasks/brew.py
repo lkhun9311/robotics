@@ -80,11 +80,15 @@ HARD = [0.004, 1.0]  # Two physics steps, so a falling sphere does not sink thro
 
 @dataclass(frozen=True)
 class Seed:
-    """One layout: the spout axis in the table plane, the button on the panel and the cup on the tray."""
+    """One layout: the spout axis in the table plane, the machine's turn, the button on the panel and the cup."""
     spout: tuple = (0.0, 0.58)
     button_side: float = 0.13  # m from the spout axis along the panel, to the left seen from the robot.
     button_z: float = 0.40
     cup_offset: tuple = (0.0, 0.0)  # m of the cup's axis from the spout's, along back and along side.
+    yaw_deg: float = 0.0  # The machine's turn about the spout, counterclockwise from above; at 0 it faces the robot.
+    panel: float = FACE_BACK  # m from the spout axis back to the front panel.
+    jaws_up: bool = False  # True turns the gripper so that its jaws close vertically, which makes it narrow sideways.
+    fittings: tuple = ()  # Parts of the machine's outside: (name, kind, (back, side, up), sizes, lean in degrees).
 
 
 SEEDS = (
@@ -92,6 +96,27 @@ SEEDS = (
     Seed(spout=(0.10, 0.56), button_side=-0.13, button_z=0.42, cup_offset=(0.004, -0.003)),
     Seed(spout=(-0.08, 0.60), button_side=0.15, button_z=0.385, cup_offset=(-0.003, 0.005)),
 )
+
+# The rendered café, from its build script: the machine turned by 40 degrees with its front panel 70 mm behind the
+# spout, and the brew button in the place of the right-hand switch, 85 mm beside the spout and 390 mm up.
+# The café's group head is taller than the housing here and stands beside the button, so the press depends on it.
+# Its dome, lever and the parts on the panel are added as the café draws them; the spout, the tray and the
+# portafilter keep the sizes of this scene.
+# The body is as high as the café's cup rail.
+CAFE = Seed(
+    spout=(0.0, 0.55), yaw_deg=40.0, button_side=-0.085, button_z=0.390, panel=0.070, jaws_up=True,
+    fittings=(("dome_low", "cylinder", (0.0, 0.0, 0.3475), (0.0562, 0.0025), 0.0),
+              ("dome_mid", "cylinder", (0.0, 0.0, 0.359), (0.042, 0.009), 0.0),
+              ("dome_top", "cylinder", (0.0, 0.0, 0.3775), (0.036, 0.0095), 0.0),
+              ("cam", "box", (0.0, 0.0, 0.390), (0.012, 0.016, 0.008), 0.0),
+              ("lever", "capsule", (-0.020, 0.0, 0.4195), (0.0045, 0.034), -36.0),
+              ("lever_ball", "sphere", (-0.0447, 0.0, 0.4535), (0.012,), 0.0),
+              ("gauge", "cylinder", (0.0635, 0.0, 0.432), (0.0365, 0.0065), 90.0),
+              ("knob_steam", "cylinder", (0.0555, -0.165, 0.425), (0.020, 0.0145), 90.0),
+              ("knob_water", "cylinder", (0.0555, 0.165, 0.425), (0.020, 0.0145), 90.0),
+              ("indicator", "cylinder", (0.068, -0.120, 0.390), (0.0045, 0.003), 90.0),
+              ("switch_left", "box", (0.0665, 0.085, 0.390), (0.0035, 0.011, 0.009), 0.0),
+              ("top", "box", (0.260, 0.0, 0.5345), (0.190, 0.250, 0.0545), 0.0)))
 
 
 @dataclass(frozen=True)
@@ -110,7 +135,7 @@ class Variant:
 @dataclass(frozen=True)
 class Layout:
     spout: np.ndarray
-    back: np.ndarray  # Unit vector in the table plane from the robot base toward the spout.
+    back: np.ndarray  # Unit vector in the table plane into the machine's front; with no turn, from the robot base.
     side: np.ndarray  # Unit vector across back, to the left seen from the robot.
     button: np.ndarray  # The centre of the cap's front face with the button out.
     cup: np.ndarray  # The centre of the cup's underside.
@@ -118,10 +143,10 @@ class Layout:
 
 def layout(seed, variant=Variant()):
     s = np.array([*seed.spout, 0.0])
-    back = s / np.linalg.norm(s)
+    back = el.rot_z(np.radians(seed.yaw_deg)) @ (s / np.linalg.norm(s))
     side = np.array([-back[1], back[0], 0.0])
     up = np.array([0.0, 0.0, 1.0])
-    button = s + back * (FACE_BACK - BUTTON_PROUD) + side * seed.button_side + up * seed.button_z
+    button = s + back * (seed.panel - BUTTON_PROUD) + side * seed.button_side + up * seed.button_z
     cup = s + back * seed.cup_offset[0] + side * (seed.cup_offset[1] + variant.cup_shift) + up * TRAY_Z
     return Layout(s, back, side, button, cup)
 
@@ -168,12 +193,16 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
 
     lying = _rot_y(np.pi / 2)  # A cylinder's axis turned from up to along back.
     fixed("drip_tray", box, [-0.03, 0, TRAY_Z / 2], [0.09, 0.10, TRAY_Z / 2], 3, dark)
-    fixed("machine_body", box, [FACE_BACK + 0.18, 0, 0.24], [0.18, 0.26, 0.24], 1, steel)
+    fixed("machine_body", box, [seed.panel + 0.18, 0, 0.24], [0.18, 0.26, 0.24], 1, steel)
     fixed("machine_housing", box, [0, 0, (HOUSING_BOTTOM + HOUSING_TOP) / 2],
           [FACE_BACK, FACE_BACK, (HOUSING_TOP - HOUSING_BOTTOM) / 2], 1, steel)
     fixed("machine_portafilter", cyl, [0, 0, 0.281], [PF_R, 0.019, 0], 1, steel)
     fixed("machine_handle", capsule, [-(PF_R + PF_BACK) / 2, 0, 0.281], [0.0148, (PF_BACK - PF_R) / 2 - 0.0148, 0], 1,
           dark, lying)
+
+    kinds = {"box": box, "cylinder": cyl, "capsule": capsule, "sphere": sphere}
+    for name, kind, pos, size, lean_deg in seed.fittings:
+        fixed("machine_" + name, kinds[kind], pos, [*size, 0, 0][:3], 1, steel, _rot_y(np.radians(lean_deg)))
 
     # The spout, a square tube below the valve.
     mid, half, wall = (SPOUT_Z + 0.262) / 2, (0.262 - SPOUT_Z) / 2, 0.001
@@ -370,13 +399,13 @@ class _Watcher:
 
 
 STAND_OFF = 0.20  # m the fingertips start, and end, in front of the button.
-EASE, EASE_S = 0.001, 1.6  # m in front of the button to which the fingertips first come back, and s they take.
+EASE, EASE_S = 0.003, 1.0  # m in front of the button to which the fingertips first come back, and s they take.
 NEAR = 0.05  # m in front of the button where the straight press begins.
 HOLD_S = 3.0  # The expert's last phase, after the shot has ended.
 
 
-def fingertip_reach(arm, q):
-    """How far the closed gripper extends past the pinch site along its approach, from a run of the arm alone."""
+def _closed_gripper(arm, q):
+    """The arm alone at posture q with its jaws closed, from a run of it."""
     import mujoco
 
     data, acts = mujoco.MjData(arm), [arm.actuator(a).id for a in harness.ARM_ACTUATORS]
@@ -386,6 +415,12 @@ def fingertip_reach(arm, q):
     for _ in range(int(1.5 / arm.opt.timestep)):
         mujoco.mj_step(arm, data)
     mujoco.mj_kinematics(arm, data)
+    return data
+
+
+def fingertip_reach(arm, q):
+    """How far the closed gripper extends past the pinch site along its approach."""
+    data = _closed_gripper(arm, q)
     site = arm.site(gripper.PINCH_SITE).id
     axis, far = data.site_xmat[site].reshape(3, 3)[:, 2], -np.inf
     for g in range(arm.ngeom):
@@ -396,6 +431,18 @@ def fingertip_reach(arm, q):
     return float(far)
 
 
+class _Smooth(el._Kinematics):
+    """Solves the IK to a micrometre, because at the default 0.1 mm the slow release moves in steps of that size."""
+
+    def solve(self, pos, mat, q0):
+        return el._nearest(self.model, ik.solve(self.model, pos, mat, q0, iters=600, tol=1e-6), q0)
+
+
+def press_pose(lay, seed):
+    """The gripper's orientation at the button: pointing into the panel, its jaws closing level or vertically."""
+    return side_grasp(lay.back) @ el.rot_z(np.pi / 2 if seed.jaws_up else 0.0)
+
+
 class Expert:
     """Scripted controller: close the jaws, go to the button, press straight in, come straight back and hold still.
 
@@ -403,15 +450,16 @@ class Expert:
     """
 
     def __init__(self, arm, q0, seed=Seed(), variant=Variant(), dose_s=DOSE_S):
-        self.kin = el._Kinematics(arm)
+        self.kin = _Smooth(arm)
         self.lay, self.variant, self.dose_s = layout(seed), variant, dose_s
+        self.mat = press_pose(self.lay, seed)
         self.reach = fingertip_reach(arm, q0)
 
     def _line(self, ahead, seconds):
         """The fingertips on a straight line to ahead metres past the button's rest face, minus for in front of it."""
         lay, side = self.lay, self.variant.press_side
         pos = lay.button + lay.back * (ahead - self.reach) + lay.side * side
-        qs = self.kin.line(self.q, pos, side_grasp(lay.back), seconds)
+        qs = self.kin.line(self.q, pos, self.mat, seconds)
         self.plan += qs
         self.q = qs[-1]
 
@@ -449,12 +497,43 @@ class Expert:
         return q + self.kin.gravity(q) / self.kin.kp + self.kin.lag * speed + self.integ, gripper.CLOSED
 
 
-def start_q(arm, scene, seed=Seed()):
-    """An elbow-up posture STAND_OFF in front of the button, the best conditioned of several IK seeds."""
+# m the arm and the closed gripper must keep from the machine, the tray and the cup all the way to the button.
+# The fingertips come close to the front panel by design, because the button stands out of it by BUTTON_PROUD.
+ROOM, PANEL_ROOM = 0.010, 0.002
+
+
+def _way_is_clear(arm, scene, q, seed, reach):
+    """True if the press from posture q keeps ROOM from everything but the button and the panel behind it."""
     import mujoco
 
-    lay, kin, best = layout(seed), el._Kinematics(arm), None
-    mat, pos = side_grasp(lay.back), lay.button - lay.back * STAND_OFF
+    lay, mat, data = layout(seed), press_pose(layout(seed), seed), mujoco.MjData(scene)
+    names = [scene.body(b).name for b in scene.geom_bodyid]
+    robot = np.array([n in el.ROBOT_BODIES or n.startswith(gripper.PREFIX) for n in names])
+    # The arm's and the gripper's coordinates come first in both models.
+    data.qpos[:arm.nq] = _closed_gripper(arm, q).qpos
+    solid = scene.geom_contype > 0
+    near = [(g, PANEL_ROOM if scene.geom(g).name == "machine_body" else ROOM) for g in np.flatnonzero(solid & ~robot)
+            if scene.geom(g).name.startswith((CUP_PREFIX, "machine_", "spout_", "drip_tray"))]
+    for ahead in np.linspace(-STAND_OFF, Variant.press_in, 9):
+        try:
+            q = ik.solve(arm, lay.button + lay.back * (ahead - reach), mat, q)
+        except ik.Unreachable:
+            return False
+        data.qpos[[scene.jnt_qposadr[scene.joint(j).id] for j in ik.JOINTS]] = q
+        mujoco.mj_kinematics(scene, data)
+        mujoco.mj_comPos(scene, data)
+        if any(mujoco.mj_geomDistance(scene, data, int(r), int(g), room, None) < room
+               for r in np.flatnonzero(solid & robot) for g, room in near):
+            return False
+    return True
+
+
+def start_q(arm, scene, seed=Seed()):
+    """An elbow-up posture STAND_OFF in front of the button whose way to it is clear, the best conditioned one."""
+    import mujoco
+
+    lay, kin, found = layout(seed), el._Kinematics(arm), []
+    mat, pos = press_pose(lay, seed), lay.button - lay.back * STAND_OFF
     pan = np.arctan2(pos[1], pos[0])
     jp, jr = np.zeros((3, arm.nv)), np.zeros((3, arm.nv))
     for dp in (-np.pi, 0.0):
@@ -473,11 +552,16 @@ def start_q(arm, scene, seed=Seed()):
                         mujoco.mj_jacSite(arm, kin.data, jp, jr, kin.site)
                         sv = np.linalg.svd(np.vstack([jp[:, kin.dofs], jr[:, kin.dofs]]), compute_uv=False).min()
                         score = sv + (1.0 if kin.data.xpos[arm.body("forearm_link").id][2] > 0.3 else 0.0)
-                        if best is None or score > best[0]:
-                            best = (score, q)
-    if best is None:
-        raise ik.Unreachable(np.inf)
-    return best[1]
+                        found.append((score, q))
+    # The first of the best ones with a clear way is taken; the sort keeps the order of equal ones.
+    tried = []
+    for _, q in sorted(found, key=lambda f: -f[0]):
+        if any(np.abs(q - other).max() < 1e-3 for other in tried):
+            continue
+        tried.append(q)
+        if _way_is_clear(arm, scene, q, seed, fingertip_reach(arm, q)):
+            return q
+    raise ik.Unreachable(np.inf)
 
 
 def run(seed=Seed(), variant=Variant(), *, dose_s=DOSE_S, observe=None):

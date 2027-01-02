@@ -3,10 +3,13 @@
 
 The runs use a short dose; the clip uses brew.DOSE_S.
 """
+import dataclasses
+
 import numpy as np
 import pytest
 
-from tasks import brew, brew_judge, harness
+from tasks import brew, brew_judge, gripper, harness, ik
+from tasks import espresso_lock as el
 
 DOSE_S = brew.MIN_DOSE_S
 
@@ -83,7 +86,37 @@ def test_a_dose_too_short_for_the_funnel_is_refused(model):
         brew.Machine(model, brew.MIN_DOSE_S - 0.1)
 
 
-@pytest.mark.parametrize("seed", brew.SEEDS, ids=[f"seed{i}" for i in range(len(brew.SEEDS))])
+def test_without_a_turn_the_machine_faces_the_robot():
+    for seed in brew.SEEDS:
+        lay = brew.layout(seed)
+        assert np.allclose(lay.back[:2], np.array(seed.spout) / np.linalg.norm(seed.spout))
+        assert (seed.yaw_deg, seed.panel, seed.jaws_up, seed.fittings) == (0.0, brew.FACE_BACK, False, ())
+
+
+def test_the_cafe_seed_puts_the_button_in_the_place_of_the_right_hand_switch():
+    # The world box of the switch's bezel as the café's renderer wrote it, in metres, robot base at the origin.
+    low, high = np.array([0.011, 0.648, 0.381]), np.array([0.031, 0.666, 0.399])
+    lay = brew.layout(brew.CAFE)
+    on_panel = lay.button + lay.back * brew.BUTTON_PROUD
+    bezel = on_panel - lay.back * 0.00175  # The bezel reaches from 4 mm in front of the panel to 0.5 mm into it.
+    assert np.all(np.abs(bezel - (low + high) / 2) <= 0.001), bezel
+    # The café's machine faces along the lock direction of its group head, which the portafilter's handle points.
+    lock = el.layout(el.Seed())
+    assert np.allclose(lay.back, lock.back) and np.allclose(lay.spout[:2], lock.centre[:2])
+
+
+def test_the_way_to_the_cafe_button_keeps_clear_of_the_machine():
+    arm, scene = gripper.task_spec().compile(), brew.build(brew.CAFE, shots=False)
+    q = brew.start_q(arm, scene, brew.CAFE)
+    reach = brew.fingertip_reach(arm, q)
+    assert brew._way_is_clear(arm, scene, q, brew.CAFE, reach)
+    # With the jaws level the gripper is too wide to pass beside the group head.
+    wide = dataclasses.replace(brew.CAFE, jaws_up=False)
+    with pytest.raises(ik.Unreachable):
+        brew.start_q(arm, brew.build(wide, shots=False), wide)
+
+
+@pytest.mark.parametrize("seed", [*brew.SEEDS, brew.CAFE], ids=["seed0", "seed1", "seed2", "cafe"])
 def test_the_expert_presses_and_the_cup_fills(seed):
     _, episode, record = brew.run(seed, dose_s=DOSE_S)
     assert episode.error is None and episode.audit.clean(), (episode.error, episode.audit)
