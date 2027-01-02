@@ -1,0 +1,286 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Judge of pouring a drink into a glass of ice, from recorded simulator state and contacts only.
+
+Every record has one row per physics step, on one clock that starts at zero and has no gap.
+The inputs are the (t, x, y, z, qw, qx, qy, qz) samples of the vessel, the glass and each ice cube, the positions of
+the liquid particles, the contact pairs, the gripper load and the pinch-site pose of each sample, and the fixed
+geometry of the scene.
+Nothing about the arm's commands or the script is read, so a verdict cannot come from what the controller meant to do.
+
+The frames of the vessel and the glass have their origin at the centre of the outside of the base and z up.
+A point is in one of them when, in its frame, it is between the floor and the rim and inside the inner radius there.
+The vessel is over the glass while its mouth is above the glass's rim and the two openings overlap seen from above.
+A particle is spilled once it is outside both and below the glass's rim.
+The stream falls from above the rim, so a particle on its way into the glass is never counted.
+
+Checks; PASS needs every one:
+- started: at the first sample the vessel stands upright on its spot with all the liquid in it, the glass stands
+  upright on its place with all its contents in it, and the gripper touches nothing;
+- carried: while the vessel is not over the glass it stays within CARRY_TILT of upright and nothing leaves it;
+- poured: through the final hold at least POUR_MIN of the planned liquid is in the glass;
+- aimed: through the final hold at least POUR_MIN of the liquid that left the vessel is in the glass;
+- spill_within_limit: over the whole run at most SPILL_MAX of the planned liquid was spilled;
+- glass_still: in every sample the glass is on the counter, upright and within GLASS_SLIDE of where it started;
+- contents_stayed: in every sample every ice cube, and any drink poured earlier, is in the glass, and no corner of a
+  cube is above the rim;
+- returned: through the final hold the vessel is upright at rest on its spot;
+- only_the_vessel: the gripper touched nothing but the vessel, the vessel nothing but the gripper, the counter and the
+  liquid, and the glass nothing but the counter, its contents and the liquid;
+- arm_free: the links of the arm touched nothing;
+- let_go: through the final hold no part of the gripper touches any part of the vessel;
+- clear: through the final hold the pinch point is CLEAR away from the vessel and the glass and is still;
+- at_rest: over the last REST_S, the sample exactly that long before the end included, the vessel, the glass and every
+  cube neither move more than REST_MOVE nor turn more than REST_TURN about any axis;
+- within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
+INCONCLUSIVE means the records cannot be judged: missing, malformed, not finite, uneven, of different lengths, on
+different clocks or too short.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+HOLD_S = 2.0
+POUR_MIN = 0.95
+SPILL_MAX = 0.02  # Of the planned liquid.
+CARRY_TILT = np.radians(12.0)
+UPRIGHT = np.radians(3.0)
+START_TOL = 0.005  # m, how far from its spot the vessel and from its place the glass may start.
+RETURN_TOL = 0.010  # m, how far from its spot the vessel may end.
+REST_TOL = 0.002  # m, how far from the counter a base may be and still stand on it.
+GLASS_SLIDE = 0.003  # m
+GLASS_TILT = np.radians(2.0)
+DRIFT = 0.001  # m the vessel may move through the hold.
+TURN = np.radians(1.0)  # How far the vessel may turn through the hold.
+REST_S = 1.0
+REST_MOVE = 0.001  # m
+REST_TURN = np.radians(1.0)
+CLEAR = 0.08  # m from the pinch point to the vessel's and the glass's axes.
+PINCH_DRIFT = 0.002  # m the pinch point may move through the hold.
+# The 2F-85's limits on an external load: N along each axis and N m about its own x, y and z axes.
+RATED_FORCE, RATED_MOMENT = 50.0, (5.0, 5.0, 3.0)
+GRIPPER, VESSEL, GLASS, ICE, LIQUID, COUNTER = "gripper/", "vessel_", "glass_", "ice_", "liquid_", "floor"
+
+CHECKS = ("started", "carried", "poured", "aimed", "spill_within_limit", "glass_still", "contents_stayed", "returned",
+          "only_the_vessel", "arm_free", "let_go", "clear", "at_rest", "within_rating")
+
+
+@dataclass(frozen=True)
+class Hollow:
+    """A tapered round container, in its own frame."""
+    r_floor: float  # The inner radius at the inside floor.
+    r_rim: float  # The inner radius at the rim.
+    floor: float  # The inside floor's height.
+    rim: float  # The rim's height.
+
+
+@dataclass(frozen=True)
+class Geometry:
+    vessel: Hollow
+    glass: Hollow
+    spot: tuple  # (x, y) where the vessel starts and has to end.
+    place: tuple  # (x, y) where the glass stands.
+    planned: int  # How many of the particles, the first ones, are the liquid to pour; the rest start in the glass.
+    cubes: int  # How many ice cubes there are.
+    cube_half: tuple  # Their half sizes, in their own frames.
+
+
+@dataclass
+class Verdict:
+    verdict: str
+    failed: list = field(default_factory=list)
+    detail: dict = field(default_factory=dict)
+
+
+def _mats(q):
+    """(n, 4) quaternions to (n, 3, 3) matrices."""
+    w, x, y, z = (q / np.linalg.norm(q, axis=1, keepdims=True)).T
+    return np.stack([np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], 1),
+                     np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], 1),
+                     np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], 1)], 1)
+
+
+def _tilts(mats):
+    return np.arccos(np.clip(mats[:, 2, 2], -1.0, 1.0))
+
+
+def _inside(stream, mats, points, hollow):
+    """(n, p) booleans: which of the (n, p, 3) points are in the container at each sample."""
+    local = np.einsum("nji,npj->npi", mats, points - stream[:, None, 1:4])
+    z = local[..., 2]
+    s = (z - hollow.floor) / (hollow.rim - hollow.floor)
+    return (np.hypot(local[..., 0], local[..., 1]) < hollow.r_floor + s * (hollow.r_rim - hollow.r_floor)) & (
+        z > hollow.floor - 0.001) & (z < hollow.rim)
+
+
+def _numbers(a, shape):
+    """a as a finite float array of shape, or None; None in shape matches any length."""
+    try:
+        a = np.asarray(a)
+    except (TypeError, ValueError):
+        return None
+    fits = a.ndim == len(shape) and all(want in (None, got) for want, got in zip(shape, a.shape))
+    if a.dtype.kind not in "fiu" or not fits:
+        return None
+    a = a.astype(float)
+    return a if np.all(np.isfinite(a)) else None
+
+
+def _pairs(samples, n):
+    """samples as n lists of geom name pairs, or None when one is missing or anything else than that."""
+    if not isinstance(samples, (list, tuple)) or len(samples) != n:
+        return None
+    for pairs in samples:
+        if not isinstance(pairs, (list, tuple)):
+            return None
+        for pair in pairs:
+            if not isinstance(pair, (list, tuple)) or len(pair) < 2 or not all(isinstance(x, str) for x in pair[:2]):
+                return None
+    return samples
+
+
+def _since(t, seconds):
+    """The index of the sample exactly seconds before the last one, or of the one just before that."""
+    return int(np.searchsorted(t, t[-1] - seconds + 1e-6, side="right")) - 1
+
+
+def _moved(stream):
+    """(m, rad): how far a pose gets from its first sample, in place and about any axis."""
+    q = stream[:, 4:8] / np.linalg.norm(stream[:, 4:8], axis=1, keepdims=True)
+    turn = 2 * np.arccos(np.clip(np.abs(q @ q[0]), 0.0, 1.0))
+    return float(np.linalg.norm(stream[:, 1:4] - stream[0, 1:4], axis=1).max()), float(turn.max())
+
+
+def _touches(contacts):
+    """What touched something it may not, and per sample whether the gripper touched anything and the vessel."""
+    gripper_on, held = np.zeros(len(contacts), dtype=bool), np.zeros(len(contacts), dtype=bool)
+    foreign = set()
+    for i, pairs in enumerate(contacts):
+        for pair in pairs:
+            a, b = pair[0], pair[1]
+            for one, other in ((a, b), (b, a)):
+                if one.startswith(GRIPPER) and not other.startswith(GRIPPER):
+                    gripper_on[i] = True
+                    held[i] |= other.startswith(VESSEL)
+                    if not other.startswith(VESSEL):
+                        foreign.add((one, other))
+                if one.startswith(GLASS) and not other.startswith((ICE, LIQUID)) and other != COUNTER:
+                    foreign.add((one, other))
+                if one.startswith(VESSEL) and not other.startswith((GRIPPER, LIQUID)) and other != COUNTER:
+                    foreign.add((one, other))
+    return gripper_on, held, foreign
+
+
+def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo, dt):
+    """The verdict; ice is {name: stream}, liquid (n, particles, 3) and load (t, force, moment) in the pinch frame.
+
+    contacts and arm hold, for each sample, the geom name pairs of the contacts of the gripper, the vessel and the
+    glass, and of the arm's links; a sample without any is an empty list.
+    """
+    vessel = _numbers(vessel, (None, 8))
+    n = 0 if vessel is None else len(vessel)
+    others = {"glass": _numbers(glass, (n, 8)), "load": _numbers(load, (n, 7)), "pinch": _numbers(pinch, (n, 8))}
+    cubes = [_numbers(s, (n, 8)) for s in ice.values()] if isinstance(ice, dict) else [None]
+    liquid = _numbers(liquid, (n, None, 3))
+    liquid_t = _numbers(liquid_t, (n,))
+    contacts, arm = _pairs(contacts, n), _pairs(arm, n)
+    try:
+        dt = float(dt)
+    except (TypeError, ValueError):
+        dt = np.nan
+    if (n < 2 or contacts is None or arm is None or len(cubes) != geo.cubes or liquid is None or liquid_t is None
+            or any(s is None for s in [*others.values(), *cubes]) or not 0 < geo.planned <= liquid.shape[1]):
+        return Verdict("INCONCLUSIVE", detail={"reason": "a stream is malformed or not finite"})
+    glass, load, pinch = others["glass"], others["load"], others["pinch"]
+    t = vessel[:, 0]
+    poses = [vessel, glass, pinch, *cubes]
+    if (not (np.isfinite(dt) and 0 < dt <= 0.02) or not np.allclose(np.diff(t), dt, atol=dt * 1e-3)
+            or abs(t[0]) > dt * 1e-3 or not np.array_equal(liquid_t, t)
+            or any(not np.array_equal(s[:, 0], t) for s in [glass, load, pinch, *cubes])
+            or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
+            or t[-1] - t[0] < HOLD_S + 1.0):
+        return Verdict("INCONCLUSIVE", detail={"reason": "uneven, on different clocks or too short"})
+
+    hold, rest = slice(_since(t, HOLD_S), None), slice(_since(t, REST_S), None)
+    vm, gm = _mats(vessel[:, 4:8]), _mats(glass[:, 4:8])
+    v_tilt, g_tilt = _tilts(vm), _tilts(gm)
+    planned = liquid[:, :geo.planned]
+    in_vessel = _inside(vessel, vm, planned, geo.vessel)
+    in_glass = _inside(glass, gm, planned, geo.glass)
+    contents = np.concatenate([np.stack([c[:, 1:4] for c in cubes], 1), liquid[:, geo.planned:]], 1)
+    contents_in = _inside(glass, gm, contents, geo.glass)
+    # How far each cube's highest corner is above its middle, in the glass's frame.
+    tops = np.stack([np.abs(np.einsum("nj,njk->nk", gm[:, :, 2], _mats(c[:, 4:8]))) @ geo.cube_half for c in cubes], 1)
+    middles = np.einsum("nj,npj->np", gm[:, :, 2], contents[:, :geo.cubes] - glass[:, None, 1:4])
+    ice_top = (middles + tops).max(axis=1)
+    gripper_on, held, foreign = _touches(contacts)
+    still = {name: _moved(s[rest]) for name, s in (("vessel", vessel), ("glass", glass),
+                                                   *((f"cube {k}", c) for k, c in enumerate(cubes)))}
+
+    mouth = vessel[:, 1:4] + vm[:, :, 2] * geo.vessel.rim
+    opening = glass[:, 1:4] + gm[:, :, 2] * geo.glass.rim
+    apart = np.linalg.norm(mouth[:, :2] - opening[:, :2], axis=1)
+    over = (mouth[:, 2] > opening[:, 2]) & (apart < geo.vessel.r_rim + geo.glass.r_rim)
+    left = in_vessel[:-1] & ~in_vessel[1:]  # Particles that leave the vessel in the step that ends at each sample.
+    lost = int(left[~over[1:]].any(axis=0).sum())
+    spilled = (~in_vessel & ~in_glass & (planned[..., 2] < opening[:, None, 2])).any(axis=0)
+    gone = ~in_vessel[-1]
+    kept = in_glass[hold].all(axis=0)
+
+    def off(stream, at):
+        return np.linalg.norm(stream[:, 1:3] - np.array(at), axis=1)
+
+    v_hold, p_hold = vessel[hold], pinch[hold]
+    v_drift, v_turn = _moved(v_hold)
+    spread = {  # m from the pinch point to each axis, the closest in the hold.
+        name: float(np.linalg.norm(np.cross(p_hold[:, 1:4] - s[hold][:, 1:4], m[hold][:, :, 2]), axis=1).min())
+        for name, s, m in (("vessel", vessel, vm), ("glass", glass, gm))}
+    d = {
+        "in_glass": int(kept.sum()),
+        "left_vessel": int(gone.sum()),
+        "planned": geo.planned,
+        "spilled": int(spilled.sum()),
+        "lost_while_carrying": lost,
+        "carry_tilt_deg": float(np.degrees(v_tilt[~over].max(initial=0.0))),
+        "max_tilt_deg": float(np.degrees(v_tilt.max())),
+        "glass_slide_mm": float(1e3 * np.linalg.norm(glass[:, 1:3] - glass[0, 1:3], axis=1).max()),
+        "glass_tilt_deg": float(np.degrees(g_tilt.max())),
+        "contents_out": int((~contents_in).any(axis=0).sum()),
+        "ice_below_rim_mm": float(1e3 * (geo.glass.rim - ice_top.max())),
+        "rest_move_mm": 1e3 * max(m for m, _ in still.values()),
+        "rest_turn_deg": float(np.degrees(max(a for _, a in still.values()))),
+        "return_offset_mm": float(1e3 * off(v_hold, geo.spot).max()),
+        "return_tilt_deg": float(np.degrees(v_tilt[hold].max())),
+        "gripper_force_n": float(np.abs(load[:, 1:4]).max()),
+        "gripper_moment_nm": [float(x) for x in np.abs(load[:, 4:]).max(axis=0)],
+        "pinch_to_vessel_mm": 1e3 * spread["vessel"],
+        "pinch_to_glass_mm": 1e3 * spread["glass"],
+        "foreign_contacts": sorted(foreign)[:6],
+        "arm_contacts": sorted({tuple(p[:2]) for pairs in arm for p in pairs})[:3],
+    }
+    ok = {
+        "started": (off(vessel[:1], geo.spot)[0] <= START_TOL and off(glass[:1], geo.place)[0] <= START_TOL
+                    and v_tilt[0] <= UPRIGHT and g_tilt[0] <= UPRIGHT and abs(vessel[0, 3]) <= REST_TOL
+                    and abs(glass[0, 3]) <= REST_TOL and in_vessel[0].all() and contents_in[0].all()
+                    and ice_top[0] <= geo.glass.rim
+                    and not gripper_on[0]),
+        "carried": over.any() and lost == 0 and v_tilt[~over].max(initial=0.0) <= CARRY_TILT,
+        "poured": kept.sum() >= POUR_MIN * geo.planned,
+        "aimed": gone.any() and (kept & gone).sum() >= POUR_MIN * gone.sum(),
+        "spill_within_limit": spilled.sum() <= SPILL_MAX * geo.planned,
+        "glass_still": (1e-3 * d["glass_slide_mm"] <= GLASS_SLIDE and g_tilt.max() <= GLASS_TILT
+                        and np.abs(glass[:, 3]).max() <= REST_TOL),
+        "contents_stayed": contents_in.all() and ice_top.max() <= geo.glass.rim,
+        "returned": (off(v_hold, geo.spot).max() <= RETURN_TOL and v_tilt[hold].max() <= UPRIGHT
+                     and np.abs(v_hold[:, 3]).max() <= REST_TOL
+                     and v_drift <= DRIFT and v_turn <= TURN),
+        "only_the_vessel": not foreign,
+        "arm_free": not any(arm),
+        "let_go": not held[hold].any(),
+        "clear": (min(spread.values()) >= CLEAR
+                  and np.linalg.norm(p_hold[:, 1:4] - p_hold[0, 1:4], axis=1).max() <= PINCH_DRIFT),
+        "at_rest": all(m <= REST_MOVE and a <= REST_TURN for m, a in still.values()),
+        "within_rating": (d["gripper_force_n"] <= RATED_FORCE
+                          and all(m <= r for m, r in zip(d["gripper_moment_nm"], RATED_MOMENT))),
+    }
+    failed = [name for name in CHECKS if not ok[name]]
+    return Verdict("FAIL" if failed else "PASS", failed, d)
