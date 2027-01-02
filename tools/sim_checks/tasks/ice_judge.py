@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-GRIPPER, TONG, GLASS_GEOM, BIN, ICE = "gripper/", "tong_", "glass_", "bin_", "ice_"
+GRIPPER, TONG, GLASS_GEOM, BIN, ICE, BOARD = "gripper/", "tong_", "glass_", "bin_", "ice_", "serving_board"
 STILL_S = 1.0  # s at the end over which everything must rest.
 STILL_M = 0.001
 LAPSE_S = 0.02  # s a pad may leave an arm: contact flickers for single steps, and tongs let go fall 2 mm in this time.
@@ -18,7 +18,7 @@ RATED_FORCE, RATED_MOMENTS = 50.0, (5.0, 5.0, 3.0)  # The 2F-85's rating: N per 
 
 @dataclass(frozen=True)
 class Geometry:
-    glass: tuple  # (x, y) of the glass's axis at the start.
+    glass: tuple  # (x, y) where the glass must stand.
     glass_base: float  # World height of the glass's base.
     rim_r: float  # Inner radii at the rim and the base, and the glass's height and floor thickness.
     base_r: float
@@ -66,10 +66,13 @@ def judge(streams, contacts, load, geo, dt):
         names = (*geo.cubes, "tong", "glass")
         s = {k: np.asarray(streams[k], dtype=float) for k in names}
         load = np.asarray(load, dtype=float)
-        n, still = len(s["glass"]), int(round(STILL_S / dt))
+        n, still = len(s["glass"]), int(round(STILL_S / dt)) + 1  # Both ends of the interval count.
         good = (n > 2 * still > 0 and len(contacts) == n and load.shape == (n, 7)
                 and np.all(np.isfinite(load))
-                and all(a.shape == (n, 8) and np.all(np.isfinite(a)) for a in s.values())
+                # One clock for every record, without a gap, so that no stretch of the run can be left out.
+                and all(a.shape == (n, 8) and np.array_equal(a[:, 0], load[:, 0]) for a in s.values())
+                and np.all(np.abs(np.diff(load[:, 0]) - dt) < 1e-3 * dt) and abs(load[0, 0]) < dt / 2
+                and all(np.all(np.isfinite(a)) for a in s.values())
                 and all(np.all(np.abs(np.linalg.norm(a[:, 4:8], axis=1) - 1) < 1e-3) for a in s.values()))
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
         good = False
@@ -92,6 +95,8 @@ def judge(streams, contacts, load, geo, dt):
                         stray.add((p, q))
                 if p.startswith(ICE) and not q.startswith((ICE, BIN, TONG, GLASS_GEOM)):
                     stray.add((p, q))
+                if p.startswith(GLASS_GEOM) and not q.startswith((GLASS_GEOM, ICE, TONG, BOARD)):
+                    stray.add((p, q))
                 if p.startswith(TONG) and not q.startswith((TONG, GRIPPER, ICE, "peg")):
                     stray.add((p, q))
             pegged[i] |= "peg" in (a, b) and (a.startswith(TONG) or b.startswith(TONG))
@@ -102,7 +107,7 @@ def judge(streams, contacts, load, geo, dt):
     inside = {k: _inside(s[k], s["glass"], geo) for k in geo.cubes}
     left = {k: np.linalg.norm(s[k][:, 1:4] - s[k][0, 1:4], axis=1) > 0.05 for k in geo.cubes}
     glass = s["glass"]
-    shift = float(np.linalg.norm(glass[:, 1:4] - glass[0, 1:4], axis=1).max())
+    shift = float(np.linalg.norm(glass[:, 1:4] - np.array([*geo.glass, geo.glass_base]), axis=1).max())
     tilt = float(np.arccos(np.clip(_matrices(glass[:, 4:8])[:, 2, 2], -1, 1)).max())
     peak = np.abs(load[:, 1:]).max(axis=0)
     checks = {

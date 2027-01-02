@@ -73,7 +73,7 @@ def test_a_lapse_of_30_ms_while_carrying_fails_tongs_held(episode):
 
 
 @pytest.mark.parametrize("pair", [("gripper/left_pad1", "ice_3"), ("ice_2", "floor"),
-                                  ("tong_left_plate", "glass_wall3")])
+                                  ("tong_left_plate", "glass_wall3"), ("forearm", "glass_wall3")])
 def test_one_stray_contact_fails(episode, pair):
     contacts = list(episode.contacts)
     contacts[100] = [*contacts[100], (*pair, np.zeros(3), np.zeros(3))]
@@ -96,12 +96,20 @@ def test_tongs_that_end_off_the_peg_fail_hung_up(episode):
 @pytest.mark.parametrize("part", ["tong_left_plate", "tong_bend"])
 def test_a_gripper_still_touching_the_hung_tongs_fails_hung_up(episode, part):
     contacts = list(episode.contacts)
-    contacts[-50] = [*contacts[-50], ("gripper/left_pad1", part, np.zeros(3), np.zeros(3))]
+    at = -int(round(ice_judge.STILL_S / episode.dt)) - 1  # Exactly one second before the end.
+    contacts[at] = [*contacts[at], ("gripper/left_pad1", part, np.zeros(3), np.zeros(3))]
     assert judged(episode, contacts=contacts).failed == ["hung_up"]
 
 
 def test_a_load_record_shorter_than_the_run_is_inconclusive(episode):
     assert judged(episode, load=episode.load[:1]).outcome == "INCONCLUSIVE"
+
+
+def test_a_stretch_cut_out_of_every_record_is_inconclusive(episode):
+    keep = np.r_[0:5000, 5010:len(episode.contacts)]
+    v = judged(episode, streams={k: a[keep] for k, a in episode.stream.items()},
+               contacts=[episode.contacts[i] for i in keep], load=episode.load[keep])
+    assert v.outcome == "INCONCLUSIVE"
 
 
 def test_a_missing_or_broken_stream_is_inconclusive(episode):
