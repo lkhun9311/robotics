@@ -156,6 +156,35 @@ def test_a_complex_record_is_inconclusive(episode, which):
     assert judged(episode, **given).outcome == "INCONCLUSIVE"
 
 
+def test_a_cube_that_rests_across_the_rim_fails_delivered(episode):
+    # Its centre ends 10 mm below the rim, so its top stands above it.
+    cube = episode.stream["ice_3"]
+    lift = ice.BOARD_TOP + ice.GLASS_H - 0.010 - cube[-1, 3]
+    n = int(round(2 / episode.dt))
+    assert judged(episode, streams=moved(episode, "ice_3", slice(-n, None), [0, 0, lift])).failed == ["delivered"]
+
+
+def test_a_cube_lifted_before_the_tongs_hold_it_fails_carried(episode):
+    cube = episode.stream["ice_1"]
+    rise = int(np.argmax(cube[:, 3] > cube[0, 3] + 0.003))
+    assert np.linalg.norm(cube[rise, 1:4] - cube[0, 1:4]) < 0.02
+    contacts = list(episode.contacts)
+    for i in range(rise, rise + int(round(0.030 / episode.dt))):
+        contacts[i] = [c for c in contacts[i] if "ice_1" not in c[:2]]
+    assert judged(episode, contacts=contacts).failed == ["carried"]
+
+
+def test_a_clock_that_runs_slightly_fast_is_inconclusive(episode):
+    def scaled(a):
+        out = a.copy()
+        out[:, 0] *= 0.9995
+        return out
+
+    v = judged(episode, streams={k: scaled(a) for k, a in episode.stream.items()},
+               arms={k: scaled(a) for k, a in episode.joints.items()}, load=scaled(episode.load))
+    assert v.outcome == "INCONCLUSIVE"
+
+
 def test_a_hinge_record_under_another_name_is_inconclusive(episode):
     arms = {"tong_right": episode.joints["tong_right"], "other": episode.joints["tong_right"]}
     assert judged(episode, arms=arms).outcome == "INCONCLUSIVE"

@@ -32,7 +32,7 @@ RIB_R, RIB_HALF, RIB_OUT, RIB_ANGLE = 0.002, 0.011, 0.0022, np.radians(3.8)
 LIP_OUT, LIP_ABOVE = 0.004, 0.0125  # m it stands out, and above the pinch.
 CLAW_R, CLAW_IN = 0.0008, 0.0029  # Three claws per arm and how far they stand in from the arm's middle.
 ICE_HALF, ICE_MASS, ICE_FRICTION = (0.014, 0.014, 0.016), 0.023, 0.04
-CUBES = 5  # A sixth of this size stands above the rim of this glass.
+CUBES = 4  # With a fifth of this size, the corners of the top cubes stand above the rim of this glass.
 # The bin: inner half sizes along the jaws' closing axis and along the approach, and heights.
 BIN_HALF, BIN_RIM, BIN_FLOOR, BIN_WALL = (0.120, 0.0685), 0.065, 0.020, 0.002
 ICE_PITCH = (0.065, 0.060)
@@ -46,8 +46,9 @@ HARD = [0.004, 1.0]
 # The pads' inner faces at a few gripper commands: half the opening, m, measured on the Menagerie model.
 PAD_HALF, PAD_CMD = (0.0426, 0.0335, 0.0234, 0.0127, 0.0053, 0.0004), (0.0, 60.0, 120.0, 180.0, 220.0, 255.0)
 # Where each cube is let go, m from the glass's axis along the approach.
-# The glass is too narrow for two cubes side by side near its base, so the first go in the middle and the rest in pairs.
-DROPS = (0.0, 0.0, -0.014, 0.014, -0.014)
+# The glass is too narrow for two cubes side by side near its base,
+# so the first two go in the middle and the rest side by side.
+DROPS = (0.0, 0.0, -0.014, 0.014)
 # mm between the claws: open around a cube, and commanded to hold one.
 OPEN_GAP, SQUEEZE_GAP = 35.0, 14.0
 
@@ -104,7 +105,8 @@ def cube_poses(seed):
 def geometry(seed=Seed()):
     return ice_judge.Geometry(glass=tuple(seed.glass), glass_base=BOARD_TOP, rim_r=GLASS_TOP_R - GLASS_WALL,
                               base_r=GLASS_BASE_R - GLASS_WALL, height=GLASS_H, floor=GLASS_BASE,
-                              peg=(*seed.peg, PEG_Z), cubes=tuple(ice_names()))
+                              peg=(*seed.peg, PEG_Z), cubes=tuple(ice_names()),
+                              cube_half=ICE_HALF)
 
 
 def _tongs(spec, seed):
@@ -318,7 +320,7 @@ CONTROLS = {
     "jaws_opened_wide": (Variant(release_gap=70.0, cubes=1, hang_up=False), {"tongs_held", "no_stray_contact"}),
     "cube_not_squeezed": (Variant(squeeze_gap=OPEN_GAP), {"taken", "delivered"}),
     "let_go_beside_the_glass": (Variant(drop_offset=0.09), {"delivered", "no_stray_contact"}),
-    "two_cubes_short": (Variant(cubes=3), {"taken", "delivered"}),
+    "two_cubes_short": (Variant(cubes=2), {"taken", "delivered"}),
     "tongs_not_hung_up": (Variant(hang_up=False), {"hung_up"}),
 }
 
