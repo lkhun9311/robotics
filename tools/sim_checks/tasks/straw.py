@@ -500,7 +500,8 @@ def geometry(seed=Seed()):
         glass_r_base=ice.GLASS_BASE_R - ice.GLASS_WALL, glass_r_out=ice.GLASS_TOP_R,
         glass_lean=(ice.GLASS_TOP_R - ice.GLASS_BASE_R) / RIM, glass_floor=ice.GLASS_BASE, glass_rim=RIM,
         place=(*seed.glass, BOARD_TOP), glass_on="cafe_board" if seed.cafe else "serving_board",
-        straw_at=(*seed.straw, NAPKIN_TOP + STRAW_R), straw_len=STRAW_LEN, straw_r=STRAW_R,
+        straw_at=(*seed.straw, NAPKIN_TOP + STRAW_R), straw_dir=tuple(far_end(seed)),
+        straw_len=STRAW_LEN, straw_r=STRAW_R,
         straw_weight=STRAW_MASS * 9.81, cubes=tuple(ice.ice_names()), cube_half=ice.ICE_HALF)
 
 

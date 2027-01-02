@@ -102,10 +102,29 @@ def _push(start, column, value):
     return change
 
 
+def _touched_and_then_shoved(r):
+    # One finger brushes the straw, and half a second later it slides by itself on the napkin.
+    _touch(0.5, "gripper/left_pad1", "straw")(r)
+    _shift("straw", 1.0, 0.1, (0, 0.004, 0))(r)
+
+
+def _slack_and_then_open(r):
+    # For 10 ms the pads touch without any force, and for 14 ms more they do not touch at all.
+    r["load"][_rows(8.0, 0.024), 1:] = 0.0
+    _without(8.010, 0.014, "gripper/")(r)
+
+
 def _juggle(r):
     # No single lapse is longer than 10 ms, and together they are 30 ms.
     for start in (8.0, 8.1, 8.2):
         _without(start, 0.010, "gripper/left_")(r)
+
+
+def _sink_into_the_wall(r):
+    # It leans on the wall, and 2.8 mm farther its side is most of the way through the glass.
+    s, i = r["streams"]["straw"], _rows(EARLY, ONE).start
+    up = el.mat_of(s[i, 4:8])[:, 2]
+    s[i, 1:3] += 0.0028 * up[:2] / np.linalg.norm(up[:2])
 
 
 def _poke_through_the_wall(r):
@@ -121,9 +140,12 @@ def _poke_through_the_wall(r):
     (_shift("straw", 0.0, 0.1, (0.006, 0, 0)), {"started", "held"}),
     (_turn("straw", 0.0, 0.1, 4.0, 1), {"started", "held"}),
     (_touch(0.0, "gripper/left_pad1", "straw"), {"started"}), (_shift("straw", 1.0, 0.1, (0, 0.004, 0)), {"held"}),
+    (_touched_and_then_shoved, {"held"}), (_turn("straw", 0.0, 1.0, 20.0), {"started", "held"}),
+    (_shift("straw", LET_GO, ONE, (0, 0, -0.0028)), {"stays_in"}), (_sink_into_the_wall, {"stays_in", "stands"}),
     (_without(8.0, 0.03, "gripper/left_"), {"held"}), (_without(8.0, 0.03, "gripper/right_"), {"held"}),
-    (_juggle, {"held"}), (_shift("straw", LET_GO, ONE, (0, 0, 0.15)), {"stays_in"}),
-    (_shift("straw", LET_GO, ONE, (0.025, 0, 0)), {"stays_in"}), (_poke_through_the_wall, {"stays_in"}),
+    (_juggle, {"held"}), (_slack_and_then_open, {"held"}),
+    (_shift("straw", LET_GO, ONE, (0, 0, 0.15)), {"held", "stays_in"}),
+    (_shift("straw", LET_GO, ONE, (0.025, 0, 0)), {"held", "stays_in"}), (_poke_through_the_wall, {"held", "stays_in"}),
     (_shift("straw", 16.0, 9.0, (0, 0, 0.012)), {"stands"}),
     (_shift("glass", 9.0, 9.9, (0.004, 0, 0)), {"glass_still"}),
     (_both(_shift("glass", 8.0, 1.0, (0.002, 0, 0)), _shift("glass", 9.0, 1.0, (-0.002, 0, 0))), {"glass_still"}),
@@ -168,9 +190,30 @@ def _no_load(r):
     r["load"][:, 1:] = 0.0
 
 
+def _no_load_for_one_sample(r):
+    r["load"][_rows(8.0, ONE), 1:] = 0.0
+
+
+def _no_load_for_long_before_it_opens(r):
+    r["load"][_rows(8.0, 0.034), 1:] = 0.0
+    _without(8.030, 0.004, "gripper/")(r)
+
+
+def _five_percent_too_light(r):
+    r["load"][:, 1:] *= 0.95
+
+
+def _finger_touches_from_afar(r):
+    _touch(0.5, "gripper/left_pad1", "straw")(r)
+    _shift("pinch", 0.5, ONE, (0, 0, 0.3))(r)
+
+
 @pytest.mark.parametrize("change", [
     _shift("pinch", 4.6, ONE, (0, 0.05, 0)), _shift("pinch", 8.0, ONE, (0, 0.05, 0)), _hand_far_along_the_straw,
-    _one_cube_twice, _no_load, _push(17.0, 3, 2.0)])
+    _one_cube_twice, _no_load, _push(17.0, 3, 2.0),
+    _push(0.0, 3, 1e-6), _push(0.0, 5, 1e-6), _no_load_for_one_sample, _five_percent_too_light,
+    _no_load_for_long_before_it_opens,
+    _finger_touches_from_afar])
 def test_records_that_contradict_each_other_are_inconclusive(served, change):
     record = _record(served)
     change(record)
@@ -232,6 +275,32 @@ def test_a_stretch_missing_from_every_record_is_inconclusive(served, cut):
 @pytest.mark.parametrize("seconds", [1e308, 1e-308])
 def test_an_absurd_plan_is_inconclusive(served, seconds):
     assert _judge({**_record(served), "seconds": seconds}).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("late", [-1.5e-6, 1.5e-6])
+@pytest.mark.parametrize("which", ["last", "boundary"])
+def test_the_hold_starts_on_its_sample_however_the_times_jitter(served, late, which):
+    # The times stay within the clock's tolerance, and the gripper lets go of the straw one sample before the hold.
+    boundary = _rows(END - sj.HOLD_S, ONE).start
+    for touch, failed in ((boundary - 1, []), (boundary, ["let_go"])):
+        record = _record(served)
+        for s in (*record["streams"].values(), record["load"], record["pinch"]):
+            s[-1 if which == "last" else boundary, 0] += late
+        _touch(touch * ONE, "gripper/base_geom1", "straw")(record)
+        v = _judge(record)
+        assert v.verdict != "INCONCLUSIVE" and v.failed == failed, v
+
+
+@pytest.mark.parametrize("late", [-1.5e-6, 1.5e-6])
+def test_the_rest_starts_on_its_sample_however_the_times_jitter(served, late):
+    boundary = _rows(END - sj.REST_S, ONE).start
+    for last, failed in ((boundary - 1, []), (boundary, ["at_rest"])):
+        record = _record(served)
+        for s in (*record["streams"].values(), record["load"], record["pinch"]):
+            s[-1, 0] += late
+        record["streams"]["ice_3"][5000:last + 1, 2] += 0.0015
+        v = _judge(record)
+        assert v.verdict != "INCONCLUSIVE" and v.failed == failed, v
 
 
 def test_a_clock_that_runs_slightly_fast_is_inconclusive(served):

@@ -9,14 +9,16 @@ Nothing about the arm's commands or the script is read, so a verdict cannot come
 
 The straw's frame has its origin in its middle and z along it, toward the end that is up at the end of the run.
 The glass's frame has its origin at the centre of the outside of its base and z up.
-The straw is in the glass while its lower end is above the inside floor, below the rim and inside the inner radius, and
-it comes out through the opening: where its axis meets the rim's plane it is inside the inner radius.
+The straw is in the glass while its lower end is above the inside floor, below the rim and within the walls, and it
+comes out through the opening: where its axis meets the rim's plane it is within the walls too.
+The straw's own thickness counts, and it may be SINK into the floor or a wall, as the soft contact lets it.
 
 Checks; PASS needs every one:
-- started: at the first sample the straw lies flat on the napkin at its place, the glass stands upright on its place
-  with every cube in it, and the gripper touches nothing;
-- held: whenever the straw is off the napkin and not in the glass both fingers touch it, but for LAPSE_S in all, and
-  until the gripper first touches it, it neither moves more than LOOSE_MOVE nor turns more than LOOSE_TURN;
+- started: at the first sample the straw lies flat on the napkin at its place and in its direction, the glass stands
+  upright on its place with every cube in it, and the gripper touches nothing;
+- held: whenever the straw is off the napkin and not in the glass both fingers touch it with some force, but for LAPSE_S
+  in all, and as long as the gripper does not touch it and it is not in the glass, at any time of the run, it neither
+  moves more than LOOSE_MOVE nor turns more than LOOSE_TURN;
 - stays_in: from the first sample the straw is in the glass it is in it at every sample;
 - stands: through the final hold the straw's lower end is at most DEEP above the inside floor, its upper end is at least
   SHOWS above the rim, and it leans no more than LEAN;
@@ -37,9 +39,9 @@ Checks; PASS needs every one:
 - within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
 INCONCLUSIVE means the records cannot be judged: missing, malformed, not finite, uneven, of different lengths, on
 different clocks, under other names, or not as long as the run was planned to be.
-They cannot be judged either when they contradict each other: at any sample, two cubes in the same place, both fingers
-on the straw with the hand elsewhere, or a load on a hand that touches nothing; and over the carry, a load that is on
-average less than the straw weighs.
+They cannot be judged either when they contradict each other: at any sample, two cubes in the same place, a hand that
+touches the straw from elsewhere, that carries it without any load but for the moment of letting go, or that has a load
+while it touches nothing; and over the carry, a load that is on average more than 1 percent less than the straw weighs.
 """
 import numbers
 from dataclasses import dataclass, field
@@ -53,12 +55,14 @@ LOOSE_MOVE, LOOSE_TURN = 0.003, np.radians(3.0)
 START_TOL = 0.005  # m, how far from their places the straw and the glass may start.
 FLAT, UPRIGHT = np.radians(3.0), np.radians(3.0)
 REST_TOL = 0.002  # m, how far from what it stands on a body may be and still stand on it.
+SINK = 0.002  # m
 DEEP, SHOWS, LEAN = 0.010, 0.030, np.radians(30.0)
 GLASS_SLIDE, GLASS_TILT = 0.003, np.radians(2.0)
 REST_S, REST_MOVE, REST_TURN = 1.0, 0.001, np.radians(1.0)
 CLEAR = 0.08  # m from the pinch point to the straw's and the glass's axes.
 PINCH_DRIFT, PINCH_TURN = 0.002, np.radians(1.0)
 PINCH_NEAR = 0.03  # m from the pinch point to the straw while both fingers touch it: the pads end 18 mm beyond it.
+HAND_REACH = 0.20  # m from the pinch point to the straw while any part of the gripper touches it.
 # The box that holds the pads at any opening, in the pinch frame, as a grid of points that includes its corners.
 # The pads are 22 mm wide, end 18 mm beyond the pinch point and are up to 85 mm apart.
 # No point of the box is farther than PAD_GRID from the nearest of these points.
@@ -84,6 +88,7 @@ class Geometry:
     place: tuple  # (x, y, z) where the middle of the glass's base stands.
     glass_on: str  # The name of the geom the glass stands on.
     straw_at: tuple  # (x, y, z) of the middle of the straw on the napkin.
+    straw_dir: tuple  # The unit vector along it there, toward the end that is up at the end of the run.
     straw_len: float
     straw_r: float
     straw_weight: float  # N
@@ -148,9 +153,18 @@ def _pairs(samples, n):
     return samples
 
 
-def _since(t, seconds):
-    """The index of the sample exactly seconds before the last one, or of the one just before that."""
-    return int(np.searchsorted(t, t[-1] - seconds + 1e-6, side="right")) - 1
+def _last(n, seconds, dt):
+    """The last of n samples, from the one exactly seconds before the end on, or from the one just before that.
+
+    It is counted on the grid of samples, because the recorded times may each be a little off it.
+    """
+    return slice(n - 1 - int(np.ceil(seconds / dt - 1e-6)), None)
+
+
+def _runs(flags):
+    """(first, last + 1) of every run of True."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(int), [0]])))
+    return list(zip(edges[::2], edges[1::2]))
 
 
 def _spread(points):
@@ -191,6 +205,25 @@ def _into(mats, stream, points):
     return np.einsum("nji,nj->ni", mats, points - stream[:, 1:4])
 
 
+def _pair_kind(a, b, geo):
+    """(gripper touches something, it touches the straw, with which finger, straw on napkin, what it may not touch)."""
+    gripper_on, held, finger, foreign = False, False, None, []
+    for one, other in ((a, b), (b, a)):
+        if one.startswith(GRIPPER) and not other.startswith(GRIPPER):
+            gripper_on = True
+            if other == STRAW:
+                held, finger = True, next((f for f in FINGERS if one.startswith(f)), None)
+            else:
+                foreign.append((one, other))
+        if one == STRAW and other != NAPKIN and not other.startswith((GRIPPER, GLASS, ICE)):
+            foreign.append((one, other))
+        if one.startswith(GLASS) and other not in (STRAW, geo.glass_on) and not other.startswith(ICE):
+            foreign.append((one, other))
+        if one.startswith(ICE) and other != STRAW and not other.startswith((GLASS, ICE)):
+            foreign.append((one, other))
+    return gripper_on, held, finger, {a, b} == {STRAW, NAPKIN}, foreign
+
+
 def _touches(contacts, geo):
     """What touched something it may not, and four flags per sample.
 
@@ -198,31 +231,23 @@ def _touches(contacts, geo):
     the straw touched the napkin.
     """
     gripper_on, held, both, lying = (np.zeros(len(contacts), dtype=bool) for _ in range(4))
-    foreign = set()
+    foreign, kinds = set(), {}  # The same few pairs of names come back in every sample.
     for i, pairs in enumerate(contacts):
         fingers = set()
-        for pair in pairs:
-            a, b = pair[0], pair[1]
-            lying[i] |= {a, b} == {STRAW, NAPKIN}
-            for one, other in ((a, b), (b, a)):
-                if one.startswith(GRIPPER) and not other.startswith(GRIPPER):
-                    gripper_on[i] = True
-                    if other == STRAW:
-                        held[i] = True
-                        fingers.add(next((f for f in FINGERS if one.startswith(f)), None))
-                    else:
-                        foreign.add((one, other))
-                if one == STRAW and other != NAPKIN and not other.startswith((GRIPPER, GLASS, ICE)):
-                    foreign.add((one, other))
-                if one.startswith(GLASS) and other not in (STRAW, geo.glass_on) and not other.startswith(ICE):
-                    foreign.add((one, other))
-                if one.startswith(ICE) and other != STRAW and not other.startswith((GLASS, ICE)):
-                    foreign.add((one, other))
+        for a, b in {(pair[0], pair[1]) for pair in pairs}:
+            if (a, b) not in kinds:
+                kinds[a, b] = _pair_kind(a, b, geo)
+                foreign.update(kinds[a, b][4])
+            touches, holds, finger, lies, _ = kinds[a, b]
+            gripper_on[i] |= touches
+            held[i] |= holds
+            lying[i] |= lies
+            fingers.add(finger)
         both[i] = fingers.issuperset(FINGERS)
     return gripper_on, held, both, lying, foreign
 
 
-def _contradiction(straw, sm, cubes, pinch, load, gripper_on, both, carried, geo):
+def _contradiction(straw, sm, cubes, pinch, load, gripper_on, held, both, carried, geo, dt):
     """What in the records cannot be true at once, or None."""
     for i in range(len(cubes)):
         for j in range(i):
@@ -231,13 +256,23 @@ def _contradiction(straw, sm, cubes, pinch, load, gripper_on, both, carried, geo
                 return "two cubes are in the same place"
     local = _into(sm, straw, pinch[:, 1:4])
     past = np.maximum(np.abs(local[:, 2]) - geo.straw_len / 2, 0.0)
-    if (both & (np.linalg.norm(np.column_stack([local[:, :2], past]), axis=1) > PINCH_NEAR)).any():
+    away = np.linalg.norm(np.column_stack([local[:, :2], past]), axis=1)
+    if (both & (away > PINCH_NEAR)).any() or (held & (away > HAND_REACH)).any():
         return "the hand is not where it touches the straw"
     # The load of a sample is that of the step before it, so a contact at either end of the step explains it.
-    if (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
+    # The first sample has no step before it, so nothing explains a load there.
+    if load[0, 1:].any() or (load[1:, 1:].any(axis=1) & ~gripper_on[1:] & ~gripper_on[:-1]).any():
         return "the hand has a load and touches nothing"
-    if (carried & both).any() and np.linalg.norm(load[carried & both, 1:4], axis=1).mean() < 0.9 * geo.straw_weight:
-        return "the load is less than the straw weighs"
+    if (carried & both).any():
+        # Pads that open still touch the straw for a sample or two after their force is gone.
+        # Any other sample without a load is one the straw cannot have been carried in.
+        for a, b in _runs(carried & both & ~load[:, 1:4].any(axis=1)):
+            if (b - a) * dt > LAPSE_S or b == len(both) or both[b]:
+                return "the hand carries the straw without any load"
+        force = np.linalg.norm(load[carried & both, 1:4], axis=1)
+        # Over the carry the mean is the weight but for the speed the straw gains or loses, which was 0.3 percent here.
+        if force.mean() < 0.99 * geo.straw_weight:
+            return "the load is less than the straw weighs"
     return None
 
 
@@ -266,10 +301,10 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
             or not np.allclose(t, np.arange(n) * dt, rtol=0.0, atol=dt * 1e-3)
             or any(not np.array_equal(s[:, 0], t) for s in [load, *poses])
             or any(np.any(np.abs(np.linalg.norm(s[:, 4:8], axis=1) - 1.0) > 1e-3) for s in poses)
-            or t[-1] < HOLD_S + 1.0):
+            or (n - 1) * dt < HOLD_S + 1.0):
         return Verdict("INCONCLUSIVE", detail={"reason": "uneven, on different clocks, or too short"})
 
-    hold, rest = slice(_since(t, HOLD_S), None), slice(_since(t, REST_S), None)
+    hold, rest = _last(n, HOLD_S, dt), _last(n, REST_S, dt)
     sm, gm = _mats(straw[:, 4:8]), _mats(glass[:, 4:8])
     s_tilt, g_tilt = _tilts(sm), _tilts(gm)
     gripper_on, held, both, lying, foreign = _touches(contacts, geo)
@@ -284,20 +319,22 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
     rise = high[:, 2] - low[:, 2]
     along = np.clip((geo.glass_rim - low[:, 2]) / np.where(rise > 0.0, rise, np.inf), 0.0, 1.0)
     cross = low + along[:, None] * (high - low)
-    inside = ((low[:, 2] > geo.glass_floor) & (low[:, 2] < geo.glass_rim) & (high[:, 2] > geo.glass_rim)
-              & (np.hypot(low[:, 0], low[:, 1]) < radius(low[:, 2]))
-              & (np.hypot(cross[:, 0], cross[:, 1]) < radius(geo.glass_rim)))
+    play = geo.straw_r - SINK
+    inside = ((low[:, 2] > geo.glass_floor + play) & (low[:, 2] < geo.glass_rim) & (high[:, 2] > geo.glass_rim)
+              & (np.hypot(low[:, 0], low[:, 1]) < radius(low[:, 2]) - play)
+              & (np.hypot(cross[:, 0], cross[:, 1]) < radius(geo.glass_rim) - play))
     at = np.array(geo.straw_at)
     off_napkin = (np.abs(straw[:, 3] - at[2]) > OFF_NAPKIN) | (
         ~lying & (np.linalg.norm(straw[:, 1:3] - at[:2], axis=1) > OFF_PLACE))
     carried = off_napkin & ~inside
-    wrong = _contradiction(straw, sm, cubes, pinch, load, gripper_on, both, carried, geo)
+    wrong = _contradiction(straw, sm, cubes, pinch, load, gripper_on, held, both, carried, geo, dt)
     if wrong:
         return Verdict("INCONCLUSIVE", detail={"reason": wrong})
     # All lapses are added up, because a straw juggled from touch to touch is not held.
-    lapse = float((carried & ~both).sum() * dt)
-    first = int(held.argmax()) if held.any() else n - 1
-    loose = _moved(straw[:first + 1])
+    # A sample in which the fingers touch it without any force is a lapse too.
+    lapse = float((carried & ~(both & load[:, 1:4].any(axis=1))).sum() * dt)
+    # Each stretch without the gripper takes in the sample before it and after it, so no step is left unmeasured.
+    loose = [_moved(straw[max(0, a - 1):b + 1]) for a, b in _runs(~held & ~inside)]
     stays = bool(inside.any() and inside[inside.argmax():].all())
 
     def cube_room(c):
@@ -323,6 +360,7 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
         "shows_mm": float(1e3 * (high[hold][:, 2] - geo.glass_rim).min()),
         "lean_deg": float(np.degrees(s_tilt[hold].max())),
         "lapse_s": lapse,
+        "loose_move_mm": 1e3 * max((m for m, _ in loose), default=0.0),
         "glass_slide_mm": 1e3 * slide,
         "glass_tilt_deg": float(np.degrees(g_tilt.max())),
         "glass_turn_deg": float(np.degrees(turn)),
@@ -338,10 +376,12 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
     }
     ok = {
         "started": (np.linalg.norm(straw[0, 1:4] - at) <= START_TOL and abs(straw[0, 3] - at[2]) <= REST_TOL
-                    and abs(s_tilt[0] - np.pi / 2) <= FLAT and g_tilt[0] <= UPRIGHT and cubes_in[0]
+                    and abs(s_tilt[0] - np.pi / 2) <= FLAT
+                    and np.arccos(np.clip(sm[0, :, 2] @ np.array(geo.straw_dir), -1.0, 1.0)) <= FLAT
+                    and g_tilt[0] <= UPRIGHT and cubes_in[0]
                     and np.linalg.norm(glass[0, 1:3] - np.array(geo.place[:2])) <= START_TOL
                     and abs(glass[0, 3] - geo.place[2]) <= REST_TOL and not gripper_on[0]),
-        "held": lapse <= LAPSE_S and carried.any() and loose[0] <= LOOSE_MOVE and loose[1] <= LOOSE_TURN,
+        "held": lapse <= LAPSE_S and carried.any() and all(m <= LOOSE_MOVE and a <= LOOSE_TURN for m, a in loose),
         "stays_in": stays,
         "stands": (inside[hold].all() and 1e-3 * d["low_end_over_floor_mm"] <= DEEP and 1e-3 * d["shows_mm"] >= SHOWS
                    and s_tilt[hold].max() <= LEAN),
