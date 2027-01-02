@@ -24,7 +24,8 @@ Checks; PASS needs every one:
   SHOWS above the rim, and it leans no more than LEAN;
 - glass_still: in every sample the glass is upright and within REST_TOL of what it stands on, and between any two
   samples it neither slid more than GLASS_SLIDE nor turned more than GLASS_TILT about any axis;
-- ice_stayed: in every sample every cube is in the glass and no corner of it is above the rim;
+- ice_stayed: in every sample every corner of every cube is in the glass, at most SINK into the floor or the wall and
+  not above the rim;
 - only_the_straw: the gripper touched nothing but the straw, the straw nothing but the gripper, the napkin, the glass
   and the ice, the glass nothing but the straw, the ice and what it stands on, and the ice nothing but itself, the straw
   and the glass;
@@ -43,6 +44,7 @@ They cannot be judged either when they contradict each other: at any sample, two
 touches the straw from elsewhere, that carries it without any load but for the moment of letting go, or that has a load
 while it touches nothing; and over the carry, a load that is on average more than 1 percent less than the straw weighs.
 """
+import itertools
 import numbers
 from dataclasses import dataclass, field
 
@@ -312,15 +314,23 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
     loose = [_moved(straw[max(0, a - 1):b + 1]) for a, b in _runs(~held & ~inside)]
     stays = bool(inside.any() and inside[inside.argmax():].all())
 
+    corners = np.array(list(itertools.product((-1.0, 1.0), repeat=3))) * geo.cube_half
+
     def cube_room(c):
-        """Per sample, whether the cube's middle is in the glass, and m from its highest corner up to the rim."""
-        local = _into(gm, glass, c[:, 1:4])
-        up = np.abs(np.einsum("nj,njk->nk", gm[:, :, 2], _mats(c[:, 4:8]))) @ np.array(geo.cube_half)
-        return ((np.hypot(local[:, 0], local[:, 1]) < radius(local[:, 2])) & (local[:, 2] > geo.glass_floor),
-                geo.glass_rim - local[:, 2] - up)
+        """Per sample, m from the cube's corners to the walls and the floor, and from the highest one up to the rim.
+
+        The glass is round and widens upward, so a cube whose corners are all in it is in it as a whole.
+        """
+        at, room, up = _mats(c[:, 4:8]), np.full(n, np.inf), np.full(n, np.inf)
+        for corner in corners:
+            local = _into(gm, glass, c[:, 1:4] + at @ corner)
+            room = np.minimum(room, radius(local[:, 2]) - np.hypot(local[:, 0], local[:, 1]))
+            room = np.minimum(room, local[:, 2] - geo.glass_floor)
+            up = np.minimum(up, geo.glass_rim - local[:, 2])
+        return room, up
 
     rooms = [cube_room(c) for c in cubes]
-    cubes_in = np.all([ok & (room >= 0.0) for ok, room in rooms], axis=0)
+    cubes_in = np.all([(room >= -SINK) & (up >= 0.0) for room, up in rooms], axis=0)
     pm = _mats(pinch[:, 4:8])
     pads = np.stack([_into(gm, glass, pinch[:, 1:4] + pm @ point) for point in PADS], 1)
     # Both halves err on the strict side: any point may be near enough, and any corner low enough.
@@ -339,7 +349,8 @@ def judge(streams, contacts, arm, load, pinch, geo, dt, seconds):
         "glass_slide_mm": 1e3 * slide,
         "glass_tilt_deg": float(np.degrees(g_tilt.max())),
         "glass_turn_deg": float(np.degrees(turn)),
-        "ice_below_rim_mm": float(1e3 * min(room.min() for _, room in rooms)),
+        "ice_below_rim_mm": float(1e3 * min(up.min() for _, up in rooms)),
+        "ice_in_glass_mm": float(1e3 * min(room.min() for room, _ in rooms)),
         "pads_over_rim_mm": float(1e3 * pad_room.min()),
         "rest_move_mm": 1e3 * max(m for m, _ in still),
         "rest_turn_deg": float(np.degrees(max(a for _, a in still))),

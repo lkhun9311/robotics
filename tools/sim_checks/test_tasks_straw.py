@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Serving the straw: the scene, the expert on its layouts, the negative controls and the judge on changed records."""
+import itertools
+
 import numpy as np
 import pytest
 
 from tasks import espresso_lock as el
-from tasks import harness, ice
+from tasks import harness, ice, ik, pour
 from tasks import straw as S
 from tasks import straw_judge as sj
 
@@ -27,6 +29,24 @@ def _record(served):
 
 def _judge(record):
     return sj.judge(**record)
+
+
+def test_the_bin_stands_where_the_ice_task_has_it():
+    """The pour's and the straw's café have the ice task's bin, turned the same way, as an obstacle."""
+    def footprint(model, names):
+        corners = []
+        for name in names:
+            g = model.geom(name)
+            turn = el.mat_of(g.quat)[:2, :2]
+            corners += [g.pos[:2] + turn @ (g.size[:2] * (a, b)) for a in (-1, 1) for b in (-1, 1)]
+        return np.array(corners)
+
+    bin_ = footprint(ice.build(), ("bin_l", "bin_r", "bin_b", "bin_f"))
+    for model in (S.build(S.CAFE), pour.build("pitcher", pour.CAFE["pitcher"], loose=False)):
+        box = footprint(model, ("cafe_bin",))
+        for axis in (box[1] - box[0], box[2] - box[0]):
+            unit = axis / np.linalg.norm(axis)
+            assert abs(np.ptp(bin_ @ unit) - np.ptp(box @ unit)) < 0.006
 
 
 def test_the_cafe_layout_passes(served):
@@ -148,9 +168,11 @@ def _poke_through_the_wall(r):
     (_shift("straw", LET_GO, ONE, (0, 0, 0.15)), {"held", "stays_in"}),
     (_shift("straw", LET_GO, ONE, (0.025, 0, 0)), {"held", "stays_in"}), (_poke_through_the_wall, {"held", "stays_in"}),
     (_shift("straw", 16.0, 9.0, (0, 0, 0.012)), {"stands"}),
-    (_shift("glass", 9.0, 9.9, (0.004, 0, 0)), {"glass_still"}),
+    (_shift("glass", 9.0, 9.9, (0.004, 0, 0)), {"glass_still", "ice_stayed"}),
     (_both(_shift("glass", 8.0, 1.0, (0.002, 0, 0)), _shift("glass", 9.0, 1.0, (-0.002, 0, 0))), {"glass_still"}),
     (_turn("glass", 9.0, ONE, 2.5, 0), {"glass_still"}), (_turn("glass", 9.0, 9.9, 2.5), {"glass_still"}),
+    (_shift("ice_0", 9.0, ONE, (0.013, 0, 0)), {"ice_stayed"}),
+    (_shift("ice_0", 9.0, ONE, (0, 0, -0.004)), {"ice_stayed"}),
     (_shift("ice_2", 9.0, ONE, (0, 0, 0.060)), {"ice_stayed"}),
     (_shift("ice_0", 9.0, ONE, (0.060, 0, 0)), {"ice_stayed"}),
     (_touch(9.0, "gripper/left_pad1", "glass_wall3"), {"only_the_straw"}),
@@ -360,6 +382,16 @@ def test_a_run_with_an_error_or_a_dirty_audit_never_passes(monkeypatch, error, a
     assert v.verdict == "FAIL" and v.failed == ["integrity"], v
 
 
+def test_the_straw_is_let_go_as_far_above_the_floor_as_planned(served):
+    e = served[1].episode
+    last = max(i for i, pairs in enumerate(e.contacts)
+               if {"left", "right"} <= {x.split("/")[1].split("_")[0] for p in pairs if "straw" in p[:2] for x in p[:2]
+                                        if x.startswith("gripper/")})
+    s, g = e.stream["straw"][last], e.stream["glass"][last]
+    end = s[1:4] - el.mat_of(s[4:8])[:, 2] * S.STRAW_LEN / 2
+    assert end[2] - g[3] - ice.GLASS_BASE == pytest.approx(S.LET_GO, abs=0.0015)
+
+
 # -- the scene
 def test_the_seeds_move_everything():
     for name in ("straw", "angle_deg", "glass", "ice"):
@@ -421,6 +453,38 @@ def test_the_judge_sees_what_the_arm_touches(monkeypatch, q, pair):
     _start(monkeypatch, q)
     _, result = S.run(S.CAFE, seconds=0.01)
     assert pair in result.arm[0] or pair[::-1] in result.arm[0], result.arm
+
+
+def _hand_at(model, at):
+    """A posture with the hand pointing down and its pinch point at at."""
+    for lift, elbow, w1, w2 in itertools.product((-2.0, -1.0), (1.6, -1.6), (-3.1, -1.5, 0.0, 1.5), (-1.57, 1.57)):
+        for turn in (0.0, np.pi):
+            try:
+                return ik.solve(model, at, ik.top_down(0.0),
+                                np.array([np.arctan2(at[1], at[0]) - turn, lift, elbow, w1, w2, 0.0]))
+            except ik.Unreachable:
+                continue
+    raise AssertionError(at)
+
+
+@pytest.mark.parametrize("vessel, q", [("cafe_pitcher", [np.radians(-133), 0.3, 0, 0, 0, 0]),
+                                       ("cafe_cup", [np.radians(-90), 0.2, 0, 0, 0, 0])])
+def test_the_judge_sees_the_vessels_of_the_earlier_clips(served, monkeypatch, vessel, q):
+    at = S.pour.spot_of(S.pour.CAFE[vessel[len("cafe_"):]])
+    model = served[0]
+    assert model.geom(vessel).pos[:2] == pytest.approx(at[:2])
+    assert model.geom(vessel).pos[2] - model.geom(vessel).size[1] == pytest.approx(at[2])
+    _start(monkeypatch, q)
+    _, result = S.run(S.CAFE, seconds=0.01)
+    assert any(vessel in pair for pair in result.arm[0]), result.arm
+    # And the hand, pointing down with one finger in it.
+    _start(monkeypatch, _hand_at(model, at + [0.035, 0, 0.06]))
+    _, result = S.run(S.CAFE, seconds=0.01)
+    found = [pair for pair in result.episode.contacts[0] if vessel in pair[:2]]
+    assert found and all(x == vessel or x.startswith("gripper/") for pair in found for x in pair[:2])
+    record = _record(served)
+    record["contacts"][0] = [*record["contacts"][0], found[0]]
+    assert "only_the_straw" in _judge(record).failed
 
 
 def test_the_renderer_gets_every_pose_from_the_start_on(monkeypatch):

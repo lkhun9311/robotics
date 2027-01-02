@@ -153,7 +153,8 @@ CAFE_ROUNDS = {
     "cafe_portafilter": ((0.0, 0.55, 0.202), (0.0, 0.55, 0.250), 0.0515),
     "cafe_handle": ((0.035, 0.508, 0.218), (0.109, 0.420, 0.217), 0.016),
 }
-BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.122, 0.0705), 0.065  # The ice bin, across and along its bearing.
+# The ice bin as the ice task turns it in the café, across and along its bearing.
+BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.0705, 0.122), 0.065
 NAPKIN = ((0.608, 0.815), (0.263, 0.464), (0.016, 0.031))  # With the straw on it, along the world's axes.
 
 
