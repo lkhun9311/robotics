@@ -134,6 +134,15 @@ def _pour_to(bottom):
     return change
 
 
+def _through_the_wall(run):
+    """Two spheres fall past the cup once they are out of the spout, and slide in through its wall."""
+    for k in (18, 19):
+        # Over the rim to 60 mm beside the cup, down there, and back in at the floor, each slower than a fall.
+        i, z = np.arange(N), run["shots"][:, k, 2].copy()
+        run["shots"][:, k, 1] -= np.interp(i, [0, 414, 420, 440, 455], [0.0, 0.0, 0.06, 0.06, 0.0])
+        run["shots"][:, k, 2] = np.where(i <= 413, z, np.interp(i, [413, 420, 435], [z[413], 0.219, 0.164]))
+
+
 def _pour_at(start, k):
     """One sphere falls at another time than the rest, which alone is within what may spill."""
     def change(run):
@@ -203,6 +212,11 @@ BROKEN = {
         (slice(400, None), slice(18, 20), 2), np.where(np.arange(N - 400) < 60, 0.319, 0.164)[:, None]), {"filled"}),
     "two_of_twenty_fall_beside_the_bore": (_shift("shots", (slice(None), [0, 2]), 0, [-0.005, 0.005]), {"filled"}),
     "two_of_twenty_stand_out_of_the_cup": (_pour_to(0.202), {"filled"}),
+    "two_of_twenty_pass_the_spout_outside_the_bore": (_shift("shots", (slice(0, 413), [0, 2]), 0, [-0.010, 0.010]),
+                                                      {"filled"}),
+    "two_of_twenty_leave_the_bore_as_they_pass_the_spout": (_shift("shots", (slice(413, None), [0, 2]), 0,
+                                                                   [-0.004, 0.004]), {"filled"}),
+    "two_of_twenty_go_in_through_the_wall": (_through_the_wall, {"filled"}),
     "two_of_twenty_still_move_at_the_end": (_shift("shots", (slice(900, None), slice(0, 2)), 1, -0.0015), {"filled"}),
     "espresso_falls_before_the_valve_opens": (_pour_at(1.5, 0), {"filled"}),
     "espresso_falls_through_the_shut_valve": (_pour_at(6.3, 18), {"filled"}),

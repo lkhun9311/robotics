@@ -23,7 +23,8 @@ Stages; PASS needs every one:
   OPEN_S of it, stayed open for the dose within DOSE_TOL, then moved only toward closed, was closed within OPEN_S and
   stays closed from that sample to the end, still through the final HOLD_S;
 - filled: at least FILL_MIN of the spheres came down through the spout's bore after the valve opened, without a jump,
-  and each of those stays in the cup from when it first enters it to the end, at least the whole final HOLD_S,
+  were inside the bore both before and after they passed its tip, and went into the cup through its mouth;
+  each of those stays in the cup from when it first enters it to the end, at least the whole final HOLD_S,
   through which it is wholly below the rim and moves no more than SHOT_MOVE;
   no sphere passes the spout before the valve opens or later than DRAIN_S after it has closed;
 - cup_still: at every sample the cup stands on the tray, no more than CUP_TILT off upright, and touches nothing but
@@ -107,6 +108,12 @@ def _inside(cup_row, shots, geo):
     part = (local[:, 2] - geo.cup_floor) / (geo.cup_rim - geo.cup_floor)
     radius = geo.cup_r_floor + (geo.cup_r_rim - geo.cup_r_floor) * part
     return (part > 0.0) & (part < 1.0) & (np.hypot(local[:, 0], local[:, 1]) < radius)
+
+
+def _over_mouth(cup_row, shots, geo):
+    """Per sphere, True when its centre is at or above the cup's rim and within the mouth at this sample."""
+    local = (shots - cup_row[1:4]) @ _mat(cup_row[4:8])
+    return (local[:, 2] >= geo.cup_rim) & (np.hypot(local[:, 0], local[:, 1]) < geo.cup_r_rim)
 
 
 def _closest(shots):
@@ -289,12 +296,18 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
 
     below = shots[:, :, 2] < geo.spout_z
     down = ~below[:-1] & below[1:]  # Per step and sphere, whether it passes the spout's tip.
-    beside = np.hypot(shots[1:, :, 0] - geo.spout[0], shots[1:, :, 1] - geo.spout[1]) > geo.bore
+    off_axis = np.hypot(shots[:, :, 0] - geo.spout[0], shots[:, :, 1] - geo.spout[1]) > geo.bore
+    beside = off_axis[:-1] | off_axis[1:]  # In either of the two samples around the passing.
     jumped = (np.linalg.norm(np.diff(shots, axis=0), axis=2) > FALL_MAX * np.diff(t)[:, None]).any(axis=0)
     poured = down.any(axis=0) & ~(down & beside).any(axis=0) & ~jumped
     # The same spheres must stay in the cup, from when each first enters it and through the hold.
     inside = np.array([_inside(cup[i], shots[i], geo) for i in range(n)])
-    kept = poured & inside[hold:].all(axis=0) & (np.diff(inside.astype(int), axis=0) >= 0).all(axis=0)
+    # A sphere that goes in must have been over the mouth in the sample before, and not beside the wall.
+    enters = ~inside[:-1] & inside[1:]
+    through_wall = np.zeros(shots.shape[1], dtype=bool)
+    for i in np.flatnonzero(enters.any(axis=1)):
+        through_wall |= enters[i] & ~_over_mouth(cup[i], shots[i], geo)
+    kept = poured & ~through_wall & inside[hold:].all(axis=0) & (np.diff(inside.astype(int), axis=0) >= 0).all(axis=0)
     axes = np.array([_mat(q)[:, 2] for q in cup[hold:, 4:8]])
     up = np.einsum("nj,npj->np", axes, shots[hold:] - cup[hold:, None, 1:4])
     kept &= up.max(axis=0) + geo.shot_r <= geo.cup_rim
