@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Judges the ice task from recorded poses, contacts and the gripper's load only.
+
+It never sees the controller, so a run passes by what happened to the cubes, the tongs and the glass.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+GRIPPER, TONG, GLASS_GEOM, BIN, ICE = "gripper/", "tong_", "glass_", "bin_", "ice_"
+STILL_S = 1.0  # s at the end over which everything must rest.
+STILL_M = 0.001
+LAPSE_S = 0.02  # s a pad may leave an arm: contact flickers for single steps, and tongs let go fall 2 mm in this time.
+GLASS_SHIFT, GLASS_TILT = 0.003, np.radians(2.0)
+PEG_NEAR = 0.006  # m, how close to its peg place the bend must end.
+RATED_FORCE, RATED_MOMENTS = 50.0, (5.0, 5.0, 3.0)  # The 2F-85's rating: N per axis, and N m about x, y and z.
+
+
+@dataclass(frozen=True)
+class Geometry:
+    glass: tuple  # (x, y) of the glass's axis at the start.
+    glass_base: float  # World height of the glass's base.
+    rim_r: float  # Inner radii at the rim and the base, and the glass's height and floor thickness.
+    base_r: float
+    height: float
+    floor: float
+    peg: tuple  # Where the bend of the tongs hangs.
+    cubes: tuple
+
+
+@dataclass
+class Verdict:
+    outcome: str
+    failed: list = field(default_factory=list)
+    detail: dict = field(default_factory=dict)
+
+
+def _matrices(q):
+    w, x, y, z = (q / np.linalg.norm(q, axis=1, keepdims=True)).T
+    return np.stack([np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
+                     np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1),
+                     np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1)], 1)
+
+
+def _inside(cube, glass, geo):
+    """Per sample, whether the cube's centre is within the glass's inner cone, in the glass's own frame."""
+    local = np.einsum("nji,nj->ni", _matrices(glass[:, 4:8]), cube[:, 1:4] - glass[:, 1:4])
+    r = geo.base_r + (geo.rim_r - geo.base_r) * np.clip(local[:, 2] / geo.height, 0, 1)
+    return (np.hypot(local[:, 0], local[:, 1]) < r) & (local[:, 2] > geo.floor) & (local[:, 2] < geo.height)
+
+
+def _longest_gap(flags):
+    """The longest run of False, in samples."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[1], flags.astype(int), [1]])))
+    return int(np.diff(edges)[::2].max()) if len(edges) else 0
+
+
+def _rest(stream, n):
+    tail = stream[-n:, 1:4]
+    return bool(np.ptp(tail, axis=0).max() < STILL_M)
+
+
+def judge(streams, contacts, load, geo, dt):
+    """streams maps the cubes, "tong" and "glass" to (N, 8) arrays of t and pose."""
+    try:
+        names = (*geo.cubes, "tong", "glass")
+        s = {k: np.asarray(streams[k], dtype=float) for k in names}
+        load = np.asarray(load, dtype=float)
+        n, still = len(s["glass"]), int(round(STILL_S / dt))
+        good = (n > 2 * still > 0 and len(contacts) == n and load.ndim == 2 and load.shape[1] == 7 and len(load) > 0
+                and np.all(np.isfinite(load))
+                and all(a.shape == (n, 8) and np.all(np.isfinite(a)) for a in s.values())
+                and all(np.all(np.abs(np.linalg.norm(a[:, 4:8], axis=1) - 1) < 1e-3) for a in s.values()))
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        good = False
+    if not good:
+        return Verdict("INCONCLUSIVE", detail={"reason": "a stream is missing, uneven, too short or not finite"})
+
+    held = np.zeros(n, dtype=bool)  # Both arms of the tongs touch the gripper.
+    pegged = np.zeros(n, dtype=bool)
+    stray = set()
+    for i, pairs in enumerate(contacts):
+        arms = set()
+        for a, b, *_ in pairs:
+            for p, q in ((a, b), (b, a)):
+                if p.startswith(GRIPPER):
+                    if q.startswith(("tong_right", "tong_left")):
+                        arms.add(q[:9])
+                    elif not q.startswith((GRIPPER, TONG)):
+                        stray.add((p, q))
+                if p.startswith(ICE) and not q.startswith((ICE, BIN, TONG, GLASS_GEOM)):
+                    stray.add((p, q))
+                if p.startswith(TONG) and not q.startswith((TONG, GRIPPER, ICE, "peg")):
+                    stray.add((p, q))
+            pegged[i] |= "peg" in (a, b) and (a.startswith(TONG) or b.startswith(TONG))
+        held[i] = len(arms) == 2
+
+    away = np.linalg.norm(s["tong"][:, 1:4] - np.array(geo.peg), axis=1) > 0.02
+    lapse = _longest_gap(held[away]) * dt
+    inside = {k: _inside(s[k], s["glass"], geo) for k in geo.cubes}
+    left = {k: np.linalg.norm(s[k][:, 1:4] - s[k][0, 1:4], axis=1) > 0.05 for k in geo.cubes}
+    glass = s["glass"]
+    shift = float(np.linalg.norm(glass[:, 1:4] - glass[0, 1:4], axis=1).max())
+    tilt = float(np.arccos(np.clip(_matrices(glass[:, 4:8])[:, 2, 2], -1, 1)).max())
+    peak = np.abs(load[:, 1:]).max(axis=0)
+    checks = {
+        "delivered": all(inside[k][-1] and _rest(s[k], still) for k in geo.cubes),
+        # Once in the glass a cube stays there.
+        "kept": all(inside[k].any() and inside[k][np.argmax(inside[k]):].all() for k in geo.cubes),
+        "taken": all(left[k].any() for k in geo.cubes),
+        "tongs_held": bool(away.any() and lapse <= LAPSE_S),
+        "hung_up": bool(not away[-still:].any() and pegged[-1] and not held[-still:].any()
+                        and np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) < PEG_NEAR
+                        and _rest(s["tong"], still)),
+        "glass_still": shift < GLASS_SHIFT and tilt < GLASS_TILT,
+        "no_stray_contact": not stray,
+        "within_rating": bool(peak[:3].max() <= RATED_FORCE and np.all(peak[3:] <= RATED_MOMENTS)),
+    }
+    detail = {"in_glass": sum(bool(v[-1]) for v in inside.values()), "glass_shift_mm": shift * 1000,
+              "glass_tilt_deg": float(np.degrees(tilt)), "force_n": float(peak[:3].max()),
+              "moment_nm": peak[3:].round(2).tolist(), "lapse_s": lapse, "stray": sorted(stray)[:6],
+              "tong_end_mm": float(np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) * 1000)}
+    failed = [k for k, ok in checks.items() if not ok]
+    return Verdict("FAIL" if failed else "PASS", failed, detail)

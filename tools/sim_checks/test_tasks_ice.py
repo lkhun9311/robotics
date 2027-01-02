@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The ice task: three layouts pass, every negative control fails its check, and the judge catches altered records."""
+import copy
+
+import numpy as np
+import pytest
+
+from tasks import ice, ice_judge
+
+
+@pytest.fixture(scope="module")
+def episode():
+    return ice.run(ice.SEEDS[0])[1]
+
+
+def judged(episode, *, streams=None, contacts=None, load=None):
+    return ice_judge.judge(streams or episode.stream, contacts or episode.contacts,
+                           episode.load if load is None else load, ice.geometry(), episode.dt)
+
+
+def moved(episode, name, rows, offset):
+    streams = copy.deepcopy(episode.stream)
+    streams[name][rows, 1:4] += offset
+    return streams
+
+
+def test_the_first_layout_passes(episode):
+    v = ice.verdict(ice.SEEDS[0], episode)
+    assert v.outcome == "PASS", (v.failed, v.detail)
+
+
+@pytest.mark.parametrize("seed", ice.SEEDS[1:])
+def test_the_other_layouts_pass(seed):
+    v = ice.verdict(seed, ice.run(seed)[1])
+    assert v.outcome == "PASS", (v.failed, v.detail)
+
+
+@pytest.mark.parametrize("name", ice.CONTROLS)
+def test_a_negative_control_fails_its_check(name):
+    _, v = ice.control(name)
+    assert v.outcome == "FAIL" and ice.CONTROLS[name][1] <= set(v.failed), (v.failed, v.detail)
+
+
+def test_nothing_ties_the_tongs_or_the_ice_to_anything():
+    model = ice.build()
+    # Connect and weld constraints name bodies; the gripper's own joint coupling names joints.
+    ties = [i for i in range(model.neq) if model.eq_type[i] in (0, 1)]
+    tied = {model.body(b).name for i in ties for b in (model.eq_obj1id[i], model.eq_obj2id[i])}
+    assert ties and all(name.startswith("gripper/") for name in tied), tied
+    assert all(model.jnt_stiffness[model.joint(j).id] > 0 for j in ice.ARM_JOINTS)
+
+
+def test_a_cube_that_jumps_out_of_the_glass_fails_kept(episode):
+    n = len(episode.stream["ice_0"])
+    v = judged(episode, streams=moved(episode, "ice_0", slice(n // 2, n // 2 + 5), [0.2, 0, 0]))
+    assert v.failed == ["kept"]
+
+
+def test_a_glass_pushed_4_mm_fails_glass_still(episode):
+    streams = copy.deepcopy(episode.stream)
+    half = len(streams["glass"]) // 2
+    for name in ("glass", *ice.ice_names()):
+        streams[name][half:, 1] += 0.004
+    assert "glass_still" in judged(episode, streams=streams).failed
+
+
+def test_a_lapse_of_30_ms_while_carrying_fails_tongs_held(episode):
+    contacts = list(episode.contacts)
+    at, n = len(contacts) // 2, int(round(0.030 / episode.dt))
+    for i in range(at, at + n):
+        contacts[i] = [c for c in contacts[i] if not any(x.startswith("gripper/") for x in c[:2])]
+    assert judged(episode, contacts=contacts).failed == ["tongs_held"]
+
+
+@pytest.mark.parametrize("pair", [("gripper/left_pad1", "ice_3"), ("ice_2", "floor"),
+                                  ("tong_left_plate", "glass_wall3")])
+def test_one_stray_contact_fails(episode, pair):
+    contacts = list(episode.contacts)
+    contacts[100] = [*contacts[100], (*pair, np.zeros(3), np.zeros(3))]
+    assert judged(episode, contacts=contacts).failed == ["no_stray_contact"]
+
+
+@pytest.mark.parametrize("column, value", [(2, 51.0), (4, 5.1), (6, 3.1)])
+def test_a_load_past_the_grippers_rating_fails(episode, column, value):
+    load = episode.load.copy()
+    load[200, column] = -value
+    assert judged(episode, load=load).failed == ["within_rating"]
+
+
+def test_tongs_that_end_off_the_peg_fail_hung_up(episode):
+    n = len(episode.stream["tong"])
+    v = judged(episode, streams=moved(episode, "tong", slice(n - 600, n), [0, 0, -0.01]))
+    assert v.failed == ["hung_up"]
+
+
+def test_a_missing_or_broken_stream_is_inconclusive(episode):
+    streams = copy.deepcopy(episode.stream)
+    streams["ice_1"][10, 2] = np.nan
+    assert judged(episode, streams=streams).outcome == "INCONCLUSIVE"
+    assert judged(episode, contacts=episode.contacts[:-1]).outcome == "INCONCLUSIVE"
+    del streams["ice_1"]
+    assert judged(episode, streams=streams).outcome == "INCONCLUSIVE"
