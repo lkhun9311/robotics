@@ -12,18 +12,19 @@ Stages; PASS needs every one:
   gripper touched it with no gap longer than TOUCH_GAP, pushing at least FORCE_MIN;
   at every touch the gripper points along the button's axis with its pinch site near the cap;
 - force: the net force of the gripper on the button never exceeds FORCE_MAX, and its moment never exceeds its rating;
-- returned: the gripper keeps touching the button until it lets it go, then the button moves only outward, is out
-  within RETURN_S, and stays out from that sample to the end;
+- returned: the gripper touches the button in one go, from before the press until it lets it go for good;
+  the button comes to rest only after that, within RETURN_S and moving only outward, and rests to the end;
 - opened: the valve was closed until the button passed the switch point, moved only toward open and was open within
   OPEN_S of it, stayed open for the dose within DOSE_TOL, then moved only toward closed, was closed within OPEN_S and
   stays closed from that sample to the end;
 - filled: at least FILL_MIN of the spheres came down through the spout's bore after the valve opened, without a jump,
-  and each of those is in the cup through the whole final HOLD_S;
+  and each of those stays in the cup from when it first enters it to the end, at least the whole final HOLD_S;
   no sphere passes the spout before the valve opens or later than DRAIN_S after it has closed;
 - cup_still: at every sample the cup is within CUP_MOVE of where it started, no more than CUP_TILT off upright and
   turned no more than CUP_TURN from its first pose;
 - only_button: at no sample does any part of the robot touch anything but the button, nor any part but the gripper
-  touch the button, the two contact records agree, and the gripper carries load only where it touches;
+  touch the button, the two contact records agree, and the gripper carries a force or a moment only in
+  a step that starts with a touch;
 - ended: through the final HOLD_S the gripper is still and the robot touches nothing, and it ends CLEAR or more from
   the machine and the cup, with the pinch site as far from the button.
 INCONCLUSIVE means the recording cannot be judged: malformed, not finite, uneven, on different clocks, without the
@@ -43,6 +44,7 @@ REST_TOL = 0.002  # m, how far from the tray's top the cup's underside may be.
 CUP_MOVE, CUP_TILT, CUP_TURN = 0.001, np.radians(1.0), np.radians(1.0)
 TOUCH_GAP = 0.01  # s a light cap may run ahead of the fingertips as they meet.
 BUTTON_OUT = 0.0002  # m of travel below which the button counts as out.
+AT_REST = 5e-5  # m from its stop within which the button rests; it is recorded 6e-6 m from it.
 FORCE_MIN, FORCE_MAX = 3.0, 10.0  # N; the upper limit, above the 6 N of a stiff button, is our assumption.
 RATED_MOMENT = (5.0, 5.0, 3.0)  # N m about each axis of the gripper; its rated 50 N per axis is above FORCE_MAX.
 RETURN_S, OPEN_S, DOSE_TOL = 0.5, 0.3, 0.3  # s
@@ -50,7 +52,9 @@ DRAIN_S = 0.2  # s for what is below the closed valve to leave the spout.
 RANGE_TOL = 5e-4  # m past its range that a joint may be read, because its stop gives a little.
 PINCH_NEAR, PRESS_ANGLE = 0.025, np.radians(3.0)  # Of the pinch site from the cap, and of the gripper from its axis.
 FALL_MAX = 2.0  # m/s; a fall from the store to the cup's floor ends at 1.8.
-ROUND_S = 1e-9  # s, so that rounding of the clock never drops the sample exactly at the end of an interval.
+# s, the rounding of the clock: a run's clock, a sum of steps, is up to 2e-12 s off.
+# Every comparison with a deadline allows for it, and for no more.
+ROUND_S = 1e-11
 FILL_MIN = 0.95
 STILL_MOVE, STILL_TURN = 0.001, np.radians(0.5)
 CLEAR = 0.05  # m
@@ -145,7 +149,7 @@ def _read(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     # A record that lacks its start or its end could hide what happened there.
     if abs(t[0]) >= dt / 2 or n - 1 != round(seconds / dt):
         return "not the whole run"
-    if t[-1] - t[0] < HOLD_S:
+    if t[-1] - t[0] < HOLD_S - ROUND_S:
         return "shorter than the hold"
     return cup, shots, button[:, 1], valve[:, 1], pinch, load, contacts, touches, clearance
 
@@ -185,7 +189,6 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
                          and tilt[0] <= CUP_TILT and np.all(shots[0, :, 2] > geo.spout_z)
                          and button[0] <= BUTTON_OUT and is_closed[0] and not touching[0])
 
-    touch_t = t[on_button]
     force = np.linalg.norm(load[:, 1:4], axis=1)
     detail["force_max_n"] = float(force.max())
     moved_in = np.flatnonzero(button > BUTTON_OUT)
@@ -204,19 +207,17 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     ok["force"] = bool(FORCE_MIN <= load[:, 3].max() and force.max() <= FORCE_MAX
                        and np.all(np.abs(load[:, 4:7]).max(axis=0) <= RATED_MOMENT))
 
-    # Recorded releases show no inward motion at all between the last touch and rest, so none is allowed.
-    # The button is back at the first sample at rest after it was past the switch point.
-    back = made[-1] + np.flatnonzero(button[made[-1]:] <= BUTTON_OUT) if len(made) else ()
-    if len(back):
-        at, back = int(made[-1]), int(back[0])
-        held = at + np.flatnonzero(on_button[at:back])
-        if len(held):
-            let_go = int(held[-1])
-            detail["return_s"] = float(t[back] - t[let_go])
-            ok["returned"] = bool(np.diff(t[held], prepend=t[at]).max() <= TOUCH_GAP + ROUND_S
-                                  and np.diff(button[let_go:back + 1]).max() <= 0
-                                  and t[back] - t[let_go] <= RETURN_S + ROUND_S
-                                  and np.all(button[back:] <= BUTTON_OUT))
+    # The gripper lets go at its last touch in the whole record, and the button rests from the first sample after which
+    # it never leaves its stop again.
+    touched, away_from_stop = np.flatnonzero(on_button), np.flatnonzero(np.abs(button) > AT_REST)
+    rests = int(away_from_stop[-1]) + 1 if len(away_from_stop) else 0
+    if len(made) and len(touched) and made[-1] <= touched[-1] < rests < n:
+        let_go = int(touched[-1])
+        detail["return_s"] = float(t[rests] - t[let_go])
+        # Recorded releases show no inward motion at all until the button is out, so none is allowed.
+        inward = (np.diff(button[let_go:]) > 0) & (button[let_go + 1:] > AT_REST)
+        ok["returned"] = bool(np.diff(t[touched]).max(initial=0.0) <= TOUCH_GAP + ROUND_S and not inward.any()
+                              and t[rests] - t[let_go] <= RETURN_S + ROUND_S)
 
     opened = np.flatnonzero(is_open)
     shut = opened[-1] + np.flatnonzero(is_closed[opened[-1]:]) if len(opened) else ()
@@ -227,9 +228,9 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     if len(shut) and len(made):
         at, shut = int(made[0]), int(shut[0])
         # Between closed and open the valve moves one way only; its recorded ramps show no noise at all.
-        ok["opened"] = bool(is_closed[:at + 1].all() and at < first and t[first] - t[at] <= OPEN_S
+        ok["opened"] = bool(is_closed[:at + 1].all() and at < first and t[first] - t[at] <= OPEN_S + ROUND_S
                             and np.diff(valve[at:first + 1]).min() >= 0 and is_open[first:last + 1].all()
-                            and abs(t[last] - t[first] - geo.dose_s) <= DOSE_TOL
+                            and abs(t[last] - t[first] - geo.dose_s) <= DOSE_TOL + ROUND_S
                             and np.diff(valve[last:shut + 1]).max() <= 0
                             and t[shut] - t[last] <= OPEN_S + ROUND_S and is_closed[shut:].all())
 
@@ -238,11 +239,12 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     beside = np.hypot(shots[1:, :, 0] - geo.spout[0], shots[1:, :, 1] - geo.spout[1]) > geo.bore
     jumped = (np.linalg.norm(np.diff(shots, axis=0), axis=2) > FALL_MAX * np.diff(t)[:, None]).any(axis=0)
     poured = down.any(axis=0) & ~(down & beside).any(axis=0) & ~jumped
-    # The same spheres must stay in the cup through the hold.
-    kept = poured & np.all([_inside(cup[i], shots[i], geo) for i in range(hold, n)], axis=0)
+    # The same spheres must stay in the cup, from when each first enters it and through the hold.
+    inside = np.array([_inside(cup[i], shots[i], geo) for i in range(n)])
+    kept = poured & inside[hold:].all(axis=0) & (np.diff(inside.astype(int), axis=0) >= 0).all(axis=0)
     detail["in_cup"], detail["shots"] = int(kept.sum()), shots.shape[1]
     if len(opened):
-        late = t[1:] > (t[shut] if isinstance(shut, int) else np.inf) + DRAIN_S
+        late = t[1:] - (t[shut] if isinstance(shut, int) else np.inf) > DRAIN_S + ROUND_S
         ok["filled"] = bool(kept.sum() >= FILL_MIN * shots.shape[1] and not below[:opened[0] + 1].any()
                             and not down[late].any())
 
@@ -253,8 +255,9 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
                            and tilt.max() <= CUP_TILT and spun <= CUP_TURN)
 
     detail["touched"] = sorted(strays)
-    # The load belongs to the step before a sample, and a light cap may lose touch for a moment.
-    unseen = [x for x in t[force > 0.0] if not np.any(np.abs(touch_t - x) <= TOUCH_GAP + ROUND_S)]
+    # A sample's load is that of the step that ends there, so the touch that carries it is in the sample before.
+    loaded = np.any(load[:, 1:7] != 0.0, axis=1)
+    unseen = loaded[0] or np.any(loaded[1:] & ~on_button[:-1])
     detail["contacts_agree"] = agree
     ok["only_button"] = bool(not strays and agree and not unseen)
 

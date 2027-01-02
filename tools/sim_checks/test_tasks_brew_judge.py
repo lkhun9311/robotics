@@ -43,7 +43,7 @@ def _good():
     valve = np.stack([t, np.interp(t, [2.0, 2.04, 6.04, 6.08], [0.0, 0.019, 0.019, 0.0])], 1)
     load = np.zeros((N, 7))
     load[:, 0] = t
-    load[190:251, 3] = 4.7
+    load[191:252, 3] = 4.7  # Each row is the load of the step that ends there.
     shots = np.zeros((N, 20, 3))
     for k in range(20):
         shots[:, k, 0], shots[:, k, 1] = 0.0045 * (k % 3 - 1), 0.6 + 0.0045 * (k // 3 % 3 - 1)
@@ -118,6 +118,11 @@ def _in_turn(run):
     run["shots"][760:, 1, 1] -= np.clip(-swing, 0.0, None)
 
 
+def _out_and_back(run):
+    """Two spheres leave the cup and come back before the hold."""
+    run["shots"][500:700, 0:2, 1] -= 0.05 * np.sin(np.pi * np.arange(200) / 200)[:, None]
+
+
 def _pour_at(start):
     """One sphere falls at another time than the rest, which alone is within what may spill."""
     def change(run):
@@ -134,18 +139,19 @@ BROKEN = {
     "button_starts_pressed_and_goes_on_past_the_switch": (_put("button", slice(0, 200), 1, 0.0005),
                                                           {"started", "pressed"}),
     "valve_starts_open": (_put("valve", 0, 1, 0.005), {"started", "opened"}),
-    "robot_starts_on_the_button": (_touch([0], "button_cap"), {"started", "pressed"}),
-    "button_goes_in_alone": (_both(_touch(range(190, 200)), _put("load", slice(190, 200), 3, 0.0)), {"pressed"}),
-    "button_passes_the_switch_untouched": (_touch([200]), {"pressed"}),
+    "robot_starts_on_the_button": (_touch([0], "button_cap"), {"started", "pressed", "returned"}),
+    "button_goes_in_alone": (_both(_touch(range(190, 200)), _put("load", slice(191, 201), 3, 0.0)), {"pressed"}),
+    "button_passes_the_switch_untouched": (_both(_touch([200]), _put("load", 201, 3, 0.0)),
+                                           {"pressed", "returned"}),
     "button_moved_alone_before_the_press": (_put("button", slice(100, 110), 1, 0.001), {"pressed"}),
     "two_presses": (_put("button", slice(220, 225), 1, 0.0), {"pressed"}),
-    "no_push_until_past_the_switch": (_put("load", slice(190, 202), 3, 2.9), {"pressed"}),
+    "no_push_until_past_the_switch": (_put("load", slice(191, 202), 3, 2.9), {"pressed"}),
     "pressed_askew": (_put("pinch", slice(150, 280), slice(4, 8), _about_x(-86.0)), {"pressed"}),
     "gripper_recorded_elsewhere": (_shift("pinch", slice(150, 280), 1, 0.03), {"pressed"}),
     "button_never_reaches_the_switch": (lambda run: run["button"].__setitem__((slice(None), 1),
                                                                             0.5 * run["button"][:, 1]),
                                         {"pressed", "returned", "opened"}),
-    "push_too_weak": (_put("load", slice(190, 251), 3, 2.9), {"pressed", "force"}),
+    "push_too_weak": (_put("load", slice(191, 252), 3, 2.9), {"pressed", "force"}),
     "push_too_strong": (_put("load", 210, 3, 10.1), {"force"}),
     "push_too_strong_sideways": (_put("load", 210, 1, -9.0), {"force"}),
     "twist_over_the_rating": (_put("load", 210, 6, 3.1), {"force"}),
@@ -154,7 +160,12 @@ BROKEN = {
     "button_moves_in_again_before_the_deadline": (_put("button", slice(260, 270), 1, 0.0005), {"returned"}),
     "button_turns_back_on_its_way_out": (_put("button", slice(250, 254), 1, [0.0014, 0.0005, 0.0006, 0.0]),
                                          {"returned"}),
-    "button_stays_in_alone": (_both(_touch(range(210, 240)), _put("load", slice(210, 240), 3, 0.0)), {"returned"}),
+    "button_stays_in_alone": (_both(_touch(range(210, 240)), _put("load", slice(211, 241), 3, 0.0)), {"returned"}),
+    "gripper_lets_go_after_the_button_is_back": (_both(_touch(range(251, 270), "button_cap"),
+                                                       _put("load", slice(252, 271), 3, 1.0)), {"returned"}),
+    "gripper_brushes_the_button_before_the_press": (_touch([170], "button_cap"), {"returned"}),
+    "gripper_brushes_the_button_after_the_press": (_touch([275], "button_cap"), {"returned"}),
+    "button_hangs_a_little_short_of_its_stop": (_put("button", slice(252, None), 1, 0.0001), {"returned"}),
     "valve_moves_before_the_switch": (_put("valve", 198, 1, 0.004), {"opened"}),
     "valve_opens_late": (_both(_put("valve", slice(200, 240), 1, 0.0), _put("valve", slice(600, 630), 1, 0.019)),
                          {"opened"}),
@@ -167,6 +178,7 @@ BROKEN = {
     "valve_leaks_at_the_end": (_put("valve", -1, 1, 0.004), {"opened"}),
     "two_of_twenty_spill": (_put("shots", (slice(450, None), slice(0, 2)), 0, [0.05, 0.06]), {"filled"}),
     "two_of_twenty_hop_out_once": (_put("shots", (-5, slice(0, 2)), 0, 0.05), {"filled"}),
+    "two_of_twenty_leave_the_cup_before_the_hold": (_out_and_back, {"filled"}),
     "two_of_twenty_are_out_in_turn": (_in_turn, {"filled"}),
     "two_of_twenty_appear_in_the_cup": (lambda run: run["shots"].__setitem__(
         (slice(400, None), slice(0, 2), 2), np.where(np.arange(N - 400) < 20, 0.31, 0.155)[:, None]), {"filled"}),
@@ -184,12 +196,15 @@ BROKEN = {
                                               {"only_button"}),
     "one_record_lacks_the_touches": (_each("touches", range(N), []), {"only_button"}),
     "gripper_carries_load_with_no_touch": (_put("load", 400, 2, 1.0), {"only_button"}),
+    "gripper_carries_a_moment_with_no_touch": (_put("load", slice(252, None), 5, 1.0), {"only_button"}),
+    "gripper_carries_a_moment_just_after_the_touch": (_put("load", 252, 4, 0.1), {"only_button"}),
+    "gripper_carries_load_at_the_start": (_put("load", 0, 3, 0.1), {"only_button"}),
     "arm_moves_at_the_end": (_shift("pinch", -1, 1, 0.0015), {"ended"}),
     "gripper_turns_at_the_end": (_put("pinch", -1, slice(4, 8), _about_x(-89.3)), {"ended"}),
     "robot_ends_near_the_machine": (lambda run: run.__setitem__("clearance", 0.049), {"ended"}),
     "gripper_ends_at_the_button": (_put("pinch", slice(700, None), 2, 0.633), {"ended"}),
     "robot_touches_at_the_end": (_both(_touch([N - 1], "button_cap"), _put("pinch", N - 1, 2, 0.45)),
-                                 {"pressed", "ended"}),
+                                 {"pressed", "returned", "ended"}),
 }
 
 
@@ -306,9 +321,12 @@ def test_the_hold_includes_the_sample_exactly_its_length_before_the_end():
 
 def test_the_sample_exactly_at_the_end_of_an_interval_counts():
     t = _good()["cup"][:, 0]
-    # Where the clock's rounding makes an interval of exactly the allowed length look longer.
+    # Each deadline is met exactly, and missed by one sample, where the clock's rounding makes the interval look longer.
+    def late(seconds, rows):
+        return next(i for i in rows if t[i + int(round(seconds / DT))] - t[i] > seconds)
+
     wait = int(round(bj.RETURN_S / DT))
-    last = next(i for i in range(251, 700) if t[i + wait] - t[i] > bj.RETURN_S)
+    last = late(bj.RETURN_S, range(251, 700))
     for extra, failed in ((0, []), (1, ["returned"])):
         run = _good()
         _touch(range(251, last + 1), "button_cap")(run)
@@ -316,13 +334,49 @@ def test_the_sample_exactly_at_the_end_of_an_interval_counts():
         run["button"][250:last + wait + extra, 1] = 0.0005
         assert _judge(run).failed == failed
     wait = int(round(bj.OPEN_S / DT))
-    last = next(i for i in range(500, 700) if t[i + wait] - t[i] > bj.OPEN_S)
+    last = late(bj.OPEN_S, range(500, 700))
     for extra, failed in ((0, []), (1, ["opened"])):
         run = _good()
         run["valve"][:, 1] = np.where((t >= 2.035) & (np.arange(N) <= last), 0.019, 0.0)
         run["valve"][last + 1:last + wait + extra, 1] = 0.01
         geo = dataclasses.replace(GEO, dose_s=float(t[last]) - 2.04)
         assert _judge(run, geo=geo).failed == failed
+    # The opening: the whole press moves so that the switch makes where the rounding shows.
+    at = late(bj.OPEN_S, range(201, 300))
+    for extra, failed in ((0, []), (1, ["opened"])):
+        run = _good()
+        for key in ("button", "load", "pinch"):
+            run[key][:, 1:] = np.roll(run[key][:, 1:], at - 200, axis=0)
+        for key in ("contacts", "touches"):
+            run[key] = run[key][200 - at:] + run[key][:200 - at]
+        first = at + wait + extra
+        run["valve"][:, 1] = np.where((np.arange(N) >= first) & (np.arange(N) <= 604), 0.019, 0.0)
+        geo = dataclasses.replace(GEO, dose_s=float(t[604] - t[first]))
+        assert _judge(run, geo=geo).failed == failed
+    # The dose, which may be off by DOSE_TOL.
+    for end, failed in ((604, []), (605, ["opened"])):
+        run = _good()
+        run["valve"][:, 1] = np.where((np.arange(N) >= 204) & (np.arange(N) <= end), 0.019, 0.0)
+        geo = dataclasses.replace(GEO, dose_s=float(np.nextafter(t[604] - t[204] - bj.DOSE_TOL, 0.0)))
+        assert _judge(run, geo=geo).failed == failed
+    # The drain: one sphere passes the spout exactly DRAIN_S after the valve has closed.
+    for extra, failed in ((0, []), (1, ["filled"])):
+        run = _good()
+        shut = late(bj.DRAIN_S, range(605, 700))
+        run["valve"][:, 1] = np.where((t >= 2.035) & (np.arange(N) < shut), 0.019, 0.0)
+        passes = shut + int(round(bj.DRAIN_S / DT)) + extra
+        run["shots"][:, 0, 2] = np.where(np.arange(N) < passes, 0.24, 0.23)
+        geo = dataclasses.replace(GEO, dose_s=float(t[shut - 1]) - 2.04)
+        v = _judge(run, geo=geo)
+        assert v.failed == failed and v.detail["in_cup"] == 19, v
+
+
+def test_a_record_exactly_as_long_as_the_hold_is_judged():
+    run = _rows(_good(), range(int(round(bj.HOLD_S / DT)) + 1))
+    for key in ("cup", "button", "valve", "pinch", "load"):
+        run[key][1:, 0] = np.nextafter(run[key][1:, 0], 0.0)
+    assert run["cup"][-1, 0] < bj.HOLD_S
+    assert _judge(run, seconds=bj.HOLD_S).verdict == "FAIL"
 
 
 def test_a_record_too_coarse_to_see_a_touch_end_is_inconclusive():

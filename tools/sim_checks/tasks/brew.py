@@ -207,9 +207,10 @@ def build(seed=Seed(), variant=Variant(), *, shots=True):
 
     # The button: a cap on its own spring, with nothing else on it.
     # Its contact is stiff and has priority, because a soft one let the light cap chatter against the fingertips.
+    # Its stops are overdamped, because critically damped ones let the preload buzz the light cap by 0.26 mm.
     button = slider("brew_button", lay.button, range=[0, BUTTON_TRAVEL], stiffness=BUTTON_K,
-                    springref=-PRELOAD / BUTTON_K, damping=BUTTON_DAMPING, solref_limit=HARD,
-                    solimp_limit=[0.99, 0.999, 0.0001, 0.5, 2])
+                    springref=-PRELOAD / BUTTON_K, damping=BUTTON_DAMPING, solref_limit=[0.004, 2.0],
+                    solimp_limit=[0.999, 0.9999, 0.0001, 0.5, 2])
     button.add_geom(name=BUTTON_GEOM, type=cyl, size=[BUTTON_R, 0.006, 0], pos=[0.006, 0, 0],
                     quat=el.quat_of(lying).tolist(), rgba=[0.15, 0.55, 0.25, 1], mass=BUTTON_MASS, friction=STEEL,
                     priority=2, solref=HARD)
