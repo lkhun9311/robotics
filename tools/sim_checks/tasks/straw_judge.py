@@ -265,8 +265,10 @@ def _contradiction(straw, sm, cubes, pinch, load, gripper_on, held, both, carrie
         return "the hand has a load and touches nothing"
     if (carried & both).any():
         # Pads that open still touch the straw for a sample or two after their force is gone.
+        # The first sample of a touch has no load either, because its step began without one.
         # Any other sample without a load is one the straw cannot have been carried in.
-        for a, b in _runs(carried & both & ~load[:, 1:4].any(axis=1)):
+        began_touching = np.r_[False, gripper_on[:-1]]
+        for a, b in _runs(carried & both & began_touching & ~load[:, 1:4].any(axis=1)):
             if (b - a) * dt > LAPSE_S or b == len(both) or both[b]:
                 return "the hand carries the straw without any load"
         force = np.linalg.norm(load[carried & both, 1:4], axis=1)

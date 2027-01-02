@@ -110,7 +110,8 @@ def _touched_and_then_shoved(r):
 
 def _slack_and_then_open(r):
     # For 10 ms the pads touch without any force, and for 14 ms more they do not touch at all.
-    r["load"][_rows(8.0, 0.024), 1:] = 0.0
+    # The step that ends with the first new touch began without one, so its load is zero too.
+    r["load"][_rows(8.0, 0.026), 1:] = 0.0
     _without(8.010, 0.014, "gripper/")(r)
 
 
