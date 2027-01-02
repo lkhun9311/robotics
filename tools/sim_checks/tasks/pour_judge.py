@@ -2,6 +2,7 @@
 """Judge of pouring a drink into a glass of ice, from recorded simulator state and contacts only.
 
 Every record has one row per physics step, on one clock that starts at zero and has no gap.
+The contact lists carry no time of their own, so they are matched to the clock by their length alone.
 The inputs are the (t, x, y, z, qw, qx, qy, qz) samples of the vessel, the glass and each ice cube, the positions of
 the liquid particles, the contact pairs, the gripper load and the pinch-site pose of each sample, and the fixed
 geometry of the scene.
@@ -20,22 +21,23 @@ Checks; PASS needs every one:
   upright on its place with all its contents in it, and the gripper touches nothing;
 - carried: while the vessel is not over the glass it stays within CARRY_TILT of upright and nothing leaves it, and what
   leaves it does so between two samples at which it is over the glass;
-- held: whenever the vessel is off what it stands on both fingers touch it, but for LAPSE_S in all, and as long as the
-  gripper does not touch it, at any time of the run, it neither moves more than LOOSE_MOVE nor turns more than
-  LOOSE_TURN;
+- held: whenever the vessel is off what it stands on, above it, below it or beside it, both fingers touch it, but for
+  LAPSE_S in all, and as long as the gripper does not touch it, at any time of the run, it neither moves more than
+  LOOSE_MOVE nor turns more than LOOSE_TURN;
 - poured: through the final hold at least POUR_MIN of the planned liquid is in the glass;
-- aimed: through the final hold at least POUR_MIN of the liquid that left the vessel is in the glass;
+- aimed: through the final hold at least POUR_MIN of the liquid that ever left the vessel is in the glass;
 - spill_within_limit: over the whole run at most SPILL_MAX of the planned liquid was spilled;
-- glass_still: in every sample the glass is on what it stands on, upright, and between any two samples it neither slid
-  more than GLASS_SLIDE nor turned more than GLASS_TILT about any axis;
-- contents_stayed: in every sample every ice cube, and any drink poured earlier, is in the glass, and no corner of a
-  cube is above the rim;
+- glass_still: in every sample the glass is upright and within REST_TOL of what it stands on, and between any two
+  samples it neither slid more than GLASS_SLIDE nor turned more than GLASS_TILT about any axis;
+- contents_stayed: in every sample every ice cube, and any drink poured earlier, is in the glass, no corner of a cube
+  is above the rim, and every particle that is poured stays in the glass from the first sample it is in it;
 - returned: through the final hold the vessel is upright at rest on its spot;
 - only_the_vessel: the gripper touched nothing but the vessel, the vessel nothing but the gripper, the liquid and
   what it stands on, and the glass nothing but its contents, the liquid and what it stands on;
 - arm_free: the links of the arm touched nothing;
 - let_go: through the final hold no part of the gripper touches any part of the vessel;
-- clear: through the final hold the pinch point is CLEAR away from the vessel and the glass and is still;
+- clear: through the final hold the pinch point is CLEAR away from the vessel and the glass, and the hand is
+  still, in place and in turn;
 - at_rest: over the last REST_S, the sample exactly that long before the end included, the vessel, the glass and every
   cube neither move more than REST_MOVE nor turn more than REST_TURN about any axis;
 - within_rating: in every sample the gripper's load stays inside what the 2F-85 is rated for.
@@ -55,6 +57,7 @@ HOLD_S = 2.0
 POUR_MIN = 0.95
 SPILL_MAX = 0.02  # Of the planned liquid.
 OFF_COUNTER, LAPSE_S = 0.005, 0.02  # m from which the vessel is off the counter, and s a finger may leave it then.
+OFF_SPOT = 0.02  # m from its spot at which the vessel is off the counter too, unless it touches what it stands on.
 # While both fingers touch the vessel the pinch point, the middle of the 22 mm wide and 37 mm long pads, is at most
 # PINCH_NEAR from the vessel's axis and at most PINCH_PAST below its base or above its rim.
 PINCH_NEAR, PINCH_PAST = 0.05, 0.011  # m
@@ -74,7 +77,7 @@ REST_S = 1.0
 REST_MOVE = 0.001  # m
 REST_TURN = np.radians(1.0)
 CLEAR = 0.08  # m from the pinch point to the vessel's and the glass's axes.
-PINCH_DRIFT = 0.002  # m the pinch point may move through the hold.
+PINCH_DRIFT, PINCH_TURN = 0.002, np.radians(1.0)  # How far the hand may move and turn through the hold.
 # The 2F-85's limits on an external load: N along each axis and N m about its own x, y and z axes.
 RATED_FORCE, RATED_MOMENT = 50.0, (5.0, 5.0, 3.0)
 BATCH = 1000  # Samples.
@@ -226,9 +229,9 @@ def _coincide(points):
     return False
 
 
-def _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, geo):
+def _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, off_counter, geo):
     """What in the records cannot be true at once, or None."""
-    carried = both & (vessel[:, 3] - geo.spot[2] > OFF_COUNTER)
+    carried = both & off_counter
     middles = np.stack([c[:, 1:4] for c in cubes], 1)
     for i in range(len(cubes)):
         for j in range(i):
@@ -304,17 +307,19 @@ def _runs(flags):
     return list(zip(edges[::2], edges[1::2]))
 
 
-def _touches(contacts, geo):
-    """What touched something it may not, and three flags per sample.
+def _touches(contacts, glass_contacts, geo):
+    """What touched something it may not, and four flags per sample.
 
-    They say whether the gripper touched anything, whether it touched the vessel, and whether both fingers did.
+    They say whether the gripper touched anything, whether it touched the vessel, whether both fingers did, and whether
+    the vessel touched what it stands on.
     """
-    gripper_on, held, both = (np.zeros(len(contacts), dtype=bool) for _ in range(3))
+    gripper_on, held, both, standing = (np.zeros(len(contacts), dtype=bool) for _ in range(4))
     foreign = set()
     for i, pairs in enumerate(contacts):
         fingers = set()
-        for pair in pairs:
+        for pair in (*pairs, *glass_contacts[i]):
             a, b = pair[0], pair[1]
+            standing[i] |= geo.spot_on in (a, b) and (a.startswith(VESSEL) or b.startswith(VESSEL))
             for one, other in ((a, b), (b, a)):
                 if one.startswith(GRIPPER) and not other.startswith(GRIPPER):
                     gripper_on[i] = True
@@ -328,14 +333,14 @@ def _touches(contacts, geo):
                 if one.startswith(VESSEL) and not other.startswith((GRIPPER, LIQUID)) and other != geo.spot_on:
                     foreign.add((one, other))
         both[i] = fingers.issuperset(FINGERS)
-    return gripper_on, held, both, foreign
+    return gripper_on, held, both, standing, foreign
 
 
-def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo, dt, seconds):
+def judge(vessel, glass, ice, liquid, liquid_t, contacts, glass_contacts, load, pinch, arm, geo, dt, seconds):
     """The verdict; ice is {name: stream}, liquid (n, particles, 3) and load (t, force, moment) in the pinch frame.
 
-    contacts and arm hold, for each sample, the geom name pairs of the contacts of the gripper, the vessel and the
-    glass, and of the arm's links; a sample without any is an empty list.
+    contacts, glass_contacts and arm hold, for each sample, the geom name pairs of the contacts of the gripper and the
+    vessel, of the glass, and of the arm's links; a sample without any is an empty list.
     seconds is how long the whole run was planned to last.
     """
     vessel = _numbers(vessel, (None, 8))
@@ -345,10 +350,9 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     cubes = [_numbers(ice[k], (n, 8)) for k in geo.cubes] if named else [None]
     liquid = _numbers(liquid, (n, geo.particles, 3))
     liquid_t = _numbers(liquid_t, (n,))
-    contacts, arm = _pairs(contacts, n), _pairs(arm, n)
+    contacts, glass_contacts, arm = (_pairs(x, n) for x in (contacts, glass_contacts, arm))
     dt, seconds = _positive(dt), _positive(seconds)
-    if (n < 2 or contacts is None or arm is None or liquid is None or liquid_t is None
-            or any(s is None for s in [*others.values(), *cubes])):
+    if n < 2 or any(s is None for s in [contacts, glass_contacts, arm, liquid, liquid_t, *others.values(), *cubes]):
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is malformed or not finite"})
     glass, load, pinch = others["glass"], others["load"], others["pinch"]
     t = vessel[:, 0]
@@ -373,14 +377,19 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     tops = np.stack([np.abs(np.einsum("nj,njk->nk", gm[:, :, 2], _mats(c[:, 4:8]))) @ geo.cube_half for c in cubes], 1)
     middles = np.einsum("nj,npj->np", gm[:, :, 2], contents[:, :len(cubes)] - glass[:, None, 1:4])
     ice_top = (middles + tops).max(axis=1)
-    gripper_on, held, both, foreign = _touches(contacts, geo)
-    off_counter = vessel[:, 3] - geo.spot[2] > OFF_COUNTER
-    wrong = _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, geo)
+    gripper_on, held, both, standing, foreign = _touches(contacts, glass_contacts, geo)
+
+    def off(stream, at):
+        return np.linalg.norm(stream[:, 1:3] - np.array(at[:2]), axis=1)
+
+    off_counter = (np.abs(vessel[:, 3] - geo.spot[2]) > OFF_COUNTER) | (~standing & (off(vessel, geo.spot) > OFF_SPOT))
+    wrong = _contradiction(vessel, vm, cubes, liquid, pinch, load, gripper_on, held, both, off_counter, geo)
     if wrong:
         return Verdict("INCONCLUSIVE", detail={"reason": wrong})
     # All lapses are added up, because a vessel juggled from touch to touch is not held.
     lapse = float((off_counter & ~both).sum() * dt)
-    loose = [_moved(vessel[a:b]) for a, b in _runs(~held)]
+    # Each stretch without the gripper takes in the sample before it and after it, so no step is left unmeasured.
+    loose = [_moved(vessel[max(0, a - 1):b + 1]) for a, b in _runs(~held)]
     still = {name: _moved(s[rest]) for name, s in (("vessel", vessel), ("glass", glass),
                                                    *((f"cube {k}", c) for k, c in enumerate(cubes)))}
 
@@ -394,14 +403,12 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
     lost = int(left[~(over[:-1] & over[1:])].any(axis=0).sum())
     outside = ~in_vessel & ~in_glass
     spilled = (outside & (planned[..., 2] < opening[:, None, 2])).any(axis=0) | outside[-1]
-    gone = ~in_vessel[-1]
+    gone = left.any(axis=0)
+    back_out = (in_glass[:-1] & ~in_glass[1:]).any(axis=0)  # Particles that were in the glass and left it again.
     kept = in_glass[hold].all(axis=0)
 
-    def off(stream, at):
-        return np.linalg.norm(stream[:, 1:3] - np.array(at[:2]), axis=1)
-
     v_hold, p_hold = vessel[hold], pinch[hold]
-    v_drift, v_turn = _moved(v_hold)
+    (v_drift, v_turn), (p_drift, p_turn) = _moved(v_hold), _moved(p_hold)
     spread = {  # m from the pinch point to each axis, the closest in the hold.
         name: float(_axis_distance(p_hold, s[hold], m[hold]).min())
         for name, s, m in (("vessel", vessel, vm), ("glass", glass, gm))}
@@ -421,6 +428,7 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
         "glass_turn_deg": float(np.degrees(_moved(glass)[1])),
         "over_floor_mm": [1e3 * _over_floor(vessel, vm, planned, geo.vessel),
                           1e3 * _over_floor(glass, gm, liquid, geo.glass)],
+        "poured_back_out": int(back_out.sum()),
         "contents_out": int((~contents_in).any(axis=0).sum()),
         "ice_below_rim_mm": float(1e3 * (geo.glass.rim - ice_top.max())),
         "rest_move_mm": 1e3 * max(m for m, _ in still.values()),
@@ -448,15 +456,14 @@ def judge(vessel, glass, ice, liquid, liquid_t, contacts, load, pinch, arm, geo,
         "glass_still": (1e-3 * d["glass_slide_mm"] <= GLASS_SLIDE and g_tilt.max() <= GLASS_TILT
                         and _moved(glass)[1] <= GLASS_TILT
                         and np.abs(glass[:, 3] - geo.place[2]).max() <= REST_TOL),
-        "contents_stayed": contents_in.all() and ice_top.max() <= geo.glass.rim,
+        "contents_stayed": contents_in.all() and ice_top.max() <= geo.glass.rim and not back_out.any(),
         "returned": (off(v_hold, geo.spot).max() <= RETURN_TOL and v_tilt[hold].max() <= UPRIGHT
                      and np.abs(v_hold[:, 3] - geo.spot[2]).max() <= REST_TOL
                      and v_drift <= DRIFT and v_turn <= TURN),
         "only_the_vessel": not foreign,
         "arm_free": not any(arm),
         "let_go": not held[hold].any(),
-        "clear": (min(spread.values()) >= CLEAR
-                  and _spread(p_hold[:, 1:4]) <= PINCH_DRIFT),
+        "clear": min(spread.values()) >= CLEAR and p_drift <= PINCH_DRIFT and p_turn <= PINCH_TURN,
         "at_rest": all(m <= REST_MOVE and a <= REST_TURN for m, a in still.values()),
         "within_rating": (d["gripper_force_n"] <= RATED_FORCE
                           and all(m <= r for m, r in zip(d["gripper_moment_nm"], RATED_MOMENT))),

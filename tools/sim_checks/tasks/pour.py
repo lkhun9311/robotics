@@ -790,6 +790,7 @@ class Run:
     liquid: np.ndarray  # (n, particles, 3), the liquid to pour first.
     liquid_t: np.ndarray  # (n,), when each row of liquid was read.
     arm: list  # Per sample, the (geom name, geom name) pairs of what the arm's links touched.
+    glass_contacts: list  # As arm, of what the glass touched but for its ice, the liquid and what it stands on.
 
 
 def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, seconds=SECONDS):
@@ -803,9 +804,14 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
     counts = [(prefix, v.particles) for prefix, v in liquids(vessel)]
     glass_adr = model.jnt_qposadr[model.joint(GLASS).id]
     ice_adr = [model.jnt_qposadr[model.joint(n).id] for n in ice_names()]
-    glass, ice, liquid, liquid_t, arm = [], [], [], [], []
+    glass, ice, liquid, liquid_t, arm, glass_contacts = [], [], [], [], [], []
     look = mujoco.MjData(model)
     on_arm = np.array([model.body(b).name in el.ROBOT_BODIES for b in model.geom_bodyid])
+
+    bodies = [model.body(b).name for b in model.geom_bodyid]
+    on_glass = np.array([b == GLASS for b in bodies])
+    usual = np.array([b.startswith((pour_judge.ICE, pour_judge.LIQUID)) for b in bodies]) | on_glass
+    usual[model.geom(seed.glass_on).id] = True
 
     def part(g):
         # The arm's own geoms have no names, so their link's name stands for them.
@@ -816,15 +822,17 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         ice.append([(t, *qpos[a:a + 7]) for a in ice_adr])
         liquid_t.append(t)
         liquid.append(np.concatenate([_points(model, qpos, p, n) for p, n in counts]).astype(np.float32))
-        # The harness records the contacts of the gripper and the vessel, but not of the arm's links.
+        # The harness records the contacts of the gripper and the vessel, but not of the arm's links or the glass.
         look.qpos[:] = qpos
         mujoco.mj_fwdPosition(model, look)  # As the harness reads its own contacts.
         # Two links against each other count too.
         # No pair of them had to be left out: MuJoCo skips each link and its neighbour itself, and none of the others
         # touch in the start postures or in the two recorded café runs.
-        pairs = look.contact.geom
-        pairs = pairs[on_arm[pairs[:, 0]] | on_arm[pairs[:, 1]]]
+        one, other = look.contact.geom.T
+        pairs = look.contact.geom[on_arm[one] | on_arm[other]]
         arm.append([(part(a), part(b)) for a, b in pairs])
+        pairs = look.contact.geom[(on_glass[one] & ~usual[other]) | (on_glass[other] & ~usual[one])]
+        glass_contacts.append([(part(a), part(b)) for a, b in pairs])
 
     def watch(t, qpos, ctrl):
         keep(t, qpos)
@@ -842,12 +850,11 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
         ctrl[model.actuator(gripper.ACTUATOR).id] = gripper.OPEN
         observe(0.0, first.copy(), ctrl)
     # The glass is not named as an object, because the harness would then keep every contact of the drink in it.
-    # Its contacts with the gripper and the vessel are recorded anyway, and the watch above looks at the arm's links.
     episode = harness.run(model, Expert(vessel, seed, variant), objects=[VESSEL], seconds=seconds,
                           start_q=q0, observe=watch)
     ice = np.array(ice)
     cubes = {n: ice[:, k] for k, n in enumerate(ice_names())}
-    return model, Run(episode, np.array(glass), cubes, np.array(liquid), np.array(liquid_t), arm)
+    return model, Run(episode, np.array(glass), cubes, np.array(liquid), np.array(liquid_t), arm, glass_contacts)
 
 
 def frame(model, vessel, qpos):
@@ -866,7 +873,7 @@ def verdict(vessel, seed, result, variant=Variant()):
     if e.error is not None or not e.audit.clean():
         return pour_judge.Verdict("FAIL", ["integrity"], {"error": e.error, "audit": str(e.audit)})
     return pour_judge.judge(e.stream[VESSEL], result.glass, result.ice, result.liquid, result.liquid_t, e.contacts,
-                            e.load, e.pinch, result.arm, geometry(vessel, seed), e.dt,
+                            result.glass_contacts, e.load, e.pinch, result.arm, geometry(vessel, seed), e.dt,
                             plan_seconds(seed, variant))
 
 

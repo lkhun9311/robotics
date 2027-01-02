@@ -67,7 +67,7 @@ def _good():
     pinch[100:750, 1:4] = vessel[100:750, 1:4]
     pinch[400:500, 1:4] += 0.05 * np.array([np.sin(np.radians(110.0)), 0.0, np.cos(np.radians(110.0))])
     return dict(vessel=vessel, glass=glass, ice=ice, liquid=liquid, liquid_t=t.copy(), contacts=contacts, load=load,
-                pinch=pinch, arm=[[] for _ in t])
+                pinch=pinch, arm=[[] for _ in t], glass_contacts=[[] for _ in t])
 
 
 def _judge(run):
@@ -81,7 +81,7 @@ def test_a_good_run_passes():
 
 
 def _starts_tilted(r):
-    _tip(r["vessel"], slice(0, 100), 5.0)
+    _tip(r["vessel"], slice(0, 101), 5.0)
 
 
 def _carried_tilted(r):
@@ -154,8 +154,15 @@ def _three_stay_in_the_air(r):
     r["liquid"][420:, :3] = (0.55, 0.26, 0.30) + _apart(3)
 
 
+def _keep_in_the_vessel(r, count):
+    """Leaves the first particles just above the vessel's floor all the time, tipped with it."""
+    up = np.tile([0.0, 0.0, 1.0], (N, 1))
+    up[400:500] = (np.sin(np.radians(110.0)), 0.0, np.cos(np.radians(110.0)))
+    r["liquid"][:, :count] = (r["vessel"][:, 1:4] + 0.005 * up)[:, None] + _apart(count)
+
+
 def _some_left_behind(r):
-    r["liquid"][:, :6] = r["vessel"][:, None, 1:4] + np.array([0, 0, 0.005]) + _apart(6)
+    _keep_in_the_vessel(r, 6)
 
 
 def _stream_misses(r):
@@ -200,6 +207,52 @@ def _gripper_on(name):
 
 def _vessel_on_glass(r):
     r["contacts"][450].append(("vessel_wall4", "glass_wall1"))
+
+
+def _glass_on_the_guard(r):
+    r["glass_contacts"][450].append(("glass_wall1", "cafe_guard_l"))
+
+
+def _some_fall_back_into_the_vessel(r):
+    # Ninety-five reach the glass, and five go up out of the vessel over the glass and come down in it again.
+    _keep_in_the_vessel(r, 5)
+    r["liquid"][430:435, :5] = (0.585, 0.26, 0.155) + _apart(5)
+
+
+def _six_fall_back_into_the_vessel(r):
+    _keep_in_the_vessel(r, 6)
+    r["liquid"][430:435, :6] = (0.585, 0.26, 0.155) + _apart(6)
+
+
+def _poured_jumps_out(r):
+    r["liquid"][460, 7, 2] = P.TUMBLER.height + 0.005
+
+
+def _hand_turns_in_place(r):
+    _tip(r["pinch"], slice(900, None), 2.0)
+
+
+def _floats_beside_its_spot(r):
+    # It hangs level with the counter, 50 mm beside its spot, and for 50 ms only one finger is on it.
+    for name in ("vessel", "pinch"):
+        r[name][230:240, 1:4] = (SPOT[0] + 0.05, SPOT[1], 0.0)
+    r["liquid"][230:240, :100] = np.array([SPOT[0] + 0.05, SPOT[1], 0.02]) + _apart(100)
+    for i in range(232, 237):
+        r["contacts"][i] = r["contacts"][i][:3] + [("vessel_wall1", "gripper/left_pad1")]
+
+
+def _falls_below_its_stand(r):
+    # It is straight below its spot, and for 50 ms only one finger is on it.
+    for name in ("vessel", "pinch"):
+        r[name][230:240, 1:4] = (*SPOT, -0.03)
+    r["liquid"][230:240, :100] = np.array([*SPOT, -0.01]) + _apart(100)
+    for i in range(232, 237):
+        r["contacts"][i] = r["contacts"][i][:3] + [("vessel_wall1", "gripper/left_pad1")]
+
+
+def _shoved_as_the_hand_leaves(r):
+    # The jump is in the step between the last sample with the hand on the vessel and the first without.
+    r["vessel"][750:, 1] += 0.004
 
 
 def _arm_on_glass(r):
@@ -282,7 +335,7 @@ def _twists_too_hard(r):
     (_tips_high_above_the_glass, {"carried"}), (_pushed_by_nothing, {"held"}), (_spins_by_itself, {"held"}),
     (_tipped_beside_the_glass, {"carried"}), (_mouth_below_the_rim, {"carried"}), (_let_slip("gripper/left"), {"held"}),
     (_let_slip("gripper/right"), {"held"}), (_juggled, {"held"}), (_leaves_as_the_vessel_arrives, {"carried"}),
-    (_glass_spins_and_stays, {"glass_still"}), (_some_sink_into_the_floor, {"spill_within_limit"}),
+    (_glass_spins_and_stays, {"glass_still"}), (_some_sink_into_the_floor, {"spill_within_limit", "contents_stayed"}),
     (_three_stay_in_the_air, {"spill_within_limit"}),
     (_some_left_behind, {"poured"}), (_stream_misses, {"poured", "aimed", "spill_within_limit"}),
     (_three_splash_out, {"spill_within_limit"}), (_glass_slides, {"glass_still"}), (_glass_tips, {"glass_still"}),
@@ -290,6 +343,9 @@ def _twists_too_hard(r):
     (_put_down_elsewhere, {"returned"}), (_still_rocking, {"returned", "at_rest"}),
     (_gripper_on("glass_wall1"), {"only_the_vessel"}), (_gripper_on("ice_0"), {"only_the_vessel"}),
     (_gripper_on("liquid_001"), {"only_the_vessel"}), (_vessel_on_glass, {"only_the_vessel"}),
+    (_glass_on_the_guard, {"only_the_vessel"}), (_six_fall_back_into_the_vessel, {"poured", "aimed"}),
+    (_poured_jumps_out, {"contents_stayed"}), (_hand_turns_in_place, {"clear"}), (_floats_beside_its_spot, {"held"}),
+    (_falls_below_its_stand, {"held"}), (_shoved_as_the_hand_leaves, {"held"}),
     (_arm_on_glass, {"only_the_vessel"}), (_wrist_on_the_counter, {"arm_free"}),
     (_still_held, {"let_go"}), (_held_as_the_hold_starts, {"let_go"}), (_yaws("vessel"), {"returned", "at_rest"}),
     (_yaws("glass"), {"at_rest"}), (_yaws("ice_0"), {"at_rest"}), (_ice_slides_at_the_end, {"at_rest"}),
@@ -307,6 +363,13 @@ def test_each_fault_fails_its_own_check(change, failed):
     change(run)
     v = _judge(run)
     assert v.verdict == "FAIL" and set(v.failed) == failed, v
+
+
+def test_liquid_that_falls_back_into_the_vessel_has_left_it():
+    run = _good()
+    _some_fall_back_into_the_vessel(run)
+    v = _judge(run)
+    assert v.detail["left_vessel"] == 100 and v.detail["in_glass"] == 95 and v.verdict == "PASS", v
 
 
 def test_a_vessel_that_was_never_moved_fails():
@@ -537,7 +600,7 @@ def _with(samples, value):
     return samples[:500] + [value] + samples[501:]
 
 
-@pytest.mark.parametrize("key", ["contacts", "arm"])
+@pytest.mark.parametrize("key", ["contacts", "glass_contacts", "arm"])
 @pytest.mark.parametrize("sample", [None, 3, "floor", {"floor": "glass_base"}, [None], [("floor",)], ["ab"], [(1, 2)]],
                          ids=str)
 def test_a_broken_contact_sample_is_inconclusive(key, sample):
@@ -546,7 +609,7 @@ def test_a_broken_contact_sample_is_inconclusive(key, sample):
     assert _judge(run).verdict == "INCONCLUSIVE"
 
 
-STREAMS = ("vessel", "glass", "ice", "liquid", "liquid_t", "contacts", "load", "pinch", "arm")
+STREAMS = ("vessel", "glass", "ice", "liquid", "liquid_t", "contacts", "glass_contacts", "load", "pinch", "arm")
 
 
 def _cut(value, rows):
@@ -636,6 +699,20 @@ def test_the_judge_sees_the_arm_touch_the_guard(monkeypatch):
     assert ("forearm_link", "cafe_guard_l") in result.arm[0], result.arm
 
 
+def test_the_judge_sees_the_glass_touch_the_bin(monkeypatch):
+    # The glass stands on the counter with its side in the ice bin.
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([0.0, -1.5, 0.0, 0.0, 0.0, 0.0]))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    at = np.array(P.BIN_AT) * (1 - (P.BIN_HALF[1] + 0.030) / np.linalg.norm(P.BIN_AT))
+    seed = replace(P.CAFE["pitcher"], glass=tuple(at), glass_z=0.0, glass_on="floor")
+    _, result = P.run("pitcher", seed, seconds=0.01)
+    names = {name for pair in result.glass_contacts[0] for name in pair}
+    assert "cafe_bin" in names and all(name == "cafe_bin" or name.startswith("glass_") for name in names), names
+    run = _good()
+    run["glass_contacts"][0] = result.glass_contacts[0]
+    assert _judge(run).failed == ["only_the_vessel"]
+
+
 def test_the_judge_sees_the_arm_touch_itself(monkeypatch):
     # The elbow is folded so far that the wrist is in the upper arm, which is not its neighbour.
     monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([np.pi / 2, -1.57, 2.8, 0.0, 0.0, 0.0]))
@@ -652,7 +729,7 @@ def test_an_arm_that_touches_nothing_has_no_contacts(monkeypatch, q):
     monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array(q))
     monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
     _, result = P.run("pitcher", seconds=0.01)
-    assert result.arm == [[]]
+    assert result.arm == [[]] and result.glass_contacts == [[]]
 
 
 @pytest.mark.parametrize("vessel", P.VESSELS)
@@ -752,5 +829,5 @@ def test_the_judge_rejects_each_negative_control(episodes, name, job):
 def test_a_run_with_an_error_or_a_dirty_audit_never_passes(monkeypatch, error, audit):
     monkeypatch.setattr(pj, "judge", lambda *_: pj.Verdict("PASS"))
     episode = harness.Episode({P.VESSEL: None}, None, [], audit, error, 0.002)
-    v = P.verdict("pitcher", P.SEEDS[0], P.Run(episode, None, {}, None, None, []))
+    v = P.verdict("pitcher", P.SEEDS[0], P.Run(episode, None, {}, None, None, [], []))
     assert v.verdict == "FAIL" and v.failed == ["integrity"], v
