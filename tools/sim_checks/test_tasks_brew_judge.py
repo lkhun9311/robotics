@@ -183,6 +183,8 @@ BROKEN = {
     "button_moves_in_again_before_the_deadline": (_put("button", slice(260, 270), 1, 0.0005), {"returned"}),
     "button_turns_back_on_its_way_out": (_put("button", slice(250, 254), 1, [0.0014, 0.0005, 0.0006, 0.0]),
                                          {"returned"}),
+    "button_goes_out_and_in_again_while_touched": (_both(_put("button", slice(225, 240), 1, 0.0004),
+                                                         _put("button", slice(240, 251), 1, 0.0010)), {"returned"}),
     "button_stays_in_alone": (_both(_touch(range(210, 240)), _put("load", slice(211, 241), 3, 0.0)), {"returned"}),
     "gripper_lets_go_after_the_button_is_back": (_both(_touch(range(251, 270), "button_cap"),
                                                        _put("load", slice(252, 271), 3, 1.0)), {"returned"}),
@@ -458,3 +460,30 @@ def test_a_clock_that_starts_late_is_inconclusive():
     for key in ("cup", "button", "valve", "pinch", "load"):
         run[key][:, 0] += 0.3 * DT
     assert _judge(run).verdict == "INCONCLUSIVE"
+
+
+def test_a_cup_and_a_hand_that_move_a_little_along_both_axes_are_still():
+    # 0.4 mm to each side along x and then along y: no two samples are more than 0.8 mm apart, the box's corners are.
+    run = _good()
+    for i, axis, by in ((300, 1, 0.0004), (320, 1, -0.0004), (340, 2, 0.0004), (360, 2, -0.0004)):
+        run["cup"][i, axis] += by
+        run["pinch"][i + 550, axis] += by
+    assert _judge(run).verdict == "PASS"
+
+
+def test_spheres_that_move_a_little_along_both_axes_are_still():
+    run = _good()
+    for i, axis, by in ((850, 0, 0.0004), (870, 0, -0.0004), (890, 1, 0.0004), (910, 1, -0.0004)):
+        run["shots"][i, :, axis] += by
+    assert _judge(run).verdict == "PASS"
+
+
+def test_the_spread_is_the_largest_distance_between_two_points():
+    rng = np.random.default_rng(0)
+    clouds = [rng.normal(size=(300, 3)) * 1e-3, rng.normal(size=(300, 3)) * [1e-3, 1e-6, 0.0], np.ones((50, 3)),
+              np.eye(3)[rng.integers(0, 3, 300)] * 1e-3]
+    a = np.linspace(0.0, 2 * np.pi, 301)
+    clouds.append(1e-3 * np.stack([np.cos(a), np.sin(a), 0 * a], 1))
+    for cloud in clouds:
+        true = np.linalg.norm(cloud[:, None] - cloud[None], axis=2).max()
+        assert true <= bj._spread(cloud) <= true + 4 * bj.SAME

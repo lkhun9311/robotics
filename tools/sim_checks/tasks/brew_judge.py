@@ -15,7 +15,8 @@ Stages; PASS needs every one:
 - force: the net force of the gripper on the button never exceeds FORCE_MAX, its moment never exceeds its rating, and
   from the switch point on the gripper pushes at least FORCE_MIN on average while it holds the button in;
 - returned: the gripper touches the button in one go, from before the press until it lets it go for good;
-  the button moves only outward until it reaches its stop, and from then to the end it stays within AT_REST of it,
+  after the last sample at or past the switch point the button moves only outward until it reaches its stop,
+  touched or not, and from then to the end it stays within AT_REST of it,
   so no overshoot and no later excursion to either side is allowed;
   it comes to rest, within SETTLED of its stop for good, only after the gripper has let go, within RETURN_S of that
   and within SETTLE_S of reaching the stop;
@@ -70,6 +71,7 @@ FILL_MIN = 0.95
 STILL_MOVE, STILL_TURN = 0.001, np.radians(0.5)
 SHOT_MOVE = 0.001  # m a sphere in the cup may move through the hold.
 VALVE_STILL = 1e-4  # m the closed valve may move through the hold.
+SAME = 1e-9  # m or rad.
 BATCH = 200  # Samples compared at once, so that the distances between all spheres fit in memory.
 CLEAR = 0.05  # m
 
@@ -124,8 +126,20 @@ def _closest(shots):
 
 
 def _spread(points):
-    """A length no two of the points are farther apart than: the diagonal of the box that holds them all."""
-    return float(np.linalg.norm(np.ptp(points, axis=0)))
+    """The largest distance between two of the points, to within SAME and never below it.
+
+    Points closer than SAME count as one, so a body at rest costs one point and not one for each sample.
+    Of the rest, only a point whose farthest corner of their box is beyond the best distance so far can improve it.
+    """
+    p = np.unique(np.round((points - points[0]) / SAME), axis=0) * SAME
+    best, far = 0.0, p[0]
+    for _ in range(3):
+        gaps = np.linalg.norm(p - far, axis=1)
+        best, far = max(best, float(gaps.max())), p[np.argmax(gaps)]
+    p = p[np.linalg.norm(np.maximum(p - p.min(axis=0), p.max(axis=0) - p), axis=1) > best]
+    for i in range(0, len(p), BATCH):
+        best = max(best, float(np.linalg.norm(p[i:i + BATCH, None] - p[None, i:], axis=2).max()))
+    return best + np.sqrt(3.0) * SAME if best else 0.0
 
 
 def _turned(quats):
@@ -271,9 +285,11 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
         let_go, stop = int(touched[-1]), int(stop[0])
         detail["return_s"], detail["settle_s"] = float(t[settled] - t[let_go]), float(t[settled] - t[stop])
         detail["overshoot_mm"] = -1e3 * float(button[stop:].min())
-        # Recorded releases show no inward motion at all between the last touch and the stop, so none is allowed.
+        # The return begins at the last sample at or past the switch point, or at the last touch if that is earlier.
+        # Recorded returns show no inward motion at all, so none is allowed.
+        begins = min(let_go, int(np.flatnonzero(past)[-1]))
         ok["returned"] = bool(np.diff(t[touched]).max(initial=0.0) <= TOUCH_GAP + ROUND_S
-                              and np.diff(button[let_go:stop + 1]).max(initial=0.0) <= 0
+                              and np.diff(button[begins:stop + 1]).max(initial=0.0) <= 0
                               and np.all(np.abs(button[stop:]) <= AT_REST)
                               and t[settled] - t[let_go] <= RETURN_S + ROUND_S
                               and t[settled] - t[stop] <= SETTLE_S + ROUND_S)
@@ -311,7 +327,7 @@ def judge(cup, shots, joints, pinch, load, contacts, touches, clearance, geo, dt
     axes = np.array([_mat(q)[:, 2] for q in cup[hold:, 4:8]])
     up = np.einsum("nj,npj->np", axes, shots[hold:] - cup[hold:, None, 1:4])
     kept &= up.max(axis=0) + geo.shot_r <= geo.cup_rim
-    kept &= np.linalg.norm(np.ptp(shots[hold:], axis=0), axis=1) <= SHOT_MOVE
+    kept &= np.array([_spread(shots[hold:, k]) for k in range(shots.shape[1])]) <= SHOT_MOVE
     detail["in_cup"], detail["shots"] = int(kept.sum()), shots.shape[1]
     if len(opened):
         late = t[1:] - (t[shut] if isinstance(shut, int) else np.inf) > DRAIN_S + ROUND_S
