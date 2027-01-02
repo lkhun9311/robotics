@@ -1,0 +1,3 @@
+# gitleaks over the whole history (.github/workflows/secret-scan.yml), with the default rules.
+[extend]
+useDefault = true
