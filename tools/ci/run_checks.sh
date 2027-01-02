@@ -47,6 +47,8 @@ ASAN=(--build-base build/asan --install-base install/asan)
 GTEST_FLOOR=728
 PYTEST_FLOOR=354
 INTEGRATION_FLOOR=11
+# As `pytest --collect-only tools/sim_checks` counts them: 295 cases before the pour task and 238 of its own.
+# Of those 238, 58 come from the one list of test_each_fault_fails_its_own_check.
 SIM_FLOOR=533
 VCAN_FLOOR=569
 TSAN_FLOOR=33
