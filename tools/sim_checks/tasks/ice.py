@@ -41,11 +41,12 @@ class Seed:
     """One layout in the counter plane, and how the cubes sit in the bin."""
     bin: tuple = (0.42, 0.58)
     glass: tuple = (0.562, 0.238)
+    bin_turn_deg: float = 0.0  # How far the bin is turned from lying across the line to the robot.
     jitter: int = 0  # Seeds the cubes' offsets; 0 leaves them on the grid.
 
 
 # The first layout is the rendered café's: the bin stands on the free counter between the machine and the grinder.
-SEEDS = (Seed(),
+SEEDS = (Seed(bin_turn_deg=-90.0),
          Seed(bin=(0.37, 0.42), glass=(0.57, 0.24), jitter=1),
          Seed(bin=(0.30, 0.62), glass=(0.54, 0.22), jitter=2))
 
@@ -55,14 +56,20 @@ def bearing(xy):
     return v / np.linalg.norm(v)
 
 
+def bin_axes(seed):
+    """Unit vectors along the bin's short and long side."""
+    a = np.radians(seed.bin_turn_deg)
+    back = el.rot_z(a) @ bearing(seed.bin)
+    return back, np.array([-back[1], back[0], 0.0])
+
+
 def ice_names():
     return [f"{ICE_PREFIX}{k}" for k in range(CUBES)]
 
 
 def cube_poses(seed):
     """(position, yaw) of each cube in the bin, far row first so that no cube is reached over."""
-    back = bearing(seed.bin)
-    side = np.array([-back[1], back[0], 0.0])
+    back, side = bin_axes(seed)
     yaw = float(np.arctan2(side[1], side[0]))
     rng = np.random.default_rng(seed.jitter)
     out = []
@@ -109,8 +116,7 @@ def build(seed=Seed()):
     _glass(spec, seed)
     world.add_geom(name="serving_board", type=box, size=[0.06, 0.06, BOARD_TOP / 2], pos=[*seed.glass, BOARD_TOP / 2],
                    rgba=[0.3, 0.18, 0.1, 1])
-    back = bearing(seed.bin)
-    side = np.array([-back[1], back[0], 0.0])
+    back, side = bin_axes(seed)
     yaw = float(np.arctan2(side[1], side[0]))
     q_bin, steel = el.quat_of(el.rot_z(yaw)).tolist(), [0.7, 0.71, 0.73, 1]
     hx, hy = BIN_HALF
@@ -180,8 +186,7 @@ class Expert(es.Expert):
             return
         cube = snap.objects[f"{ICE_PREFIX}{self.k}"]
         x, y, z = cube[:3]
-        back, out = bearing(self.seed.bin), bearing(self.seed.glass)
-        side = np.array([-back[1], back[0], 0.0])
+        (_, side), out = bin_axes(self.seed), bearing(self.seed.glass)
         # The jaws close on the pair of faces that turns them least from across the approach.
         mat = el.mat_of(cube[3:])
         grasp = _closing(max((mat[:, 0], mat[:, 1], -mat[:, 0], -mat[:, 1]), key=lambda face: face @ side))
@@ -223,8 +228,7 @@ def start_q(model, seed=Seed()):
     """An elbow-up posture above the bin, the best conditioned of several IK seeds."""
     import mujoco
 
-    back = bearing(seed.bin)
-    pos, mat = np.array([*seed.bin, 0.30]), _closing([-back[1], back[0]])
+    pos, mat = np.array([*seed.bin, 0.30]), _closing(bin_axes(seed)[1])
     kin, pan, best = el._Kinematics(model), np.arctan2(pos[1], pos[0]), None
     for turn, lift, elbow, w1, w2 in itertools.product((-np.pi, 0.0), (-1.57, -1.0, -2.2), (1.57, -1.57),
                                                        (-1.57, -3.14, 0.0, 1.57), (-1.57, 1.57)):
