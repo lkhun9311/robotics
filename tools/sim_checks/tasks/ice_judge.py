@@ -7,9 +7,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import serve_judge
+
 GRIPPER, TONG, GLASS_GEOM, BIN, ICE, BOARD = "gripper/", "tong_", "glass_", "bin_", "ice_", "serving_board"
 STILL_S = 1.0  # s at the end over which everything must rest.
-STILL_M = 0.001
+STILL_M, STILL_TURN = 0.001, np.radians(1.0)  # How far a body at rest may move, and turn from its last pose.
 LAPSE_S = 0.02  # s a pad may leave an arm: contact flickers for single steps, and tongs let go fall 2 mm in this time.
 GLASS_SHIFT, GLASS_TILT = 0.003, np.radians(2.0)
 PEG_NEAR = 0.006  # m, how close to its peg place the bend must end.
@@ -56,8 +58,10 @@ def _longest_gap(flags):
 
 
 def _rest(stream, n):
-    tail = stream[-n:, 1:4]
-    return bool(np.ptp(tail, axis=0).max() < STILL_M)
+    """Over the last n samples the body neither moves nor turns."""
+    tail = stream[-n:]
+    return bool(np.ptp(tail[:, 1:4], axis=0).max() < STILL_M
+                and serve_judge._angle(tail[:, 4:8], tail[-1:, 4:8]).max() < STILL_TURN)
 
 
 def judge(streams, contacts, load, geo, dt):
@@ -67,7 +71,8 @@ def judge(streams, contacts, load, geo, dt):
         s = {k: np.asarray(streams[k], dtype=float) for k in names}
         load = np.asarray(load, dtype=float)
         n, still = len(s["glass"]), int(round(STILL_S / dt)) + 1  # Both ends of the interval count.
-        good = (n > 2 * still > 0 and len(contacts) == n and load.shape == (n, 7)
+        contacts = list(contacts)
+        good = (n > 2 * still > 0 and len(contacts) == n and serve_judge._contacts_ok(contacts) and load.shape == (n, 7)
                 and np.all(np.isfinite(load))
                 # One clock for every record, without a gap, so that no stretch of the run can be left out.
                 and all(a.shape == (n, 8) and np.array_equal(a[:, 0], load[:, 0]) for a in s.values())

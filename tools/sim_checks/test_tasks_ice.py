@@ -101,6 +101,24 @@ def test_a_gripper_still_touching_the_hung_tongs_fails_hung_up(episode, part):
     assert judged(episode, contacts=contacts).failed == ["hung_up"]
 
 
+@pytest.mark.parametrize("name, check", [("tong", "hung_up"), ("ice_2", "delivered")])
+def test_a_body_that_still_turns_at_the_end_is_not_at_rest(episode, name, check):
+    streams = copy.deepcopy(episode.stream)
+    half = np.radians(3.0) / 2
+    w, x, y, z = streams[name][-200, 4:8]
+    # The recorded orientation turned by 3 degrees about the world's vertical axis.
+    c, s = np.cos(half), np.sin(half)
+    streams[name][-200, 4:8] = [c * w - s * z, c * x - s * y, c * y + s * x, c * z + s * w]
+    assert judged(episode, streams=streams).failed == [check]
+
+
+@pytest.mark.parametrize("sample", [None, [("ice_0",)], [(3, "ice_0")]])
+def test_a_broken_contact_sample_is_inconclusive(episode, sample):
+    contacts = list(episode.contacts)
+    contacts[300] = sample
+    assert judged(episode, contacts=contacts).outcome == "INCONCLUSIVE"
+
+
 def test_a_load_record_shorter_than_the_run_is_inconclusive(episode):
     assert judged(episode, load=episode.load[:1]).outcome == "INCONCLUSIVE"
 
