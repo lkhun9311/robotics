@@ -126,6 +126,36 @@ def test_an_arm_that_still_swings_on_its_hinge_fails_hung_up(episode, joint):
     assert judged(episode, arms=arms).failed == ["hung_up"]
 
 
+def test_a_cube_that_flies_without_the_tongs_fails_carried(episode):
+    cube = episode.stream["ice_2"]
+    lifted = int(np.argmax(cube[:, 3] > cube[0, 3] + 0.1))
+    contacts, n = list(episode.contacts), int(round(0.030 / episode.dt))
+    for i in range(lifted, lifted + n):
+        contacts[i] = [c for c in contacts[i] if "ice_2" not in c[:2]]
+    assert judged(episode, contacts=contacts).failed == ["carried"]
+
+
+@pytest.mark.parametrize("broken", [
+    {"streams": None}, {"arms": None}, {"arms": 3}, {"contacts": None}, {"load": None}, {"dt": None}, {"dt": True},
+    {"dt": 0.0}, {"dt": float("nan")}, {"dt": "0.002"}, {"seconds": None}, {"seconds": float("inf")},
+])
+def test_a_malformed_input_is_inconclusive(episode, broken):
+    given = {"streams": episode.stream, "arms": episode.joints, "contacts": episode.contacts, "load": episode.load,
+             "geo": ice.geometry(), "dt": episode.dt, "seconds": ice.plan_seconds(), **broken}
+    assert ice_judge.judge(**given).outcome == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("which", ["streams", "arms", "load"])
+def test_a_complex_record_is_inconclusive(episode, which):
+    given = {"streams": dict(episode.stream), "arms": dict(episode.joints), "load": episode.load}
+    if which == "load":
+        given["load"] = episode.load + 0j
+    else:
+        name = next(iter(given[which]))
+        given[which][name] = given[which][name] + 0j
+    assert judged(episode, **given).outcome == "INCONCLUSIVE"
+
+
 def test_a_hinge_record_under_another_name_is_inconclusive(episode):
     arms = {"tong_right": episode.joints["tong_right"], "other": episode.joints["tong_right"]}
     assert judged(episode, arms=arms).outcome == "INCONCLUSIVE"

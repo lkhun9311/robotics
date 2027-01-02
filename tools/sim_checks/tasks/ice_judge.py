@@ -73,9 +73,11 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
     """
     try:
         names = (*geo.cubes, "tong", "glass")
-        s = {k: np.asarray(streams[k], dtype=float) for k in names}
-        arms = {k: np.asarray(a, dtype=float) for k, a in arms.items()}
-        load = np.asarray(load, dtype=float)
+        # Every number must be a real one, because a conversion would hide an imaginary part, a flag or a text.
+        dt, seconds = (float(serve_judge._real(x)) for x in (dt, seconds))
+        s = {k: serve_judge._real(streams[k]) for k in names}
+        arms = {k: serve_judge._real(arms[k]) for k in arms}
+        load = serve_judge._real(load)
         n, still = len(s["glass"]), int(round(STILL_S / dt)) + 1  # Both ends of the interval count.
         contacts = list(contacts)
         good = (n > 2 * still > 0 and n == int(round(seconds / dt)) + 1 and set(arms) == HINGES
@@ -88,7 +90,7 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
                 and np.all(np.abs(np.diff(load[:, 0]) - dt) < 1e-3 * dt) and abs(load[0, 0]) < dt / 2
                 and all(np.all(np.isfinite(a)) for a in s.values())
                 and all(np.all(np.abs(np.linalg.norm(a[:, 4:8], axis=1) - 1) < 1e-3) for a in s.values()))
-    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, ZeroDivisionError, OverflowError):
         good = False
     if not good:
         return Verdict("INCONCLUSIVE", detail={"reason": "a stream is missing, uneven, too short or not finite"})
@@ -97,8 +99,9 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
     touched = np.zeros(n, dtype=bool)  # The gripper touches any part of the tongs.
     pegged = np.zeros(n, dtype=bool)
     stray = set()
+    gripped = {k: np.zeros(n, dtype=bool) for k in geo.cubes}  # Both arms of the tongs touch the cube.
     for i, pairs in enumerate(contacts):
-        sides = set()
+        sides, on_cube = set(), set()
         for a, b, *_ in pairs:
             for p, q in ((a, b), (b, a)):
                 if p.startswith(GRIPPER):
@@ -107,6 +110,8 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
                         sides.add(q[:9])
                     elif not q.startswith((GRIPPER, TONG)):
                         stray.add((p, q))
+                if p in gripped and q[:9] in ("tong_righ", "tong_left"):
+                    on_cube.add((p, q[:9]))
                 if p.startswith(ICE) and not q.startswith((ICE, BIN, TONG, GLASS_GEOM)):
                     stray.add((p, q))
                 if p.startswith(GLASS_GEOM) and not q.startswith((GLASS_GEOM, ICE, TONG, BOARD)):
@@ -115,11 +120,15 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
                     stray.add((p, q))
             pegged[i] |= "peg" in (a, b) and (a.startswith(TONG) or b.startswith(TONG))
         held[i] = len(sides) == 2
+        for k in gripped:
+            gripped[k][i] = sum(name == k for name, _ in on_cube) == 2
 
     away = np.linalg.norm(s["tong"][:, 1:4] - np.array(geo.peg), axis=1) > 0.02
     lapse = _longest_gap(held[away]) * dt
     inside = {k: _inside(s[k], s["glass"], geo) for k in geo.cubes}
     left = {k: np.linalg.norm(s[k][:, 1:4] - s[k][0, 1:4], axis=1) > 0.05 for k in geo.cubes}
+    # A cube on its way is one that has left its place and has not yet entered the glass.
+    drops = [_longest_gap(gripped[k][left[k] & ~inside[k]]) * dt for k in geo.cubes]
     glass = s["glass"]
     shift = float(np.linalg.norm(glass[:, 1:4] - np.array([*geo.glass, geo.glass_base]), axis=1).max())
     tilt = float(np.arccos(np.clip(_matrices(glass[:, 4:8])[:, 2, 2], -1, 1)).max())
@@ -129,6 +138,7 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
         # Once in the glass a cube stays there.
         "kept": all(inside[k].any() and inside[k][np.argmax(inside[k]):].all() for k in geo.cubes),
         "taken": all(left[k].any() for k in geo.cubes),
+        "carried": max(drops) <= LAPSE_S,
         "tongs_held": bool(away.any() and lapse <= LAPSE_S),
         "hung_up": bool(not away[-still:].any() and pegged[-1] and not touched[-still:].any()
                         and np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) < PEG_NEAR
@@ -140,7 +150,8 @@ def judge(streams, arms, contacts, load, geo, dt, seconds):
     }
     detail = {"in_glass": sum(bool(v[-1]) for v in inside.values()), "glass_shift_mm": shift * 1000,
               "glass_tilt_deg": float(np.degrees(tilt)), "force_n": float(peak[:3].max()),
-              "moment_nm": peak[3:].round(2).tolist(), "lapse_s": lapse, "stray": sorted(stray)[:6],
+              "moment_nm": peak[3:].round(2).tolist(), "lapse_s": lapse, "cube_lapse_s": max(drops),
+              "stray": sorted(stray)[:6],
               "tong_end_mm": float(np.linalg.norm(s["tong"][-1, 1:4] - np.array(geo.peg)) * 1000)}
     failed = [k for k, ok in checks.items() if not ok]
     return Verdict("FAIL" if failed else "PASS", failed, detail)
