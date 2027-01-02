@@ -24,7 +24,7 @@ Neither vessel has a handle: one opposite the lip would sit where the palm is, a
 """
 import functools
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -97,6 +97,16 @@ class Seed:
     glass: tuple = (0.55, 0.26)
     yaw_deg: float = 0.0  # The vessel's yaw.
     ice: int = 0  # Seeds how the ice falls into the glass.
+    spot_z: float = 0.0  # The height of what the vessel stands on.
+    glass_z: float = 0.0  # The height of what the glass stands on.
+    approach_turn_deg: float = 30.0  # The approach heading from the bearing of the vessel's spot.
+    pour_turn_deg: float = 45.0  # The pour heading from the bearing of the glass.
+    spot_on: str = "floor"  # The geom the vessel stands on.
+    glass_on: str = "floor"  # The geom the glass stands on.
+    pitch_deg: float | None = None  # The hand's pitch at the grasp instead of the vessel's own.
+    lift: float = 0.04  # m the vessel is lifted straight up before it travels.
+    withdraw: float = 0.0  # m it is then drawn back level toward the hand, out from under something.
+    cafe: bool = False  # True puts the furniture of the rendered café around the robot.
 
 
 SEEDS = (
@@ -104,6 +114,66 @@ SEEDS = (
     Seed(spot=(0.26, 0.46), glass=(0.53, 0.28), yaw_deg=8.0, ice=1),
     Seed(spot=(0.33, 0.40), glass=(0.57, 0.23), yaw_deg=-7.0, ice=2),
 )
+
+
+# The layouts of the rendered café, where the glass stands on the serving board.
+# The pitcher waits on the free counter between the machine and the guard, in view from the guest's side.
+# The espresso cup is taken from where it was brewed, on the grate under the portafilter's spouts, and put back there.
+# The hand is flatter for it, which the height of the grate allows, because the cup turns about 10 degrees in the pads
+# while it is poured and the hand comes back under the portafilter that much steeper.
+_CAFE = Seed(glass=(0.562, 0.238), glass_z=0.016, glass_on="cafe_board", cafe=True)
+CAFE = {
+    "pitcher": replace(_CAFE, spot=(0.28, 0.30), approach_turn_deg=-40.0, pour_turn_deg=-45.0),
+    "cup": replace(_CAFE, spot=(0.0, 0.55), spot_z=0.0445, spot_on="cafe_grate", yaw_deg=11.0,
+                   approach_turn_deg=-34.0, pour_turn_deg=-30.0, pitch_deg=20.0, lift=0.018, withdraw=0.13),
+}
+
+# The café's furniture as boxes, from the scene the clips are rendered in.
+# They are given in the machine's frame: its origin is on the counter under the group head, its first axis runs along
+# the machine's front and its second one back into the machine.
+CAFE_AT, CAFE_YAW = (0.0, 0.55), np.radians(40.0)
+CAFE_BOXES = {
+    # name: (from, to) along the front, back and up, in m.
+    "cafe_grate": ((-0.160, 0.160), (-0.127, 0.104), (0.0, 0.0445)),
+    "cafe_machine_base": ((-0.250, 0.250), (0.070, 0.450), (0.020, 0.060)),
+    "cafe_machine_core": ((-0.250, 0.250), (0.106, 0.450), (0.060, 0.550)),
+    "cafe_machine_fascia": ((-0.250, 0.250), (0.070, 0.106), (0.358, 0.550)),
+    "cafe_machine_pillar_l": ((-0.250, -0.170), (0.070, 0.106), (0.060, 0.358)),
+    "cafe_machine_pillar_r": ((0.170, 0.250), (0.070, 0.106), (0.060, 0.358)),
+    "cafe_board": ((0.115, 0.525), (-0.705, -0.495), (0.0, 0.016)),
+    "cafe_tray": ((0.070, 0.570), (-0.730, -0.470), (-0.002, 0.0015)),
+    # The guard runs at a slant across the counter and is open in front of the board.
+    "cafe_guard_l": ((-1.360, 0.080), (-0.767, -0.743), (0.0, 0.408)),
+    "cafe_guard_r": ((0.600, 1.020), (-0.767, -0.743), (0.0, 0.408)),
+    "cafe_guard_lamp": ((0.063, 0.097), (-0.772, -0.738), (0.408, 0.482)),
+}
+# The group head and the portafilter locked into it: (from, to) of each round part's axis in the world, and its radius.
+CAFE_ROUNDS = {
+    "cafe_head": ((0.0, 0.55, 0.233), (0.0, 0.55, 0.387), 0.066),
+    "cafe_portafilter": ((0.0, 0.55, 0.202), (0.0, 0.55, 0.250), 0.0515),
+    "cafe_handle": ((0.035, 0.508, 0.218), (0.109, 0.420, 0.217), 0.016),
+}
+BIN_AT, BIN_HALF, BIN_RIM = (0.42, 0.58), (0.122, 0.0705), 0.065  # The ice bin, across and along its bearing.
+NAPKIN = ((0.608, 0.815), (0.263, 0.464), (0.016, 0.031))  # With the straw on it, along the world's axes.
+
+
+def _add_cafe(world):
+    import mujoco
+
+    box, turn = mujoco.mjtGeom.mjGEOM_BOX, el.rot_z(CAFE_YAW)
+    grey = [0.45, 0.45, 0.47, 1.0]
+    for name, spans in CAFE_BOXES.items():
+        middle = turn @ np.mean(spans, axis=1) + np.array([*CAFE_AT, 0.0])
+        world.add_geom(name=name, type=box, size=(np.ptp(spans, axis=1) / 2).tolist(), pos=middle.tolist(),
+                       quat=el.quat_of(turn).tolist(), rgba=[0.9, 0.95, 1.0, 0.2] if "guard" in name else grey,
+                       friction=STEEL)
+    for name, (a, b, r) in CAFE_ROUNDS.items():
+        world.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[r, 0, 0], fromto=[*a, *b], rgba=grey)
+    bearing = el.rot_z(float(np.arctan2(BIN_AT[1], BIN_AT[0])) - np.pi / 2)
+    world.add_geom(name="cafe_bin", type=box, size=[*BIN_HALF, BIN_RIM / 2], pos=[*BIN_AT, BIN_RIM / 2],
+                   quat=el.quat_of(bearing).tolist(), rgba=grey)
+    world.add_geom(name="cafe_napkin", type=box, size=(np.ptp(NAPKIN, axis=1) / 2).tolist(),
+                   pos=np.mean(NAPKIN, axis=1).tolist(), rgba=[0.9, 0.9, 0.85, 1.0])
 
 
 def particle_radius(vessel):
@@ -114,7 +184,8 @@ def particle_radius(vessel):
 def geometry(vessel, seed=Seed()):
     """The fixed geometry the judge needs."""
     v = VESSELS[vessel]
-    return pour_judge.Geometry(v.body.hollow(), TUMBLER.hollow(), tuple(seed.spot), tuple(seed.glass), v.particles,
+    return pour_judge.Geometry(v.body.hollow(), TUMBLER.hollow(), (*seed.spot, seed.spot_z),
+                               (*seed.glass, seed.glass_z), seed.spot_on, seed.glass_on, v.particles,
                                sum(x.particles for _, x in liquids(vessel)), tuple(ice_names()), ICE_HALF,
                                v.body.mass * 9.81)
 
@@ -295,12 +366,24 @@ def _points(model, qpos, prefix, count):
     return qpos[first:first + 3 * count].reshape(-1, 3).copy()
 
 
-def _in_world(points, xy, yaw):
-    return points @ el.rot_z(yaw).T + np.array([*xy, 0.0])
+def _in_world(points, at, yaw):
+    return points @ el.rot_z(yaw).T + np.array(at)
+
+
+def spot_of(seed):
+    """Where the middle of the vessel's base stands."""
+    return np.array([*seed.spot, seed.spot_z])
+
+
+def place_of(seed):
+    """Where the middle of the glass's base stands."""
+    return np.array([*seed.glass, seed.glass_z])
 
 
 def build(vessel="pitcher", seed=Seed(), *, loose=True):
     """The compiled scene; loose=False leaves the ice and the liquid out, for planning."""
+    import mujoco
+
     v = VESSELS[vessel]
     spec = gripper.task_spec()
     # The gripper's collision meshes have no names, and the judge tells geoms apart by name.
@@ -310,22 +393,29 @@ def build(vessel="pitcher", seed=Seed(), *, loose=True):
                 g.name = g.name or f"{body.name}_geom{k}"
     world = spec.worldbody
     yaw = np.radians(seed.yaw_deg)
-    for name, c, xy, a in ((VESSEL, v.body, seed.spot, yaw), (GLASS, TUMBLER, seed.glass, 0.0)):
-        body = world.add_body(name=name, pos=[*xy, 0.0], quat=el.quat_of(el.rot_z(a)).tolist())
+    if seed.cafe:
+        _add_cafe(world)
+        if vessel == "cup":
+            # The water was poured before, so the empty pitcher is back on its spot and in the way of the arm.
+            c = VESSELS["pitcher"].body
+            world.add_geom(name="cafe_pitcher", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                           size=[max(c.r_base, c.r_top), c.height / 2, 0],
+                           pos=[*CAFE["pitcher"].spot, c.height / 2], rgba=list(c.rgba))
+    spot, place = spot_of(seed), place_of(seed)
+    for name, c, at, a in ((VESSEL, v.body, spot, yaw), (GLASS, TUMBLER, place, 0.0)):
+        body = world.add_body(name=name, pos=at.tolist(), quat=el.quat_of(el.rot_z(a)).tolist())
         body.add_freejoint(name=name)
         _add_container(body, c, name + "_", STEEL)
     if loose:
         ice, water = settled_glass(seed.ice, vessel == "cup")
-        _add_ice(world, [(*_in_world(p[:3], seed.glass, 0.0), *p[3:]) for p in ice])
-        _add_liquid(world, "liquid_", v, _in_world(settled_vessel(vessel), seed.spot, yaw))
+        _add_ice(world, [(*_in_world(p[:3], place, 0.0), *p[3:]) for p in ice])
+        _add_liquid(world, "liquid_", v, _in_world(settled_vessel(vessel), spot, yaw))
         if len(water):
-            _add_liquid(world, "liquid_water_", VESSELS["pitcher"], _in_world(water, seed.glass, 0.0))
+            _add_liquid(world, "liquid_water_", VESSELS["pitcher"], _in_world(water, place, 0.0))
     return spec.compile()
 
 
 # -- the expert
-APPROACH_TURN_DEG = 30.0  # The approach heading from the bearing of the vessel's spot.
-POUR_TURN_DEG = 45.0  # The pour heading from the bearing of the glass.
 PRE = 0.10  # m the pinch stands back along the approach before it goes in.
 THROW = 0.026  # m the stream travels forward from the lip to the glass's rim; read from our first runs.
 LIP_GAP = 0.014  # m from the glass's rim up to the lip at the end of the pour.
@@ -335,6 +425,7 @@ POUR_DEG = 118.0  # The full tilt: past 90 degrees plus the pitcher's taper, so 
 # The liquid leaves between about 70 and 100 degrees, and a slow turn there keeps the stream narrow.
 TILTS = ((45.0, 1.6), (70.0, 1.2), (100.0, 6.5), (POUR_DEG, 1.2))
 CLOSE_S = 1.5
+WITHDRAW_S = 1.4
 DRAIN_S = 0.8
 HOLD_S = 3.0  # The expert's last phase: the arm holds still, clear of everything.
 LIMIT_ROOM = 0.15  # rad
@@ -387,9 +478,14 @@ class Headings:
 
 def headings(seed):
     spot, glass = np.array(seed.spot), np.array(seed.glass)
-    grasp = np.arctan2(spot[1], spot[0]) + np.radians(APPROACH_TURN_DEG)
+    grasp = np.arctan2(spot[1], spot[0]) + np.radians(seed.approach_turn_deg)
     return Headings(_facet(grasp, np.radians(seed.yaw_deg)),
-                    float(np.arctan2(glass[1], glass[0]) + np.radians(POUR_TURN_DEG)))
+                    float(np.arctan2(glass[1], glass[0]) + np.radians(seed.pour_turn_deg)))
+
+
+def hand_pitch(vessel, seed):
+    """How many degrees below the horizontal the hand points when it takes the vessel."""
+    return VESSELS[vessel].pitch_deg if seed.pitch_deg is None else seed.pitch_deg
 
 
 def landing(seed, ice):
@@ -426,7 +522,7 @@ def pour_pose(vessel, seed, tilt, at=(0.010, 0.0), low=0.0):
     inset = THROW - at[0]
     behind = TUMBLER.r_top - inset + 0.008
     clear = min(c.height + RAISE, LIP_GAP + max(0.0, behind / np.tan(max(tilt, 0.05))))
-    lip = (np.array([*seed.glass, TUMBLER.height + clear - low]) - inset * f
+    lip = (place_of(seed) + np.array([0.0, 0.0, TUMBLER.height + clear - low]) - inset * f
            + at[1] * np.cross([0.0, 0.0, 1.0], f))
     r = _tilt(heading, tilt)
     return lip - r @ (c.r_top * f + np.array([0.0, 0.0, c.height])), r
@@ -442,7 +538,7 @@ class Expert:
         self.vessel, self.seed, self.variant = vessel, seed, variant
         self.kin = el._Kinematics(build(vessel, seed, loose=False))
         self.headings = headings(seed)
-        self.pitch = VESSELS[vessel].pitch_deg if variant.pitch_deg is None else variant.pitch_deg
+        self.pitch = hand_pitch(vessel, seed) if variant.pitch_deg is None else variant.pitch_deg
         self.at = landing(seed, settled_glass(seed.ice, vessel == "cup")[0])
 
     # -- plan helpers
@@ -483,13 +579,16 @@ class Expert:
     def reset(self, snap):
         self.integ, self.plan, self.q, self.last = np.zeros(6), [], np.array(snap.q), np.array(snap.q)
         mat = grasp_mat(self.headings.grasp, np.radians(self.pitch))
-        at = np.array([*self.seed.spot, VESSELS[self.vessel].grasp_z])
+        at = spot_of(self.seed) + np.array([0.0, 0.0, VESSELS[self.vessel].grasp_z])
         self._hold(0.3, gripper.OPEN)
         self._line(at - mat[:, 2] * PRE, mat, 0.8, gripper.OPEN)
         self._line(at, mat, 1.0, gripper.OPEN)
         self._hold(0.2, gripper.OPEN)
         self._close()
-        self._line(at + np.array([0, 0, 0.04]), mat, 0.8, gripper.CLOSED)
+        up = at + np.array([0.0, 0.0, self.seed.lift])
+        self._line(up, mat, 0.8, gripper.CLOSED)
+        if self.seed.withdraw:
+            self._line(up - self.seed.withdraw * _unit(self.headings.grasp), mat, WITHDRAW_S, gripper.CLOSED)
         self._hold(0.2, gripper.CLOSED)
         self.plan.append(self._carry_and_pour)
 
@@ -540,8 +639,14 @@ class Expert:
         self._measure(snap)
         var = self.variant
         level = el.rot_z(np.radians(self.seed.yaw_deg))
-        spot = np.array([*self.seed.spot, 0.0])
-        self._line(*self._pinch_for(spot + np.array([0, 0, 0.04]), level), 1.8, gripper.CLOSED)
+        spot = spot_of(self.seed)
+        over = spot + np.array([0.0, 0.0, self.seed.lift])
+        if self.seed.withdraw:
+            before = over - self.seed.withdraw * _unit(self.headings.grasp)
+            self._line(*self._pinch_for(before, level), 1.8, gripper.CLOSED)
+            self._line(*self._pinch_for(over, level), WITHDRAW_S, gripper.CLOSED)
+        else:
+            self._line(*self._pinch_for(over, level), 1.8, gripper.CLOSED)
         self._line(*self._pinch_for(spot + np.array(var.put_down) + np.array([0, 0, 0.0008 - var.press]), level), 1.0,
                    gripper.CLOSED)
         self._hold(0.3, gripper.CLOSED)
@@ -557,7 +662,7 @@ class Expert:
         """Touches the glass with the closed jaws from the robot's side and backs off again."""
         heading = self.headings.pour
         mat = grasp_mat(heading, np.radians(self.pitch))
-        touch = np.array([*self.seed.glass, 0.07]) - (TUMBLER.r_top + 0.010) * _unit(heading)
+        touch = place_of(self.seed) + np.array([0.0, 0.0, 0.07]) - (TUMBLER.r_top + 0.010) * _unit(heading)
         self._line(touch - 0.10 * _unit(heading), mat, 1.5, gripper.CLOSED)
         self._line(touch, mat, 1.0, gripper.CLOSED)
         self._line(touch - 0.10 * _unit(heading), mat, 1.0, gripper.CLOSED)
@@ -588,8 +693,8 @@ def _rotvec(rv):
 def nominal(vessel, seed=Seed()):
     """The pinch poses of the whole task, a few per motion, with the grasp exactly as planned."""
     head = headings(seed)
-    mat = grasp_mat(head.grasp, np.radians(VESSELS[vessel].pitch_deg))
-    at = np.array([*seed.spot, VESSELS[vessel].grasp_z])
+    mat = grasp_mat(head.grasp, np.radians(hand_pitch(vessel, seed)))
+    at = spot_of(seed) + np.array([0.0, 0.0, VESSELS[vessel].grasp_z])
     turned = el.rot_z(head.pour - head.grasp) @ mat
 
     def pour(tilt):
@@ -598,7 +703,10 @@ def nominal(vessel, seed=Seed()):
 
     above = pour(0.0)
     back = (above[0] - 0.13 * _unit(head.pour), turned)
-    keys = [(at - mat[:, 2] * (PRE + 0.03), mat), (at, mat), (at + np.array([0, 0, 0.04]), mat), back, above]
+    up = at + np.array([0.0, 0.0, seed.lift])
+    keys = [(at - mat[:, 2] * (PRE + 0.03), mat), (at, mat), (up, mat)]
+    keys += [(up - seed.withdraw * _unit(head.grasp), mat)] if seed.withdraw else []
+    keys += [back, above]
     keys += [pour(np.radians(a)) for a in np.linspace(10.0, POUR_DEG, 10)]
     poses = [keys[0]]
     for (p0, m0), (p1, m1) in zip(keys, keys[1:]):
@@ -663,14 +771,14 @@ def start_q(vessel, seed=Seed()):
 SECONDS = 45.0  # Longer than the expert's plan, which ends the run when it is done.
 
 
-def plan_seconds(variant=Variant()):
-    """How long the whole run of a variant lasts, so the judge can tell a record that was cut short."""
+def plan_seconds(seed=Seed(), variant=Variant()):
+    """How long the whole run lasts, so the judge can tell a record that was cut short."""
     grasp = 0.3 + 0.8 + 1.0 + 0.2 + CLOSE_S + 0.4 + 0.8 + 0.2
     carry = 1.8 + 1.2 + (1.5 if variant.carry_tilt_deg else 0.0)
     pour = 0.3 + sum(s for _, s in TILTS) + DRAIN_S
     upright = 0.4 + 3.0 + 1.0 + 0.2
     put_back = 1.8 + 1.0 + 0.3 + (0.7 + 1.2 if variant.let_go else 0.0) + (1.5 + 1.0 + 1.0 if variant.nudge else 0.0)
-    return grasp + carry + pour + upright + put_back + HOLD_S
+    return grasp + carry + pour + upright + put_back + HOLD_S + (2 * WITHDRAW_S if seed.withdraw else 0.0)
 
 
 @dataclass
@@ -685,7 +793,10 @@ class Run:
 
 
 def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, seconds=SECONDS):
-    """Builds the scene and runs the expert through harness.run; returns (model, Run)."""
+    """Builds the scene and runs the expert through harness.run; returns (model, Run).
+
+    observe(t, qpos, ctrl) gets every sample, the start at t = 0 included, and frame() turns a qpos into poses.
+    """
     import mujoco
 
     model = build(vessel, seed)
@@ -718,6 +829,11 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
     first = model.qpos0.copy()
     first[[model.jnt_qposadr[model.joint(j).id] for j in JOINTS]] = q0
     keep(0.0, first)
+    if observe is not None:
+        ctrl = np.zeros(model.nu)
+        ctrl[[model.actuator(a).id for a in harness.ARM_ACTUATORS]] = q0
+        ctrl[model.actuator(gripper.ACTUATOR).id] = gripper.OPEN
+        observe(0.0, first.copy(), ctrl)
     # The glass is not named as an object, because the harness would then keep every contact of the drink in it.
     # Its contacts with the gripper and the vessel are recorded anyway, and the watch above looks at the arm's links.
     episode = harness.run(model, Expert(vessel, seed, variant), objects=[VESSEL], seconds=seconds,
@@ -727,6 +843,16 @@ def run(vessel="pitcher", seed=Seed(), variant=Variant(), *, observe=None, secon
     return model, Run(episode, np.array(glass), cubes, np.array(liquid), np.array(liquid_t), arm)
 
 
+def frame(model, vessel, qpos):
+    """The poses a renderer needs from one observed qpos.
+
+    Returns {"vessel", "glass", "ice_0", ...: (x, y, z, qw, qx, qy, qz)} and {liquid prefix: (particles, 3) positions},
+    all in the world and in metres; a body's origin is the middle of its base, and a cube's its centre.
+    """
+    bodies = {n: qpos[model.jnt_qposadr[model.joint(n).id]:][:7].copy() for n in (VESSEL, GLASS, *ice_names())}
+    return bodies, {prefix: _points(model, qpos, prefix, v.particles) for prefix, v in liquids(vessel)}
+
+
 def verdict(vessel, seed, result, variant=Variant()):
     """The judge's verdict, or FAIL with "integrity" when the run ended in an error or its audit is not clean."""
     e = result.episode
@@ -734,7 +860,7 @@ def verdict(vessel, seed, result, variant=Variant()):
         return pour_judge.Verdict("FAIL", ["integrity"], {"error": e.error, "audit": str(e.audit)})
     return pour_judge.judge(e.stream[VESSEL], result.glass, result.ice, result.liquid, result.liquid_t, e.contacts,
                             e.load, e.pinch, result.arm, geometry(vessel, seed), e.dt,
-                            plan_seconds(variant))
+                            plan_seconds(seed, variant))
 
 
 # name: (variant, the checks that must be among the failed ones)

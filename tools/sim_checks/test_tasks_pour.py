@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import pathlib
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -15,7 +16,8 @@ from tasks import pour_judge as pj
 DT = 0.01
 N = 1000  # 10 s
 SPOT, PLACE = (0.3, 0.4), (0.55, 0.26)
-GEO = pj.Geometry(P.VESSELS["pitcher"].body.hollow(), P.TUMBLER.hollow(), SPOT, PLACE, 100, 110,
+GEO = pj.Geometry(P.VESSELS["pitcher"].body.hollow(), P.TUMBLER.hollow(), (*SPOT, 0.0), (*PLACE, 0.0), "floor", "floor",
+                  100, 110,
                   ("ice_0", "ice_1", "ice_2"), P.ICE_HALF, 1.4)
 HOLD_ROW, REST_ROW = N - 1 - round(pj.HOLD_S / DT), N - 1 - round(pj.REST_S / DT)  # The samples exactly then.
 LATE, EARLY = (910, 940, 970), (810, 840, 870)  # Rows within the last second, and within the hold before it.
@@ -502,6 +504,32 @@ def test_a_tipped_mouth_still_reaches_as_far_across_its_tilt():
     assert _judge(run).verdict == "PASS"
 
 
+def _on_a_board():
+    """The good run with everything 16 mm higher, the vessel on a grate and the glass on a board."""
+    run = _good()
+    for stream in (run["vessel"], run["glass"], run["pinch"], *run["ice"].values()):
+        stream[:, 3] += 0.016
+    run["liquid"][..., 2] += 0.016
+    run["contacts"] = [[("cafe_board" if a == "floor" else a, b) for a, b in pairs] + [("vessel_base", "cafe_grate")]
+                       for pairs in run["contacts"]]
+    return run, replace(GEO, spot=(*SPOT, 0.016), place=(*PLACE, 0.016), spot_on="cafe_grate", glass_on="cafe_board")
+
+
+def test_the_vessel_and_the_glass_may_stand_on_something():
+    run, geo = _on_a_board()
+    v = _judge({**run, "geo": geo})
+    assert v.verdict == "PASS", v
+
+
+@pytest.mark.parametrize("change, failed", [
+    (dict(spot=(*SPOT, 0.0)), {"started", "returned"}), (dict(place=(*PLACE, 0.0)), {"started", "glass_still"}),
+    (dict(spot_on="floor"), {"only_the_vessel"}), (dict(glass_on="floor"), {"only_the_vessel"})], ids=str)
+def test_they_may_stand_on_nothing_else_and_at_no_other_height(change, failed):
+    run, geo = _on_a_board()
+    v = _judge({**run, "geo": replace(geo, **change)})
+    assert v.verdict == "FAIL" and failed <= set(v.failed), v
+
+
 def _with(samples, value):
     return samples[:500] + [value] + samples[501:]
 
@@ -597,6 +625,30 @@ def test_the_first_sample_sees_the_arm_where_it_starts(monkeypatch):
     assert len(result.arm) == 1 and any("floor" in pair for pair in result.arm[0])
 
 
+def test_the_judge_sees_the_arm_touch_the_guard(monkeypatch):
+    # The arm lies level across the counter and into the guard, which is higher than the shoulder.
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([np.radians(90.0), 0.0, 0.0, 0.0, 0.0, 0.0]))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    _, result = P.run("pitcher", P.CAFE["pitcher"], seconds=0.01)
+    assert any("cafe_guard_l" in pair for pair in result.arm[0]), result.arm
+
+
+@pytest.mark.parametrize("vessel", P.VESSELS)
+def test_the_renderer_gets_every_pose_from_the_start_on(monkeypatch, vessel):
+    monkeypatch.setattr(P, "start_q", lambda vessel, seed: np.array([0.0, -1.5, 0.0, 0.0, 0.0, 0.0]))
+    monkeypatch.setattr(P, "Expert", lambda *_: _Nothing())
+    seen, seed = [], P.CAFE[vessel]
+    model, result = P.run(vessel, seed, seconds=0.01, observe=lambda t, qpos, ctrl: seen.append((t, qpos, ctrl)))
+    assert seen[0][0] == 0.0 and seen[0][2][1] == -1.5
+    bodies, liquids = P.frame(model, vessel, seen[0][1])
+    assert bodies["vessel"][:3] == pytest.approx(P.spot_of(seed))
+    assert bodies["glass"][:3] == pytest.approx(P.place_of(seed))
+    assert set(bodies) == {"vessel", "glass", *P.ice_names()}
+    assert np.concatenate(list(liquids.values())) == pytest.approx(result.liquid[0], abs=1e-6)
+    for name in bodies:
+        assert bodies[name][:3] == pytest.approx(model.body(name).pos), name
+
+
 class _Nothing:
     """A controller that ends the run at once."""
 
@@ -608,7 +660,7 @@ class _Nothing:
 
 
 # -- whole episodes, run side by side in worker processes, because each takes about a minute on one core
-EXPERT = [(vessel, seed, P.Variant()) for vessel in P.VESSELS for seed in P.SEEDS]
+EXPERT = [(vessel, seed, P.Variant()) for vessel in P.VESSELS for seed in (*P.SEEDS, P.CAFE[vessel])]
 CONTROLS = [(P.CONTROL_VESSEL.get(name, "pitcher"), P.SEEDS[0], variant) for name, (variant, _) in P.CONTROLS.items()]
 EPISODE_BYTES, OWN_BYTES = 1.2e9, 0.4e9  # What one worker takes at most, measured, and what this process may.
 
@@ -635,7 +687,7 @@ def episodes(request):
         pool.shutdown(cancel_futures=True)
 
 
-@pytest.mark.parametrize("job", EXPERT, ids=[f"{v}-{i}" for v in P.VESSELS for i in IDS])
+@pytest.mark.parametrize("job", EXPERT, ids=[f"{v}-{i}" for v in P.VESSELS for i in (*IDS, "cafe")])
 def test_the_expert_pours_the_drink(episodes, job):
     error, clean, v = episodes(job)
     assert error is None and clean
